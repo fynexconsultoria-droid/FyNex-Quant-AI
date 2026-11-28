@@ -191,15 +191,18 @@ class TradingBotRunner:
             )
             return None
 
-        if final_mode in ("live", "testnet") and not bin_cfg["has_keys"]:
+        from core import mt5 as mt5_broker
+
+        has_mt5_live, _ = mt5_broker.should_route_to_mt5(account_mode="live")
+        if final_mode in ("live", "testnet") and not bin_cfg["has_keys"] and not (final_mode == "live" and has_mt5_live):
             if self._account_override == "live":
                 logger.error(
-                    "⛔ [CONTA REAL BLOQUEADA] Chaves da Binance Spot de produção não configuradas no .env."
+                    "⛔ [CONTA REAL BLOQUEADA] Configure sua Conta Real no MetaTrader 5 (ou chaves Binance Spot de produção) no .env."
                 )
                 return None
             logger.warning(
-                f"⚠️ [AVISO DE SEGURANÇA] Modo '{final_mode}' selecionado, mas as chaves da Binance "
-                f"não foram configuradas no .env! Alternando automaticamente para 'paper' (simulado)."
+                f"⚠️ [AVISO DE SEGURANÇA] Modo '{final_mode}' selecionado, mas sem credenciais reais configuradas "
+                f"no .env! Alternando automaticamente para 'paper' (simulado)."
             )
             final_mode = "paper"
 

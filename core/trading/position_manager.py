@@ -374,7 +374,38 @@ class PositionManager:
 
         base_before = 0.0
         cid = ""
-        if self.is_real:
+        used_mt5_execution = False
+        from core import mt5 as mt5_broker
+
+        route_mt5_live, mt5_live_cfg = (
+            mt5_broker.should_route_to_mt5(account_mode="live") if self.mode == "live" else (False, {})
+        )
+
+        if self.is_real and route_mt5_live:
+            sl_target = current_price * (1.0 - eff_sl_pct)
+            tp_target = current_price * (1.0 + eff_tp_pct)
+            self._set_order_in_flight(True)
+            try:
+                mt5_res = mt5_broker.execute_mt5_market_order(
+                    symbol=self.symbol,
+                    side="BUY",
+                    volume_lots=float(mt5_live_cfg.get("default_lot", 0.01)),
+                    sl_price=sl_target,
+                    tp_price=tp_target,
+                    comment=f"FyNex LIVE v{model_version}",
+                )
+            finally:
+                self._set_order_in_flight(False)
+            if not mt5_res.get("success"):
+                err_txt = f"❌ OPERAÇÃO FALHOU NA CORRETORA MT5 REAL ({self.symbol}): {mt5_res.get('message')}"
+                logger.error("   " + err_txt)
+                alerts.send_alert(err_txt, level="TRADE_FAIL")
+                return False
+            entry_price = float(mt5_res.get("price") or current_price)
+            qty = float(mt5_res.get("lots") or mt5_live_cfg.get("default_lot", 0.01))
+            order_id = f"MT5_{mt5_res['order_id']}"
+            used_mt5_execution = True
+        elif self.is_real:
             base = self.symbol.split("/")[0]
             try:
                 _, _, base_before = binance_client.get_asset_balances(self.exchange, base)
@@ -451,6 +482,28 @@ class PositionManager:
             entry_price = current_price
             qty = eff_amount_usdt / current_price
             order_id = "SIMULATED_" + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+            route_mt5_demo, mt5_demo_cfg = mt5_broker.should_route_to_mt5(account_mode="demo")
+            if route_mt5_demo:
+                sl_target = current_price * (1.0 - eff_sl_pct)
+                tp_target = current_price * (1.0 + eff_tp_pct)
+                mt5_res = mt5_broker.execute_mt5_market_order(
+                    symbol=self.symbol,
+                    side="BUY",
+                    volume_lots=float(mt5_demo_cfg.get("default_lot", 0.01)),
+                    sl_price=sl_target,
+                    tp_price=tp_target,
+                    comment=f"FyNex DEMO v{model_version}",
+                )
+                if mt5_res.get("success"):
+                    entry_price = float(mt5_res.get("price") or current_price)
+                    order_id = f"MT5_{mt5_res['order_id']}"
+                    used_mt5_execution = True
+                    logger.info(
+                        f"   🌐 [MT5 DEMO EXECUTADA] Ticket #{mt5_res['order_id']} ({mt5_res.get('mt5_symbol')}) "
+                        f"| Lote {mt5_res.get('lots')} @ {entry_price:,.4f} | SL/TP nativos na corretora"
+                    )
+                else:
+                    logger.warning(f"   ⚠️ [MT5 DEMO] Espelhamento ignorado (seguindo simulado local): {mt5_res.get('message')}")
 
         self.position = Position(
             symbol=self.symbol, timeframe=self.timeframe, mode=self.mode,
@@ -462,7 +515,7 @@ class PositionManager:
         )
         self._persist()
 
-        if self.use_exchange_oco:
+        if self.use_exchange_oco and not used_mt5_execution:
             self._place_oco()
 
         if getattr(self.db, "db_path", None):
@@ -516,6 +569,21 @@ class PositionManager:
             return False
         pos = self.position
         assert pos is not None
+
+        if str(pos.order_id or "").startswith("MT5_"):
+            ticket_str = str(pos.order_id).split("_", 1)[1]
+            if ticket_str.isdigit():
+                try:
+                    from core import mt5 as mt5_broker
+
+                    close_res = mt5_broker.close_mt5_position(int(ticket_str))
+                    if close_res.get("success") and close_res.get("close_price"):
+                        current_price = float(close_res["close_price"])
+                except Exception as mt5_close_err:
+                    logger.warning(f"   ⚠️ [MT5] Falha ao fechar ticket #{ticket_str}: {mt5_close_err}")
+            if self.is_real:
+                self._record_exit(current_price, reason, pos.order_id, pos.quantity)
+                return True
 
         if not self.is_real:
             self._record_exit(current_price, reason)
@@ -616,6 +684,15 @@ class PositionManager:
 
         pos.sl_price = decision.new_sl
         self._persist()
+        if str(pos.order_id or "").startswith("MT5_"):
+            ticket_str = str(pos.order_id).split("_", 1)[1]
+            if ticket_str.isdigit():
+                try:
+                    from core import mt5 as mt5_broker
+
+                    mt5_broker.modify_mt5_position_sl_tp(int(ticket_str), sl_price=pos.sl_price, tp_price=pos.tp_price)
+                except Exception:
+                    pass
         logger.info(
             f"   🛡️ [PROTEÇÃO DE LUCRO] Stop ajustado para ${pos.sl_price:,.2f} "
             f"(progresso {decision.progress * 100:.0f}% até o TP ${pos.tp_price:,.2f})."

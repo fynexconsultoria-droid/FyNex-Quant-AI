@@ -9,14 +9,41 @@ de ordens a mercado com Stop Loss e Take Profit nativos na corretora.
 from __future__ import annotations
 
 import logging
+import os
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from core.infra.cache import TTLCache
 from core.mt5.config import load_mt5_config, resolve_mt5_symbol
 
 logger = logging.getLogger("MT5Broker")
+
+
+def should_route_to_mt5(
+    *,
+    account_mode: str,
+    env_path: Optional[str] = None,
+) -> Tuple[bool, Dict[str, Any]]:
+    """
+    Decide com segurança se uma execução deve ser roteada para a corretora MetaTrader 5:
+    - Conta Demo (`paper` / `demo` / `testnet`): exige `broker_provider=mt5`, credenciais salvas,
+      `is_demo=True` e `trading_mode=demo` (nunca envia Demo para conta Real).
+    - Conta Real (`live`): exige `broker_provider=mt5`, credenciais salvas,
+      `is_demo=False` e `trading_mode=live`.
+    - Durante `pytest` (sem `env_path` explícito), bloqueia disparo acidental no terminal MT5 local.
+    """
+    cfg = load_mt5_config(env_path=env_path)
+    if env_path is None and os.environ.get("PYTEST_CURRENT_TEST"):
+        return False, cfg
+    if cfg.get("broker_provider") != "mt5" or not cfg.get("has_credentials"):
+        return False, cfg
+    acc = (account_mode or "paper").strip().lower()
+    if acc == "live":
+        ok = (not bool(cfg.get("is_demo"))) and cfg.get("trading_mode") == "live"
+        return ok, cfg
+    ok = bool(cfg.get("is_demo")) and cfg.get("trading_mode") == "demo"
+    return ok, cfg
 
 _MT5_LOCK = threading.Lock()
 _MT5_HEALTH_CACHE: TTLCache[str, Dict[str, Any]] = TTLCache(max_size=4, default_ttl=8.0)
@@ -466,3 +493,40 @@ def close_mt5_position(ticket: int, env_path: Optional[str] = None) -> Dict[str,
             "close_price": float(getattr(result, "price", price) or price),
             "message": f"Posição #{ticket} ({mt5_sym}) encerrada com sucesso!",
         }
+
+
+def modify_mt5_position_sl_tp(
+    ticket: int,
+    *,
+    sl_price: Optional[float] = None,
+    tp_price: Optional[float] = None,
+    env_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Atualiza Stop Loss / Take Profit nativos de uma posição aberta no MT5 (Breakeven / Trailing)."""
+    with _MT5_LOCK:
+        mt5, err = connect_mt5(env_path=env_path)
+        if mt5 is None:
+            return {"success": False, "message": err or "MT5 indisponível."}
+        raw = mt5.positions_get(ticket=int(ticket))
+        if not raw:
+            return {"success": False, "message": f"Posição MT5 #{ticket} não encontrada."}
+        pos = raw[0]
+        mt5_sym = str(getattr(pos, "symbol", ""))
+        sym_info = mt5.symbol_info(mt5_sym)
+        digits = int(getattr(sym_info, "digits", 5) or 5) if sym_info is not None else 5
+
+        new_sl = round(float(sl_price), digits) if (sl_price is not None and float(sl_price) > 0) else float(getattr(pos, "sl", 0.0) or 0.0)
+        new_tp = round(float(tp_price), digits) if (tp_price is not None and float(tp_price) > 0) else float(getattr(pos, "tp", 0.0) or 0.0)
+        request = {
+            "action": getattr(mt5, "TRADE_ACTION_SLTP", 6),
+            "position": int(ticket),
+            "symbol": mt5_sym,
+            "sl": new_sl,
+            "tp": new_tp,
+        }
+        result = mt5.order_send(request)
+        done_code = getattr(mt5, "TRADE_RETCODE_DONE", 10009)
+        if result is None or getattr(result, "retcode", -1) != done_code:
+            code = getattr(result, "retcode", -1) if result is not None else -1
+            return {"success": False, "retcode": code, "message": f"Falha ao atualizar SL/TP da posição #{ticket} (retcode={code})."}
+        return {"success": True, "ticket": int(ticket), "sl_price": new_sl, "tp_price": new_tp}

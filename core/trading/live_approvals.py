@@ -452,17 +452,20 @@ class LiveOrderApprovalStore:
         self.expire_stale_orders()
 
         # 1. Pré-checagem de segurança (mantém a proposta PENDING se a trava ainda estiver bloqueada)
+        from core import mt5 as mt5_broker
+
         bin_cfg = binance_client.load_binance_config()
+        use_mt5_live, _ = mt5_broker.should_route_to_mt5(account_mode="live")
         if exchange_override is None:
             if not getattr(trading_bot, "LIVE_TRADING_ENABLED", False):
                 raise PermissionError(
                     "Trava de segurança ativa (LIVE_TRADING_ENABLED = False em trading_bot.py). "
                     "A ordem permanece pendente até você liberar ordens reais."
                 )
-            if not bin_cfg["has_keys"] or bin_cfg["testnet"]:
+            if not use_mt5_live and (not bin_cfg["has_keys"] or bin_cfg["testnet"]):
                 raise PermissionError(
-                    "Credenciais de PRODUÇÃO da Binance Spot não configuradas (ou marcadas como Testnet). "
-                    "Configure suas chaves reais antes de aprovar a execução."
+                    "Credenciais de PRODUÇÃO não configuradas (configure sua Conta Real no MetaTrader 5 ou Binance Spot) "
+                    "antes de aprovar a execução."
                 )
 
         now_iso = utc_now_str()
@@ -489,19 +492,26 @@ class LiveOrderApprovalStore:
             )
             proposal = dict(row)
 
-        # 2. Execução real na Binance Spot via PositionManager(mode="live")
+        # 2. Execução real na Corretora MT5 Real ou Binance Spot via PositionManager(mode="live")
         db = TradingDatabase(db_path=self.db_path)
         try:
-            exchange = exchange_override or binance_client.get_binance_exchange(
-                api_key=bin_cfg["api_key"],
-                api_secret=bin_cfg["api_secret"],
-                testnet=False,
+            exchange = exchange_override or (
+                None
+                if use_mt5_live
+                else binance_client.get_binance_exchange(
+                    api_key=bin_cfg["api_key"],
+                    api_secret=bin_cfg["api_secret"],
+                    testnet=False,
+                )
             )
             exec_price = float(proposal["entry_price"])
             if exchange_override is None:
                 try:
-                    tick = binance_client.fetch_live_ticker(symbol=proposal["symbol"], testnet=False)
-                    live_p = float(tick.get("price") or tick.get("ask") or 0.0)
+                    if use_mt5_live:
+                        tick = mt5_broker.fetch_mt5_ticker(symbol=proposal["symbol"]) or {}
+                    else:
+                        tick = binance_client.fetch_live_ticker(symbol=proposal["symbol"], testnet=False)
+                    live_p = float(tick.get("ask") or tick.get("price") or 0.0)
                     if math.isfinite(live_p) and live_p > 0:
                         exec_price = live_p
                 except Exception:

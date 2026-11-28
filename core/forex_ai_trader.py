@@ -599,9 +599,30 @@ class ForexAITrader:
                         open_syms.add(sym)
                         if cand_usd_bias:
                             open_usd_biases.add(cand_usd_bias)
+                        mt5_tag = ""
+                        try:
+                            from core import mt5 as mt5_broker
+
+                            route_mt5_demo, mt5_cfg = mt5_broker.should_route_to_mt5(account_mode="demo")
+                            if route_mt5_demo:
+                                mt5_lot = float(mt5_cfg.get("default_lot", safe_lot))
+                                mt5_res = mt5_broker.execute_mt5_market_order(
+                                    symbol=sym,
+                                    side=best["side"],
+                                    volume_lots=mt5_lot,
+                                    sl_price=sl_price,
+                                    tp_price=tp_price,
+                                    comment="FyNex Forex AI",
+                                )
+                                if mt5_res.get("success"):
+                                    mt5_tag = f" | 🌐 MT5 #{mt5_res['order_id']}"
+                                else:
+                                    logger.warning(f"💱 [MT5 DEMO] {sym} não espelhado no MT5: {mt5_res.get('message')}")
+                        except Exception as mt5_fx_err:
+                            logger.debug(f"[MT5 DEMO] Erro ao espelhar Forex {sym}: {mt5_fx_err}")
                         last_action = (
                             f"Ordem {pos['side']} {pos['lots']} lote(s) em {sym} @ {pos['entry_price']} "
-                            f"(Score {best['score']:.0f}/100 | TP {tp_price} | SL {sl_price})"
+                            f"(Score {best['score']:.0f}/100 | TP {tp_price} | SL {sl_price}){mt5_tag}"
                         )
                         logger.info(f"💱🚀 [FOREX IA ENTRADA] {last_action} | Motivos: {best['reason']}")
                         break

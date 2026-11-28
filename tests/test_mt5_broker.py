@@ -211,3 +211,68 @@ def test_broker_api_endpoints_config_test_save_and_order(monkeypatch, tmp_path):
     )
     assert r_ord.status_code == 200
     assert r_ord.json()["mt5_symbol"] == "EURUSDm"
+
+
+def test_mt5_routing_isolation_and_position_manager_auto_execution(monkeypatch, tmp_path):
+    from core import mt5 as mt5_pkg
+    from core.database import TradingDatabase
+    from core.trading.position_manager import PositionManager
+
+    demo_env = str(tmp_path / "demo.env")
+    mt5_cfg.save_mt5_config(
+        login="12345678",
+        password="SecretPassword123",
+        server="MetaQuotes-Demo",
+        is_demo=True,
+        trading_mode="demo",
+        default_lot=0.02,
+        env_path=demo_env,
+    )
+    assert mt5_client.should_route_to_mt5(account_mode="demo", env_path=demo_env)[0] is True
+    assert mt5_client.should_route_to_mt5(account_mode="live", env_path=demo_env)[0] is False
+
+    real_env = str(tmp_path / "real.env")
+    mt5_cfg.save_mt5_config(
+        login="87654321",
+        password="RealPassword123",
+        server="Exness-MT5Real",
+        is_demo=False,
+        trading_mode="live",
+        default_lot=0.01,
+        env_path=real_env,
+    )
+    assert mt5_client.should_route_to_mt5(account_mode="live", env_path=real_env)[0] is True
+    assert mt5_client.should_route_to_mt5(account_mode="demo", env_path=real_env)[0] is False
+
+    # PositionManager em modo Demo (paper) roteia automaticamente para MT5 Demo e fecha ticket na saída
+    fake = _FakeMT5()
+    monkeypatch.setattr(mt5_client, "_import_mt5", lambda: fake)
+    monkeypatch.setattr(
+        mt5_pkg,
+        "should_route_to_mt5",
+        lambda account_mode, env_path=None: mt5_client.should_route_to_mt5(
+            account_mode=account_mode, env_path=demo_env
+        ),
+    )
+
+    db = TradingDatabase(str(tmp_path / "pm_mt5.db"))
+    pm = PositionManager(
+        db,
+        exchange=None,
+        mode="paper",
+        symbol="BTC/USDT",
+        timeframe="1h",
+        stop_loss_pct=0.01,
+        take_profit_pct=0.02,
+        trade_amount_usdt=50.0,
+        use_exchange_oco=False,
+    )
+    assert pm.try_open(60000.0, model_version=3, confidence=0.78) is True
+    assert pm.position is not None
+    assert pm.position.order_id == "MT5_777001"
+    assert len(fake.sent_requests) == 1
+    assert fake.sent_requests[0]["symbol"] == "BTCUSDm"
+
+    assert pm.close("TAKE_PROFIT", 61200.0) is True
+    assert len(fake.sent_requests) == 2
+    assert fake.sent_requests[1]["position"] == 777001

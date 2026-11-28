@@ -16,6 +16,8 @@ from core.mt5.client import (
     get_mt5_health,
     is_mt5_package_available,
     list_mt5_open_positions,
+    modify_mt5_position_sl_tp,
+    should_route_to_mt5,
     test_mt5_connection,
 )
 from core.mt5.config import (
@@ -41,7 +43,9 @@ __all__ = [
     "is_mt5_package_available",
     "list_mt5_open_positions",
     "load_mt5_config",
+    "modify_mt5_position_sl_tp",
     "resolve_mt5_symbol",
     "save_mt5_config",
+    "should_route_to_mt5",
     "test_mt5_connection",
 ]
