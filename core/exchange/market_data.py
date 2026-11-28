@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Optional
 
 import ccxt
 
+from core.exchange._bridge import bc_fn as _bc_fn
 from core.exchange.config import load_binance_config
 from core.exchange.connection import (
     BALANCE_CACHE,
@@ -24,13 +25,6 @@ from core.exchange.connection import (
     get_binance_exchange,
 )
 from core.infra.env_store import scrub_secrets
-
-
-def _bc_fn(name: str, default):
-    bc = sys.modules.get("binance_client")
-    if bc is not None and hasattr(bc, name):
-        return getattr(bc, name)
-    return default
 
 
 def fetch_live_ticker(

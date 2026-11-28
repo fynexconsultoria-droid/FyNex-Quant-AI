@@ -74,14 +74,7 @@ def _us_eastern_dt(dt_utc: datetime) -> datetime:
     return dt_utc + timedelta(hours=offset_hours)
 
 
-def _safe_float(value: Any, default: Optional[float] = None) -> Optional[float]:
-    if value is None:
-        return default
-    try:
-        f = float(value)
-    except (TypeError, ValueError):
-        return default
-    return f if math.isfinite(f) else default
+from core.infra.utils import finite_float as _safe_float
 
 
 def is_forex_market_open(now_utc: Optional[datetime] = None) -> Tuple[bool, str]:

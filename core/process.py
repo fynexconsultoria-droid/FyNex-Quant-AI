@@ -8,10 +8,41 @@ desligamento cooperativo via arquivo `bot.stop`.
 import json
 import os
 import sys
-from datetime import datetime, timezone
-from typing import Optional
+from typing import Dict, List, Optional
 
+from core.infra.utils import utc_now_str
 from core.logging_setup import PID_FILE_PATH, STOP_SIGNAL_PATH
+
+LOW_CPU_THREAD_ENV_VARS = (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_NUM_THREADS",
+    "LOKY_MAX_CPU_COUNT",
+)
+
+
+def extract_account_arg(args: Optional[List[str]]) -> Optional[str]:
+    """Extrai `--account demo|live` ou `--account=demo|live` de uma lista de argumentos CLI."""
+    items = list(args or [])
+    for idx, arg in enumerate(items):
+        if arg == "--account" and idx + 1 < len(items):
+            val = str(items[idx + 1]).strip().lower()
+            if val in ("demo", "live"):
+                return val
+        elif str(arg).startswith("--account="):
+            val = str(arg).split("=", 1)[1].strip().lower()
+            if val in ("demo", "live"):
+                return val
+    return None
+
+
+def apply_low_cpu_env(env: Optional[Dict[str, str]] = None, threads: str = "2") -> Dict[str, str]:
+    """Retorna cópia do ambiente com limites de threads BLAS/OpenMP/Loky para não travar o PC."""
+    child_env = dict(os.environ if env is None else env)
+    for var in LOW_CPU_THREAD_ENV_VARS:
+        child_env.setdefault(var, str(threads))
+    return child_env
 
 
 def is_pid_alive_bot(pid: int, expected_create_time: Optional[float] = None) -> bool:
@@ -112,7 +143,7 @@ def acquire_single_instance_lock(
         "symbol": symbol,
         "timeframe": timeframe,
         "trading_mode": trading_mode,
-        "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"),
+        "started_at": utc_now_str(),
     }
     if my_create_time is not None:
         payload["create_time"] = my_create_time
@@ -150,7 +181,7 @@ def release_single_instance_lock(pid_path: str = PID_FILE_PATH) -> None:
 
 def request_bot_stop(stop_path: str = STOP_SIGNAL_PATH) -> None:
     with open(stop_path, "w", encoding="utf-8") as f:
-        f.write(datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"))
+        f.write(utc_now_str())
 
 
 def consume_stop_signal(stop_path: str = STOP_SIGNAL_PATH) -> bool:

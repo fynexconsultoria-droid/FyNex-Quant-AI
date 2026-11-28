@@ -13,11 +13,9 @@ from __future__ import annotations
 
 import os
 import re
-import sqlite3
 import unicodedata
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, List, Optional
 
 from core import error_learning, forex_ai_trader, macro_intelligence, xtb_copilot
 from core.infra.sqlite import sqlite_readonly_optional as _connect_readonly, table_exists as _table_exists

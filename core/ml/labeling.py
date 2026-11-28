@@ -89,3 +89,29 @@ def create_target(
     df_clean = df.dropna().copy()
     df_clean["Target"] = df_clean["Target"].astype(int)
     return df_clean
+
+
+def create_target_for_profile(
+    df: pd.DataFrame,
+    profile: object,
+    mode: str = "triple_barrier",
+    *,
+    take_profit_pct: float | None = None,
+    stop_loss_pct: float | None = None,
+    horizon_candles: int | None = None,
+) -> pd.DataFrame:
+    """Atalho para `create_target` preenchendo barreiras e ATR a partir de um `StrategyProfile`."""
+    return create_target(
+        df,
+        mode=mode,
+        take_profit_pct=float(profile.tp_pct if take_profit_pct is None else take_profit_pct),  # type: ignore[attr-defined]
+        stop_loss_pct=float(profile.sl_pct if stop_loss_pct is None else stop_loss_pct),  # type: ignore[attr-defined]
+        horizon_candles=int(profile.horizon_candles if horizon_candles is None else horizon_candles),  # type: ignore[attr-defined]
+        use_atr_barriers=bool(profile.use_atr_barriers),  # type: ignore[attr-defined]
+        atr_tp_mult=float(profile.atr_tp_mult),  # type: ignore[attr-defined]
+        atr_sl_mult=float(profile.atr_sl_mult),  # type: ignore[attr-defined]
+        min_tp_pct=float(profile.min_tp_pct),  # type: ignore[attr-defined]
+        max_tp_pct=float(profile.max_tp_pct),  # type: ignore[attr-defined]
+        min_sl_pct=float(profile.min_sl_pct),  # type: ignore[attr-defined]
+        max_sl_pct=float(profile.max_sl_pct),  # type: ignore[attr-defined]
+    )

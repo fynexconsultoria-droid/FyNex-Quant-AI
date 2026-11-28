@@ -15,7 +15,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List, Optional
 
 from core.infra.env_store import scrub_secrets
-from core.infra.sqlite import SCHEMA_REGISTRY
+from core.infra.sqlite import SCHEMA_REGISTRY, ensure_wal_mode, sqlite_connection
 from core.notifications.telegram import (
     DEFAULT_ENV_PATH as _DEFAULT_ENV_PATH,
     get_telegram_config,
@@ -86,31 +86,17 @@ class XTBCopilotStore:
 
     @contextmanager
     def _connect(self, *, write_immediate: bool = False) -> Iterator[sqlite3.Connection]:
-        parent = os.path.dirname(os.path.abspath(self.db_path))
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        conn = sqlite3.connect(self.db_path, timeout=15.0, isolation_level=None if write_immediate else "")
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA busy_timeout=15000;")
-        try:
-            if write_immediate:
-                conn.execute("BEGIN IMMEDIATE")
-                try:
-                    yield conn
-                    conn.execute("COMMIT")
-                except Exception:
-                    if conn.in_transaction:
-                        conn.execute("ROLLBACK")
-                    raise
-            else:
-                with conn:
-                    yield conn
-        finally:
-            conn.close()
+        with sqlite_connection(
+            self.db_path,
+            timeout=15.0,
+            configure_pragmas=False,
+            write_immediate=write_immediate,
+        ) as conn:
+            yield conn
 
     def _init_tables(self) -> None:
+        ensure_wal_mode(self.db_path)
         with self._connect() as conn:
-            conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS xtb_copilot_signals (

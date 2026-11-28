@@ -76,14 +76,13 @@ _FOREX_CAT_RE = re.compile(
     re.IGNORECASE,
 )
 
-_NEWS_CACHE_LOCK = threading.Lock()
-_NEWS_CACHE: Tuple[float, str, List[Dict[str, Any]]] = (0.0, "", [])
+from core.infra.cache import TTLCache
+
+_NEWS_CACHE: TTLCache[str, Tuple[str, List[Dict[str, Any]]]] = TTLCache(max_size=2, default_ttl=120.0)
 
 
 def clear_news_cache() -> None:
-    global _NEWS_CACHE
-    with _NEWS_CACHE_LOCK:
-        _NEWS_CACHE = (0.0, "", [])
+    _NEWS_CACHE.clear()
 
 
 def _clean_text(raw: Optional[str], max_len: int = 240) -> str:
@@ -227,17 +226,16 @@ def fetch_live_news(
     Busca e agrega notícias ao vivo do mercado financeiro (Cripto, Forex e Macro).
     Usa cache curto (2 min) para carregamento instantâneo na interface.
     """
-    global _NEWS_CACHE
-    now = time.monotonic()
-    with _NEWS_CACHE_LOCK:
-        cached_ts, cached_updated_str, cached_items = _NEWS_CACHE
-        has_valid_cache = bool(cached_items) and (now - cached_ts) < ttl_seconds
+    hit, cached_entry = _NEWS_CACHE.get("feed", ttl_seconds=ttl_seconds)
+    has_valid_cache = bool(hit and cached_entry and cached_entry[1])
 
     stale = False
-    if has_valid_cache:
-        all_items = cached_items
+    if has_valid_cache and cached_entry is not None:
+        cached_updated_str, all_items = cached_entry
         updated_at_str = cached_updated_str or datetime.now(timezone.utc).strftime("%H:%M:%S UTC")
     else:
+        _, prev_entry = _NEWS_CACHE.peek("feed")
+        cached_updated_str, cached_items = prev_entry if prev_entry is not None else ("", [])
         collected: List[Dict[str, Any]] = []
         with ThreadPoolExecutor(max_workers=len(NEWS_SOURCES)) as pool:
             futures = {pool.submit(_fetch_single_feed, src): src["name"] for src in NEWS_SOURCES}
@@ -261,8 +259,7 @@ def fetch_live_news(
 
         if deduped:
             updated_at_str = datetime.now(timezone.utc).strftime("%H:%M:%S UTC")
-            with _NEWS_CACHE_LOCK:
-                _NEWS_CACHE = (now, updated_at_str, deduped)
+            _NEWS_CACHE.set("feed", (updated_at_str, deduped))
             all_items = deduped
         else:
             all_items = cached_items

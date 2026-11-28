@@ -177,19 +177,15 @@ def run_walk_forward_backtest(
         )
 
     feat_df, feature_cols = build_features(clean_df)
-    labeled_df = create_target(
+    from core.ml.labeling import create_target_for_profile
+
+    labeled_df = create_target_for_profile(
         feat_df,
+        profile,
         mode=target_mode,
         take_profit_pct=tp_pct,
         stop_loss_pct=sl_pct,
         horizon_candles=horizon,
-        use_atr_barriers=profile.use_atr_barriers,
-        atr_tp_mult=profile.atr_tp_mult,
-        atr_sl_mult=profile.atr_sl_mult,
-        min_tp_pct=profile.min_tp_pct,
-        max_tp_pct=profile.max_tp_pct,
-        min_sl_pct=profile.min_sl_pct,
-        max_sl_pct=profile.max_sl_pct,
     ).reset_index(drop=True)
 
     purge_gap = horizon if target_mode == "triple_barrier" else 1

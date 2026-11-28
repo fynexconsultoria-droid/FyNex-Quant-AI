@@ -454,3 +454,38 @@ class ModelPersistence:
         if allow_fallback_to_latest:
             return self.load_latest_model(symbol, timeframe)
         return None
+
+
+def promote_and_record_champion(
+    storage: ModelPersistence,
+    db: Any,
+    *,
+    symbol: str,
+    timeframe: str,
+    version: Optional[int] = None,
+    promoted_by: str = "auto",
+    notes: str = "",
+    metrics: Optional[Dict[str, Any]] = None,
+    fallback_accuracy: float = 0.0,
+) -> Dict[str, Any]:
+    """Promove o modelo para Campeão Live em disco e registra o evento no histórico SQLite."""
+    champ_info = storage.promote_to_live(
+        symbol,
+        timeframe,
+        version=version,
+        promoted_by=promoted_by,
+        notes=notes,
+    )
+    m = metrics if isinstance(metrics, dict) else (champ_info.get("validation") or {})
+    db.record_model_promotion(
+        symbol=symbol,
+        timeframe=timeframe,
+        model_version=int(champ_info.get("version", version or 1)),
+        model_type=str(champ_info.get("model_type", m.get("model_type", "ensemble"))),
+        accuracy=float(champ_info.get("accuracy", fallback_accuracy or m.get("precision_buy", 0.0))),
+        precision_buy=float(m.get("precision_buy", 0.0)),
+        profit_factor=float(m.get("profit_factor", 0.0)),
+        promoted_by=promoted_by,
+        notes=notes,
+    )
+    return champ_info

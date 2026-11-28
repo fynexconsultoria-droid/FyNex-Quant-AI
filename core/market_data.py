@@ -139,6 +139,22 @@ def backfill_candles(
     return total_saved
 
 
+def _slice_after_last_gap(work: pd.DataFrame, max_allowed_gap_ms: float) -> pd.DataFrame:
+    """Retorna a fatia mais recente após a última lacuna temporal acima de `max_allowed_gap_ms`."""
+    if pd.api.types.is_datetime64_any_dtype(work["timestamp"]):
+        diffs_ms = work["timestamp"].diff().dt.total_seconds() * 1000.0
+    else:
+        raw_ts = work["timestamp"].astype("int64")
+        if int(raw_ts.max()) < 100_000_000_000:
+            raw_ts = raw_ts * 1000
+        diffs_ms = raw_ts.diff()
+    gap_mask = diffs_ms > max_allowed_gap_ms
+    if not gap_mask.any():
+        return work
+    last_gap_pos = int(np.where(gap_mask.values)[0][-1])
+    return work.iloc[last_gap_pos:].reset_index(drop=True)
+
+
 def get_latest_contiguous_segment(df: pd.DataFrame, timeframe: str) -> pd.DataFrame:
     """
     Retorna apenas o segmento contíguo mais recente do DataFrame (ordenado, sem duplicatas
@@ -151,20 +167,7 @@ def get_latest_contiguous_segment(df: pd.DataFrame, timeframe: str) -> pd.DataFr
     if len(work) < 2:
         return work
 
-    tf_ms = timeframe_to_ms(timeframe)
-    if pd.api.types.is_datetime64_any_dtype(work["timestamp"]):
-        diffs = work["timestamp"].diff().dt.total_seconds() * 1000.0
-    else:
-        raw_ts = work["timestamp"].astype("int64")
-        if int(raw_ts.max()) < 100_000_000_000:
-            raw_ts = raw_ts * 1000
-        diffs = raw_ts.diff()
-    gap_mask = diffs > (tf_ms * 1.5)
-    if not gap_mask.any():
-        return work
-
-    last_gap_pos = int(np.where(gap_mask.values)[0][-1])
-    return work.iloc[last_gap_pos:].reset_index(drop=True)
+    return _slice_after_last_gap(work, timeframe_to_ms(timeframe) * 1.5)
 
 
 def prepare_training_history(
@@ -188,19 +191,7 @@ def prepare_training_history(
     if len(work) < 2:
         return work
 
-    if pd.api.types.is_datetime64_any_dtype(work["timestamp"]):
-        diffs_ms = work["timestamp"].diff().dt.total_seconds() * 1000.0
-    else:
-        raw_ts = work["timestamp"].astype("int64")
-        if int(raw_ts.max()) < 100_000_000_000:
-            raw_ts = raw_ts * 1000
-        diffs_ms = raw_ts.diff()
-
     # Mercados globais fecham fins de semana (~48h) e feriados prolongados (~96-120h);
     # só quebra o segmento em lacunas maiores que 7 dias.
     max_allowed_gap_ms = max(timeframe_to_ms(timeframe) * 1.5, 7 * 24 * 3600 * 1000)
-    gap_mask = diffs_ms > max_allowed_gap_ms
-    if not gap_mask.any():
-        return work
-    last_gap_pos = int(np.where(gap_mask.values)[0][-1])
-    return work.iloc[last_gap_pos:].reset_index(drop=True)
+    return _slice_after_last_gap(work, max_allowed_gap_ms)

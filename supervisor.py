@@ -14,25 +14,13 @@ from logging.handlers import RotatingFileHandler
 import subprocess
 from typing import List, Optional
 
+from core.process import apply_low_cpu_env, extract_account_arg as _extract_account_arg
+
 BASE_DIR = os.path.abspath(os.path.dirname(__file__))
 BOT_SCRIPT = os.path.join(BASE_DIR, "trading_bot.py")
 STOP_SIGNAL_PATH = os.path.join(BASE_DIR, "bot.stop")
 
 logger = logging.getLogger("BotSupervisor")
-
-
-def _extract_account_arg(bot_args: Optional[List[str]]) -> Optional[str]:
-    args = list(bot_args or [])
-    for idx, arg in enumerate(args):
-        if arg == "--account" and idx + 1 < len(args):
-            val = str(args[idx + 1]).strip().lower()
-            if val in ("demo", "live"):
-                return val
-        elif arg.startswith("--account="):
-            val = arg.split("=", 1)[1].strip().lower()
-            if val in ("demo", "live"):
-                return val
-    return None
 
 
 def run_supervised(
@@ -70,9 +58,7 @@ def run_supervised(
         logger.info(f"Iniciando robô supervisionado: {' '.join(cmd)}")
 
         # Limita threads BLAS/OpenMP/Loky para nunca travar o PC durante retreino em segundo plano
-        child_env = os.environ.copy()
-        for env_var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS", "LOKY_MAX_CPU_COUNT"):
-            child_env.setdefault(env_var, "2")
+        child_env = apply_low_cpu_env(threads="2")
 
         creationflags = 0
         if os.name == "nt":

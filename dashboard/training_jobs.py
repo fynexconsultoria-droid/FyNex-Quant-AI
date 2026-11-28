@@ -319,26 +319,19 @@ def _run_ai_training_job(
         auto_promoted = False
         try:
             if db.is_auto_evolution_enabled():
-                from core.ml import ModelPersistence
+                from core.ml import ModelPersistence, promote_and_record_champion
 
                 ver_int = int(summary.get("model_version", 1))
-                champ_info = ModelPersistence(models_dir=models_dir).promote_to_live(
-                    symbol,
-                    timeframe,
+                promote_and_record_champion(
+                    ModelPersistence(models_dir=models_dir),
+                    db,
+                    symbol=symbol,
+                    timeframe=timeframe,
                     version=ver_int,
                     promoted_by="auto",
                     notes=f"Auto-evolução sincronizada ({trigger_tag} • {candles} candles)",
-                )
-                db.record_model_promotion(
-                    symbol=symbol,
-                    timeframe=timeframe,
-                    model_version=ver_int,
-                    model_type=str(champ_info.get("model_type", winner.get("model_type", "ensemble"))),
-                    accuracy=float(champ_info.get("accuracy", winner.get("precision_buy", 0.0))),
-                    precision_buy=float(winner.get("precision_buy", 0.0)),
-                    profit_factor=float(winner.get("profit_factor", 0.0)),
-                    promoted_by="auto",
-                    notes=f"Auto-evolução sincronizada ({trigger_tag} • {candles} candles)",
+                    metrics=winner,
+                    fallback_accuracy=float(winner.get("precision_buy", 0.0)),
                 )
                 auto_promoted = True
         except Exception:

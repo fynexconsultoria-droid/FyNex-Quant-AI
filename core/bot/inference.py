@@ -1,0 +1,301 @@
+"""
+Inferência em Candle Fechado e Despacho Demo/Live (FyNex Quant AI)
+==================================================================
+Avalia previsões pendentes, executa autópsia `PREDICTION_MISS`, coleta contexto
+macro e lições aprendidas, gera previsão e despacha para Demo ou Live.
+"""
+
+from __future__ import annotations
+
+import sys
+import threading
+from typing import Any
+
+import pandas as pd
+
+from core import entry_guard, macro_intelligence
+from core.bot.live_proposal_pipeline import submit_live_proposal
+from core.database import timeframe_to_seconds
+from core.logging_setup import logger
+from core.market_data import get_latest_contiguous_segment
+from core.ml import build_features, predict_signal
+from strategy_config import resolve_barriers
+
+
+def _tb_attr(name: str, default: Any) -> Any:
+    tb = sys.modules.get("trading_bot")
+    if tb is not None and hasattr(tb, name):
+        return getattr(tb, name)
+    return default
+
+
+def run_inference(runner: Any, closed_ts: int, closed_close: float, current_price: float) -> None:
+    """Executa inferência no candle recém-fechado e despacha entrada Demo ou proposta Live."""
+    assert runner.positions is not None
+    runner._hot_reload_newer_disk_model()
+
+    build_fn = _tb_attr("build_features", build_features)
+    predict_fn = _tb_attr("predict_signal", predict_signal)
+
+    full_history_df = get_latest_contiguous_segment(
+        runner.db.get_recent_candles(runner.symbol, runner.timeframe, limit=200), runner.timeframe
+    )
+    if len(full_history_df) >= 35:
+        feat_full_df, _ = build_fn(full_history_df)
+        closed_features = feat_full_df.iloc[-1:][runner.feature_cols]
+    else:
+        closed_features = pd.DataFrame()
+
+    with runner.model_lock:
+        active_model = runner.model
+        active_ver = runner.model_version
+        is_obs = runner.observation_mode
+
+    if active_model is None or is_obs:
+        logger.info("   👀 [MODO OBSERVAÇÃO] Sem modelo válido para inferência; aguardando dados para treino.")
+        return
+    if closed_features.empty or closed_features.isna().values.any():
+        return
+
+    feat_dict = closed_features.iloc[0].to_dict()
+    cur_atr = feat_dict.get("atr_pct")
+    dyn_tp, dyn_sl = resolve_barriers(runner.profile, atr_pct=float(cur_atr) if cur_atr is not None else None)
+
+    macro_adj = 0.0
+    try:
+        macro = macro_intelligence.fetch_macro_snapshot()
+        runner.last_macro = macro
+        if macro.get("available", True):
+            runner.macro_store.save_macro_snapshot(runner.symbol, runner.timeframe, closed_ts, macro)
+        macro_adj = float(macro.get("confidence_adjustment", 0.0))
+        logger.info(
+            f"   🌎 [MACRO & NOTÍCIAS] {macro.get('badge', '')} {macro.get('regime')} "
+            f"(Score {macro.get('macro_score', 0):+.1f} | DXY {macro.get('dxy_change_pct', 0):+.2f}% | "
+            f"US10Y {macro.get('us10y_yield', 0):.2f}% | Notícias {macro.get('news_sentiment_score', 0):+.2f} | "
+            f"Ajuste filtro: {macro_adj:+.0%})"
+        )
+    except Exception as e:
+        logger.warning(f"   ⚠️ Contexto macro indisponível neste ciclo (usando apenas IA técnica): {e}")
+
+    learned = runner.error_learning.evaluate_setup_against_lessons(
+        symbol=runner.symbol,
+        timeframe=runner.timeframe,
+        features_row=feat_dict,
+        macro_snapshot=runner.last_macro,
+        sl_pct=dyn_sl,
+    )
+    if learned["sl_atr_boost"] > 1.0:
+        dyn_sl = min(runner.profile.max_sl_pct, dyn_sl * learned["sl_atr_boost"])
+
+    pred, prob_down, prob_up = predict_fn(active_model, closed_features)
+    pred_id = runner.db.record_prediction(
+        symbol=runner.symbol,
+        timeframe=runner.timeframe,
+        model_version=active_ver,
+        candle_timestamp=closed_ts,
+        prediction=pred,
+        prob_up=prob_up,
+        prob_down=prob_down,
+        entry_price=closed_close,
+        tp_pct=dyn_tp,
+        sl_pct=dyn_sl,
+        horizon_candles=runner.horizon_candles,
+    )
+    logger.info(
+        f"   🤖 Previsão #{pred_id} (Modelo v{active_ver}): "
+        f"{'ALTA (1)' if pred == 1 else 'BAIXA/NEUTRO (0)'} "
+        f"[Prob. Alta: {prob_up:.1%} | Prob. Baixa: {prob_down:.1%}]"
+    )
+
+    try:
+        runner.error_learning.save_decision_snapshot(
+            symbol=runner.symbol,
+            timeframe=runner.timeframe,
+            features_row=feat_dict,
+            macro_snapshot=runner.last_macro,
+            candle_timestamp=closed_ts,
+            prediction_id=pred_id,
+            model_version=active_ver,
+            prob_up=prob_up,
+            extra={"tp_pct": dyn_tp, "sl_pct": dyn_sl, "prediction": pred, "entry_price": closed_close},
+        )
+    except Exception:
+        pass
+
+    effective_confidence = min(0.88, max(0.55, runner.active_confidence + macro_adj + learned["confidence_penalty"]))
+
+    if not runner.positions.in_position and pred == 1 and prob_up >= effective_confidence:
+        last_trade = None
+        try:
+            with runner.db._get_connection() as conn:
+                row = conn.execute(
+                    "SELECT reason, pnl_usd, exit_time FROM simulated_trades "
+                    "WHERE symbol = ? AND timeframe = ? AND mode = ? ORDER BY id DESC LIMIT 1",
+                    (runner.symbol, runner.timeframe, runner.final_mode),
+                ).fetchone()
+                last_trade = dict(row) if row else None
+        except Exception:
+            last_trade = None
+
+        cooldown_sec = timeframe_to_seconds(runner.timeframe) * 2
+        consec_losses = runner.positions.risk.consecutive_losses() if runner.positions.risk else 0
+        daily_pnl = runner.positions.risk.daily_pnl_usd() if runner.positions.risk else 0.0
+        max_daily_loss = runner.positions.risk.max_daily_loss_usdt if runner.positions.risk else 20.0
+
+        safe_to_enter, guard_reasons = entry_guard.evaluate_entry_safety(
+            features_row=feat_dict,
+            macro_snapshot=runner.last_macro,
+            last_trade=last_trade,
+            cooldown_seconds=cooldown_sec,
+            consecutive_losses=consec_losses,
+            learned_guard_result=learned,
+        )
+        if safe_to_enter:
+            safe_amount, size_mult, size_notes = entry_guard.compute_safe_position_size(
+                base_amount_usdt=runner.positions.trade_amount_usdt,
+                features_row=feat_dict,
+                macro_snapshot=runner.last_macro,
+                consecutive_losses=consec_losses,
+                daily_pnl_usd=daily_pnl,
+                max_daily_loss_usdt=max_daily_loss,
+                learned_size_multiplier=learned["size_multiplier"],
+                learned_notes=learned["matched_lessons"],
+            )
+            size_detail = f" ({'; '.join(size_notes)})" if size_notes else ""
+            if runner.account == "live" or runner.final_mode == "live":
+                submit_live_proposal(
+                    runner,
+                    symbol=runner.symbol,
+                    model_version=active_ver,
+                    prob_up=prob_up,
+                    effective_confidence=effective_confidence,
+                    current_price=current_price,
+                    dyn_tp=dyn_tp,
+                    dyn_sl=dyn_sl,
+                    feat_dict=feat_dict,
+                    fallback_base_amount=safe_amount,
+                    champion_metrics=runner.champion_metrics,
+                    reason_builder=lambda pot_p, mic_s: (
+                        f"{pot_p}IA Campeã v{active_ver} ({prob_up:.1%} >= {effective_confidence:.1%}){size_detail}{mic_s}"
+                    ),
+                    extra_context={
+                        "candle_timestamp": closed_ts,
+                        "prediction_id": pred_id,
+                    },
+                    log_events=True,
+                )
+            else:
+                logger.info(
+                    f"   🛡️ [ENTRADA APROVADA DEMO] IA ({prob_up:.1%} >= {effective_confidence:.1%}) | "
+                    f"Alvo Dinâmico: TP {dyn_tp*100:.2f}% / SL {dyn_sl*100:.2f}% | "
+                    f"Caixa: ${safe_amount:.2f} ({size_mult*100:.0f}%){size_detail}"
+                )
+                runner.positions.try_open(
+                    current_price,
+                    active_ver,
+                    prob_up,
+                    tp_pct_override=dyn_tp,
+                    sl_pct_override=dyn_sl,
+                    amount_usdt_override=safe_amount,
+                    entry_context={
+                        "features": feat_dict,
+                        "macro": dict(runner.last_macro) if runner.last_macro else None,
+                        "candle_timestamp": closed_ts,
+                        "prediction_id": pred_id,
+                    },
+                )
+        else:
+            logger.info(f"   🛡️ [ENTRADA BLOQUEADA POR SEGURANÇA] {' | '.join(guard_reasons)}")
+    elif not runner.positions.in_position and pred == 1 and prob_up < effective_confidence:
+        logger.info(
+            f"   ✋ [SINAL FILTRADO] Probabilidade de alta ({prob_up:.1%}) "
+            f"abaixo do filtro combinado IA+Macro ({effective_confidence:.1%})."
+        )
+
+
+def process_closed_candle(runner: Any, closed_candle: pd.Series, current_price: float) -> None:
+    """Processa fechamento de candle: avalia previsões, calibra, retreina, infere e dispara scanners."""
+    closed_ts = int(closed_candle["timestamp"].timestamp() * 1000)
+    if closed_ts <= runner.last_evaluated_candle_ts:
+        return
+
+    closed_close = float(closed_candle["close"])
+    runner.last_evaluated_candle_ts = closed_ts
+    runner.candles_since_retrain += 1
+    closed_time_str = closed_candle["timestamp"].strftime("%Y-%m-%d %H:%M:%S")
+
+    logger.info(f"\n🔔 [NOVO CANDLE FECHADO] {closed_time_str} | Fechamento: ${closed_close:,.2f}")
+
+    evaluations = runner.db.evaluate_pending_predictions(runner.symbol, runner.timeframe, closed_ts, closed_close)
+    for ev in evaluations:
+        status = "✅ ACERTO" if ev["is_correct"] else "❌ ERRO"
+        logger.info(
+            f"   [FEEDBACK IA] Previsão #{ev['id']}: Sinal={ev['prediction']} "
+            f"| Realizado={ev['actual_direction']} -> {status} "
+            f"(Entrada: ${ev['entry_price']:,.2f} -> Fechou: ${ev['actual_close']:,.2f})"
+        )
+        if ev.get("prediction") == 1 and not ev.get("is_correct"):
+            try:
+                snap = runner.error_learning.get_snapshot(
+                    runner.symbol, runner.timeframe, prediction_id=ev["id"]
+                )
+                params = dict(snap["parameters"]) if snap else {}
+                params.setdefault("prob_up", float(ev.get("prob_up") or 0.0))
+                pm_res = runner.error_learning.record_error_postmortem(
+                    source="PREDICTION_MISS",
+                    symbol=runner.symbol,
+                    timeframe=runner.timeframe,
+                    params=params,
+                    outcome_reason=str(ev.get("outcome") or "MISS"),
+                    candle_timestamp=snap.get("candle_timestamp") if snap else None,
+                    model_version=int(snap.get("model_version") or runner.model_version) if snap else runner.model_version,
+                    prob_up=float(ev.get("prob_up") or 0.0),
+                )
+                logger.info(
+                    f"   🔬 [AUTO-ANÁLISE PREVISÃO #{ev['id']}] {pm_res['primary_label']} | "
+                    f"{pm_res['lesson_text']}"
+                )
+            except Exception as el_err:
+                logger.debug(f"Falha na auto-análise da previsão #{ev['id']}: {el_err}")
+
+    acc_stats = runner._refresh_calibration()
+    if acc_stats["total"] > 0:
+        logger.info(
+            f"   📊 [ACURÁCIA VIVA] Últimas {acc_stats['total']} previsões: "
+            f"{acc_stats['correct']} acertos ({acc_stats['accuracy_pct']:.1f}% de assertividade real)"
+        )
+    logger.info(
+        f"   {runner.calib['badge']} [AUTO-CALIBRAÇÃO] {runner.calib['mode']} -> "
+        f"Filtro Ativo: {runner.active_confidence:.1%} ({runner.calib['description']})"
+    )
+
+    runner._maybe_trigger_retrain()
+    runner._run_inference(closed_ts, closed_close, current_price)
+
+    threading_mod = _tb_attr("threading", threading)
+
+    if (runner.account == "live" or runner.final_mode == "live") and not runner._live_scan_in_progress:
+        def _scan_other_crypto_bg() -> None:
+            try:
+                runner._scan_additional_live_opportunities()
+            except Exception as scan_err:
+                logger.debug(f"[SCANNER CONTA REAL] Erro ao buscar oportunidades extras: {scan_err}")
+            finally:
+                runner._live_scan_in_progress = False
+
+        runner._live_scan_in_progress = True
+        threading_mod.Thread(target=_scan_other_crypto_bg, daemon=True).start()
+
+    if runner.account != "live" and not runner._forex_cycle_in_progress:
+        macro_copy = dict(runner.last_macro) if runner.last_macro else None
+
+        def _run_forex_bg() -> None:
+            try:
+                runner.forex_trader.run_cycle(macro_snapshot=macro_copy)
+            except Exception as e:
+                logger.warning(f"   ⚠️ [FOREX IA] Erro no ciclo de pares de moedas: {e}")
+            finally:
+                runner._forex_cycle_in_progress = False
+
+        runner._forex_cycle_in_progress = True
+        threading_mod.Thread(target=_run_forex_bg, daemon=True).start()

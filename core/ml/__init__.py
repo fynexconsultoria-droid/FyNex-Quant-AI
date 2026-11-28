@@ -11,8 +11,8 @@ from core.ml.calibration import (
     optimize_confidence_threshold,
 )
 from core.ml.features import FEATURE_COLUMNS, build_features
-from core.ml.labeling import create_target
-from core.ml.persistence import ModelPersistence
+from core.ml.labeling import create_target, create_target_for_profile
+from core.ml.persistence import ModelPersistence, promote_and_record_champion
 from core.ml.training import (
     InsufficientLabelsError,
     _base_et,
@@ -41,6 +41,8 @@ __all__ = [
     "InsufficientLabelsError",
     "build_features",
     "create_target",
+    "create_target_for_profile",
+    "promote_and_record_champion",
     "optimize_confidence_threshold",
     "predict_prob_up",
     "predict_signal",
