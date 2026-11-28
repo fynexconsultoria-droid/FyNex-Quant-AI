@@ -17,6 +17,7 @@ from dashboard.schemas import (
     AiTrainSchedulePayload,
 )
 from dashboard.security import require_csrf
+from dashboard.services.runtime import get_db_path as _db_path
 from dashboard.training_jobs import (
     get_auto_train_schedule,
     get_train_state,
@@ -25,13 +26,6 @@ from dashboard.training_jobs import (
 )
 
 router = APIRouter(tags=["ai"])
-
-
-def _db_path() -> str:
-    srv = sys.modules.get("dashboard.server")
-    if srv is not None and hasattr(srv, "DB_PATH"):
-        return str(srv.DB_PATH)
-    return DEFAULT_DB_PATH
 
 
 @router.get("/api/ai/performance")

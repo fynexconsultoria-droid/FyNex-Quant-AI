@@ -11,6 +11,7 @@ from core import forex_ai_trader, forex_market, macro_intelligence, xtb_copilot
 from core.logging_setup import DEFAULT_DB_PATH
 from dashboard.schemas import CopilotStatusPayload, TelegramConfigPayload, XTBOrderPayload
 from dashboard.security import require_csrf
+from dashboard.services.runtime import get_db_path as _db_path
 
 router = APIRouter(tags=["xtb"])
 _FOREX_TRADER_CACHE: dict[str, forex_ai_trader.ForexAITrader] = {}
@@ -23,13 +24,6 @@ def _get_forex_trader() -> forex_ai_trader.ForexAITrader:
         trader = forex_ai_trader.ForexAITrader(db_path=path)
         _FOREX_TRADER_CACHE[path] = trader
     return trader
-
-
-def _db_path() -> str:
-    srv = sys.modules.get("dashboard.server")
-    if srv is not None and hasattr(srv, "DB_PATH"):
-        return str(srv.DB_PATH)
-    return DEFAULT_DB_PATH
 
 
 def _get_xtb_store() -> forex_market.XTBDeskStore:
