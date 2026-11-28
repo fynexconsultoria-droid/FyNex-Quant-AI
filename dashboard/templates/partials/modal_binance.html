@@ -2,17 +2,10 @@
     <div class="modal-content binance-modal">
       <div class="modal-header">
         <div class="modal-brand">
-          <div class="binance-modal-logo">
-            <svg viewBox="0 0 24 24" width="28" height="28">
-              <path d="M12 2L8.5 5.5L12 9L15.5 5.5L12 2Z" fill="#F0B90B"/>
-              <path d="M3.5 10.5L7 14L10.5 10.5L7 7L3.5 10.5Z" fill="#F0B90B"/>
-              <path d="M13.5 10.5L17 14L20.5 10.5L17 7L13.5 10.5Z" fill="#F0B90B"/>
-              <path d="M8.5 15.5L12 19L15.5 15.5L12 12L8.5 15.5Z" fill="#F0B90B"/>
-            </svg>
-          </div>
+          <div class="binance-modal-logo" style="font-size: 1.55rem;">🌐</div>
           <div>
-            <h2>Conexão com a Conta Binance</h2>
-            <p class="modal-sub">Vincule sua chave de API para leitura de saldo e execução quantitativa</p>
+            <h2>Corretora Internacional (MetaTrader 5 — Grátis)</h2>
+            <p class="modal-sub">Conecte qualquer corretora MT5 (Exness, IC Markets, Pepperstone, XM, Deriv) — Forex, Cripto, Ouro e Índices na mesma conta</p>
           </div>
         </div>
         <button class="modal-close-btn" id="btnCloseBinanceModal" aria-label="Fechar">&times;</button>
@@ -20,28 +13,28 @@
 
       <div class="modal-body">
         <div class="binance-status-banner disconnected" id="modalConnectionBanner">
-          <div class="banner-icon" id="modalBannerIcon">⚠️</div>
+          <div class="banner-icon" id="modalBannerIcon">🌐</div>
           <div class="banner-text">
-            <strong id="modalBannerTitle">Nenhuma Chave Binance Ativa</strong>
-            <span id="modalBannerDesc">O robô está operando em simulação pública. Configure suas credenciais para sincronizar sua conta.</span>
+            <strong id="modalBannerTitle">Nenhuma Conta MT5 Conectada</strong>
+            <span id="modalBannerDesc">Operando em simulação gratuita. Informe Login, Senha e Servidor de sua conta Demo ou Real MT5 para unificar Forex e Criptomoedas.</span>
           </div>
         </div>
 
         <div class="form-group">
-          <label class="form-label">Ambiente da Exchange</label>
+          <label class="form-label">Tipo de Conta na Corretora MT5</label>
           <div class="segmented-control">
             <button type="button" class="segment-btn active" id="segTestnet">
               <span class="seg-icon">🧪</span>
               <div class="seg-text">
-                <span class="seg-title">Testnet (Sandbox)</span>
-                <span class="seg-sub">Ambiente de testes sem risco</span>
+                <span class="seg-title">Conta Demo Grátis (MT5)</span>
+                <span class="seg-sub">100% gratuita, sem risco, todos os ativos</span>
               </div>
             </button>
             <button type="button" class="segment-btn" id="segLive">
               <span class="seg-icon">⚡</span>
               <div class="seg-text">
-                <span class="seg-title">Binance Real (Spot)</span>
-                <span class="seg-sub">Conta oficial binance.com</span>
+                <span class="seg-title">Conta Real (MT5 Live)</span>
+                <span class="seg-sub">Execução direta na sua corretora</span>
               </div>
             </button>
           </div>
@@ -54,80 +47,104 @@
               <input type="radio" name="tradingMode" value="paper" id="modePaper" checked>
               <div class="mode-card">
                 <div class="mode-icon">🛡️</div>
-                <div class="mode-title">Paper Trading</div>
-                <div class="mode-desc">Lê mercado e saldo da Binance, mas opera apenas simulado sem risco.</div>
+                <div class="mode-title">Paper (Local)</div>
+                <div class="mode-desc">Simulação interna gratuita sem enviar ordens à corretora.</div>
               </div>
             </label>
             <label class="mode-option">
               <input type="radio" name="tradingMode" value="testnet" id="modeTestnet">
               <div class="mode-card">
                 <div class="mode-icon">🧪</div>
-                <div class="mode-title">Testnet Trading</div>
-                <div class="mode-desc">Executa ordens reais na rede de testes com fundos fictícios.</div>
+                <div class="mode-title">MT5 Demo Grátis</div>
+                <div class="mode-desc">Envia ordens reais na conta Demo gratuita da corretora (Forex + Cripto).</div>
               </div>
             </label>
             <label class="mode-option">
               <input type="radio" name="tradingMode" value="live" id="modeLive">
               <div class="mode-card live-mode">
                 <div class="mode-icon">🔴</div>
-                <div class="mode-title">Live Trading Real</div>
-                <div class="mode-desc">Executa ORDENS REAIS na sua conta Spot! (Bloqueado no robô até a validação)</div>
+                <div class="mode-title">MT5 Conta Real</div>
+                <div class="mode-desc">Executa ORDENS REAIS com SL/TP nativos na corretora MT5!</div>
               </div>
             </label>
           </div>
         </div>
 
+        <div class="form-group">
+          <label class="form-label">
+            Servidor da Corretora MT5
+            <span class="label-hint">Clique em uma corretora gratuita popular ou digite o servidor da sua conta</span>
+          </label>
+          <div class="quick-amounts" id="mt5BrokerPresets" style="margin-bottom: 8px; flex-wrap: wrap;">
+            <button type="button" class="quick-btn" data-mt5-server="Exness-MT5Trial">Exness Demo</button>
+            <button type="button" class="quick-btn" data-mt5-server="ICMarketsSC-Demo">IC Markets Demo</button>
+            <button type="button" class="quick-btn" data-mt5-server="Pepperstone-Demo">Pepperstone Demo</button>
+            <button type="button" class="quick-btn" data-mt5-server="XMGlobal-MT5">XM Global</button>
+            <button type="button" class="quick-btn" data-mt5-server="Deriv-Demo">Deriv Demo</button>
+          </div>
+          <input type="text" id="inputMt5Server" placeholder="Ex.: Exness-MT5Trial, ICMarketsSC-Demo, Deriv-Demo" spellcheck="false" autocomplete="off">
+        </div>
+
         <div class="form-grid">
           <div class="form-group">
             <label class="form-label" for="inputApiKey">
-              API Key (Chave da API)
+              Login (Nº da Conta MT5)
               <span class="label-hint" id="apiKeyStatusHint"></span>
             </label>
             <div class="input-with-action">
-              <input type="text" id="inputApiKey" placeholder="Cole sua API Key da Binance aqui" spellcheck="false" autocomplete="off">
+              <input type="text" id="inputApiKey" placeholder="Ex.: 12345678" spellcheck="false" autocomplete="off">
               <button type="button" class="input-inner-btn" id="btnPasteApiKey" title="Colar da área de transferência">📋 Colar</button>
             </div>
           </div>
 
           <div class="form-group">
             <label class="form-label" for="inputApiSecret">
-              API Secret (Chave Secreta)
+              Senha da Conta MT5
               <span class="label-hint" id="apiSecretStatusHint"></span>
             </label>
             <div class="input-with-action">
-              <input type="password" id="inputApiSecret" placeholder="Cole sua API Secret aqui" spellcheck="false" autocomplete="off">
+              <input type="password" id="inputApiSecret" placeholder="Senha da conta MT5" spellcheck="false" autocomplete="off">
               <button type="button" class="input-inner-btn" id="btnToggleSecret" title="Mostrar/Ocultar">👁️</button>
             </div>
           </div>
         </div>
 
-        <div class="form-group">
-          <label class="form-label" for="inputTradeAmount">
-            Valor por Ordem (USDT)
-            <span class="label-hint">Montante alocado quando a IA sinalizar compra</span>
-          </label>
-          <div class="amount-input-row">
-            <div class="input-prefix-box">
-              <span class="input-prefix">$</span>
-              <input type="number" id="inputTradeAmount" value="50.00" min="10" step="5">
-              <span class="input-suffix">USDT</span>
+        <div class="form-grid">
+          <div class="form-group">
+            <label class="form-label" for="inputTradeAmount">
+              Lote Padrão por Ordem
+              <span class="label-hint">Micro-lote (0.01) ideal para começar</span>
+            </label>
+            <div class="amount-input-row">
+              <div class="input-prefix-box">
+                <input type="number" id="inputTradeAmount" value="0.01" min="0.01" max="50" step="0.01">
+                <span class="input-suffix">Lotes</span>
+              </div>
+              <div class="quick-amounts">
+                <button type="button" class="quick-btn" data-amount="0.01">0.01</button>
+                <button type="button" class="quick-btn" data-amount="0.05">0.05</button>
+                <button type="button" class="quick-btn" data-amount="0.10">0.10</button>
+                <button type="button" class="quick-btn" data-amount="0.50">0.50</button>
+              </div>
             </div>
-            <div class="quick-amounts">
-              <button type="button" class="quick-btn" data-amount="25">$25</button>
-              <button type="button" class="quick-btn" data-amount="50">$50</button>
-              <button type="button" class="quick-btn" data-amount="100">$100</button>
-              <button type="button" class="quick-btn" data-amount="200">$200</button>
-            </div>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="inputMt5TerminalPath">
+              Caminho terminal64.exe (Opcional)
+              <span class="label-hint">Deixe vazio para detectar automaticamente</span>
+            </label>
+            <input type="text" id="inputMt5TerminalPath" placeholder="Auto-detecção no Windows" spellcheck="false" autocomplete="off">
           </div>
         </div>
 
         <div class="test-result-box" id="testResultBox" style="display: none;"></div>
 
         <div class="security-notice-box">
-          <div class="notice-icon">🔒</div>
+          <div class="notice-icon">💡</div>
           <div class="notice-content">
-            <h4>Recomendação Crítica de Segurança:</h4>
-            <p>Ao criar sua API Key na Binance, marque <strong>apenas</strong> <code>Habilitar Leitura</code> e <code>Habilitar Trading Spot</code>. <strong>NUNCA habilite 'Saques' (Withdrawal)</strong>.</p>
+            <h4>Como conectar grátis em 2 minutos (sem precisar de Binance):</h4>
+            <p>1) Baixe o <strong>MetaTrader 5</strong> grátis no Windows (Exness, IC Markets, Pepperstone, XM ou Deriv). 2) Crie uma <strong>Conta Demo Gratuita</strong> (já vem com Forex, BTC/ETH/SOL, Ouro e Índices). 3) Deixe o MT5 aberto com <em>Algo Trading</em> ativo, informe Login/Senha/Servidor acima e clique em <strong>Testar Conexão</strong>.</p>
           </div>
         </div>
       </div>
@@ -135,10 +152,10 @@
       <div class="modal-footer">
         <button type="button" class="btn btn-secondary" id="btnModalTest">
           <span class="btn-spinner" id="modalTestSpinner" style="display:none;">⏳</span>
-          <span id="btnModalTestText">🔍 Testar Conexão</span>
+          <span id="btnModalTestText">🔍 Testar Conexão MT5</span>
         </button>
         <button type="button" class="btn btn-binance-primary" id="btnModalSave">
-          <span id="btnModalSaveText">💾 Salvar e Aplicar</span>
+          <span id="btnModalSaveText">💾 Salvar e Conectar</span>
         </button>
       </div>
     </div>
@@ -150,4 +167,3 @@
     <span class="ai-chat-fab-icon">🤖</span>
     <span class="ai-chat-fab-label">Chat IA</span>
   </button>
-

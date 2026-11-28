@@ -30,23 +30,36 @@ _TF_RE = re.compile(OPERATIONAL_TIMEFRAME_PATTERN)
 
 def build_live_readiness(symbol: str, champion_meta: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     import trading_bot
+    from core import mt5 as mt5_broker
 
     bin_cfg = binance_client.load_binance_config()
-    has_keys = bool(bin_cfg["has_keys"])
-    is_prod_keys = has_keys and not bool(bin_cfg["testnet"])
+    mt5_cfg = mt5_broker.load_mt5_config()
+    has_mt5_real = bool(mt5_cfg["has_credentials"]) and not bool(mt5_cfg["is_demo"])
+    has_keys = bool(bin_cfg["has_keys"]) or bool(mt5_cfg["has_credentials"])
+    is_prod_keys = has_mt5_real or (bool(bin_cfg["has_keys"]) and not bool(bin_cfg["testnet"]))
     live_flag_enabled = bool(getattr(trading_bot, "LIVE_TRADING_ENABLED", False))
     has_champion = champion_meta is not None
+
+    broker_detail = (
+        f"MT5 Conectada ({mt5_cfg['server']} • #{mt5_cfg['login_str']})"
+        if has_mt5_real
+        else (
+            f"MT5 Demo ({mt5_cfg['server']})"
+            if mt5_cfg["has_credentials"]
+            else (
+                f"Binance ({bin_cfg['api_key_masked']})"
+                if (bin_cfg["has_keys"] and not bin_cfg["testnet"])
+                else "Configure sua conta gratuita no MetaTrader 5"
+            )
+        )
+    )
 
     checks = [
         {
             "key": "binance_keys",
-            "label": "Chaves API Binance Spot (Produção)",
+            "label": "Corretora Internacional MT5 (Produção)",
             "ok": is_prod_keys,
-            "detail": (
-                f"Conectada ({bin_cfg['api_key_masked']})"
-                if is_prod_keys
-                else ("Chaves atuais são de Testnet (Sandbox)" if has_keys else "API Key/Secret não configuradas")
-            ),
+            "detail": broker_detail,
         },
         {
             "key": "champion_model",

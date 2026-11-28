@@ -88,3 +88,30 @@ class BinanceTestPayload(BaseModel):
     api_key: Optional[str] = None
     api_secret: Optional[str] = None
     testnet: Optional[bool] = None
+
+
+class BrokerConfigPayload(BaseModel):
+    login: Optional[str] = ""
+    password: Optional[str] = ""
+    server: Optional[str] = ""
+    is_demo: bool = True
+    trading_mode: str = "demo"
+    default_lot: float = 0.01
+    terminal_path: Optional[str] = ""
+    symbol_suffix: Optional[str] = ""
+
+
+class BrokerTestPayload(BaseModel):
+    login: Optional[str] = None
+    password: Optional[str] = None
+    server: Optional[str] = None
+    terminal_path: Optional[str] = None
+
+
+class BrokerOrderPayload(BaseModel):
+    symbol: str
+    side: str
+    lots: float = 0.01
+    sl_price: Optional[float] = None
+    tp_price: Optional[float] = None
+    comment: str = "FyNex Quant AI"

@@ -1,0 +1,47 @@
+"""
+Integração com Corretora Internacional via MetaTrader 5 (FyNex Quant AI)
+========================================================================
+Conecta gratuitamente a qualquer corretora internacional compatível com MT5
+(Exness, IC Markets, Pepperstone, XM, Deriv, Tickmill, etc.) unificando
+Forex, Criptomoedas, Metais Preciosos, Energia e Índices Globais (Demo e Real).
+"""
+
+from core.mt5.client import (
+    close_mt5_position,
+    connect_mt5,
+    execute_mt5_market_order,
+    fetch_mt5_candles,
+    fetch_mt5_ticker,
+    get_mt5_account_summary,
+    get_mt5_health,
+    is_mt5_package_available,
+    list_mt5_open_positions,
+    test_mt5_connection,
+)
+from core.mt5.config import (
+    ENV_PATH,
+    MT5_POPULAR_BROKERS,
+    MT5_SYMBOL_ALIASES,
+    load_mt5_config,
+    resolve_mt5_symbol,
+    save_mt5_config,
+)
+
+__all__ = [
+    "ENV_PATH",
+    "MT5_POPULAR_BROKERS",
+    "MT5_SYMBOL_ALIASES",
+    "close_mt5_position",
+    "connect_mt5",
+    "execute_mt5_market_order",
+    "fetch_mt5_candles",
+    "fetch_mt5_ticker",
+    "get_mt5_account_summary",
+    "get_mt5_health",
+    "is_mt5_package_available",
+    "list_mt5_open_positions",
+    "load_mt5_config",
+    "resolve_mt5_symbol",
+    "save_mt5_config",
+    "test_mt5_connection",
+]

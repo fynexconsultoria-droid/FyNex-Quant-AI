@@ -10,6 +10,7 @@ import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import binance_client
+from core import mt5 as mt5_broker
 from core.database import timeframe_to_seconds
 from core.infra.sqlite import sqlite_readonly_optional, table_exists
 from core.ml import DynamicCalibrator, ModelPersistence
@@ -201,6 +202,17 @@ def build_bot_status(
         "trading_mode": bin_cfg["trading_mode"],
         "trade_amount_usdt": bin_cfg["trade_amount_usdt"],
     }
+    mt5_cfg = mt5_broker.load_mt5_config()
+    broker_summary = {
+        "provider": mt5_cfg["broker_provider"],
+        "has_credentials": mt5_cfg["has_credentials"],
+        "login": mt5_cfg["login_str"],
+        "server": mt5_cfg["server"],
+        "is_demo": mt5_cfg["is_demo"],
+        "trading_mode": mt5_cfg["trading_mode"],
+        "default_lot": mt5_cfg["default_lot"],
+        "package_installed": mt5_broker.is_mt5_package_available(),
+    }
 
     return {
         "account": account or "demo",
@@ -222,6 +234,7 @@ def build_bot_status(
         "simulated_capital": 1000.0 + paper_pnl_usd,
         "open_position": open_position,
         "binance": binance_summary,
+        "broker": broker_summary,
     }
 
 

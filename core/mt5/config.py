@@ -1,0 +1,239 @@
+"""
+Configuração de Credenciais e Mapeamento de Ativos MetaTrader 5 (FyNex Quant AI)
+================================================================================
+Gerencia credenciais MT5 no `.env` (Login, Senha, Servidor, Terminal opcional,
+Demo/Real, Lote padrão) e traduz símbolos internos (`BTC/USDT`, `EUR/USD`,
+`XAU/USD`, `US500/USD`) para o código exato da corretora conectada.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+from core.infra.env_store import get_env_value, mask_secret, read_env_file, update_env_keys
+from core.infra.utils import to_float
+from core.logging_setup import BASE_DIR
+
+ENV_PATH = os.path.join(BASE_DIR, ".env")
+VALID_MT5_MODES = ("paper", "demo", "live")
+
+_LOGIN_RE = re.compile(r"^[0-9]{4,20}$")
+_SERVER_RE = re.compile(r"^[A-Za-z0-9._\-\s]{2,80}$")
+_SUFFIX_RE = re.compile(r"^[A-Za-z0-9._\-]{0,16}$")
+
+MT5_POPULAR_BROKERS: Tuple[Dict[str, str], ...] = (
+    {"name": "Exness (Demo Grátis)", "server_hint": "Exness-MT5Trial", "note": "Forex + Cripto 24/7 + Ouro + Índices"},
+    {"name": "IC Markets (Demo Grátis)", "server_hint": "ICMarketsSC-Demo", "note": "Spreads raw + Forex + Cripto + Índices"},
+    {"name": "Pepperstone (Demo Grátis)", "server_hint": "Pepperstone-Demo", "note": "Forex + Cripto + Commodities + Índices"},
+    {"name": "XM Global (Demo Grátis)", "server_hint": "XMGlobal-MT5", "note": "Conta Demo ilimitada multi-ativos"},
+    {"name": "Deriv (Demo Grátis)", "server_hint": "Deriv-Demo", "note": "Forex + Cripto + Commodities + Sintéticos"},
+    {"name": "RoboForex (Demo Grátis)", "server_hint": "RoboForex-Demo", "note": "Forex + Cripto + Ações + Metais"},
+)
+
+# Candidatos de ticker em ordem de prioridade para as principais corretoras MT5 internacionais
+MT5_SYMBOL_ALIASES: Dict[str, Tuple[str, ...]] = {
+    # Criptomoedas (24/7 nas corretoras MT5)
+    "BTC/USDT": ("BTCUSD", "BTCUSDT", "BTCUSDm", "BTCUSD.a", "BTC/USD"),
+    "ETH/USDT": ("ETHUSD", "ETHUSDT", "ETHUSDm", "ETHUSD.a", "ETH/USD"),
+    "SOL/USDT": ("SOLUSD", "SOLUSDT", "SOLUSDm", "SOL/USD"),
+    "BNB/USDT": ("BNBUSD", "BNBUSDT", "BNBUSDm", "BNB/USD"),
+    "XRP/USDT": ("XRPUSD", "XRPUSDT", "XRPUSDm", "XRP/USD"),
+    # Forex (Pares de Moedas)
+    "EUR/USD": ("EURUSD", "EURUSDm", "EURUSD.r", "EURUSD.a", "EURUSDpro"),
+    "GBP/USD": ("GBPUSD", "GBPUSDm", "GBPUSD.r", "GBPUSD.a"),
+    "USD/JPY": ("USDJPY", "USDJPYm", "USDJPY.r", "USDJPY.a"),
+    "USD/BRL": ("USDBRL", "USDBRLm", "USDBRL.r"),
+    "EUR/BRL": ("EURBRL", "EURBRLm"),
+    "AUD/USD": ("AUDUSD", "AUDUSDm", "AUDUSD.r"),
+    "USD/CHF": ("USDCHF", "USDCHFm", "USDCHF.r"),
+    # Metais & Energia
+    "XAU/USD": ("XAUUSD", "GOLD", "XAUUSDm", "XAUUSD.r", "GOLDm"),
+    "XAG/USD": ("XAGUSD", "SILVER", "XAGUSDm", "XAGUSD.r"),
+    "XPT/USD": ("XPTUSD", "PLATINUM", "XPTUSDm"),
+    "COPPER/USD": ("COPPER", "XCUUSD", "COPPERm"),
+    "OIL/USD": ("USOIL", "WTI", "XTIUSD", "USOILm", "CL"),
+    "BRENT/USD": ("UKOIL", "BRENT", "XBRUSD", "UKOILm"),
+    "NATGAS/USD": ("NATGAS", "XNGUSD", "NGAS"),
+    # Índices Globais
+    "US500/USD": ("US500", "SP500", "SPX500", "US500m", "US500.cash"),
+    "US100/USD": ("US100", "USTEC", "NAS100", "NDX100", "USTECm", "US100.cash"),
+    "US30/USD": ("US30", "DJ30", "WS30", "US30m", "US30.cash"),
+    "DE40/USD": ("DE40", "GER40", "DAX40", "DE30", "DE40m"),
+    "JP225/USD": ("JP225", "JPN225", "NIKKEI225", "JP225m"),
+}
+
+
+def resolve_mt5_symbol(
+    internal_symbol: str,
+    available_symbols: Optional[Iterable[str]] = None,
+    suffix: str = "",
+) -> str:
+    """
+    Traduz um símbolo interno (`BTC/USDT`, `EUR/USD`, `XAU/USD`) para o ticker exato
+    disponível na corretora MT5 conectada (incluindo detecção automática de sufixos).
+    """
+    key = (internal_symbol or "BTC/USDT").strip().upper()
+    clean_suffix = (suffix or "").strip()
+    candidates: List[str] = []
+    aliases = MT5_SYMBOL_ALIASES.get(key, ())
+
+    if clean_suffix:
+        for base in aliases:
+            if not base.endswith(clean_suffix):
+                candidates.append(f"{base}{clean_suffix}")
+    candidates.extend(aliases)
+
+    compact = key.replace("/", "")
+    if compact not in candidates:
+        candidates.append(compact)
+    if key.endswith("/USDT"):
+        usd_ver = compact[:-1]  # BTCUSDT -> BTCUSD
+        if usd_ver not in candidates:
+            candidates.append(usd_ver)
+
+    if available_symbols is None:
+        return candidates[0] if candidates else compact
+
+    avail_list = [str(s) for s in available_symbols if s]
+    avail_upper = {s.upper(): s for s in avail_list}
+
+    # 1. Match exato (case-insensitive)
+    for cand in candidates:
+        found = avail_upper.get(cand.upper())
+        if found:
+            return found
+
+    # 2. Match por prefixo + sufixo curto de corretora (ex.: EURUSDm, EURUSD.pro, BTCUSD#)
+    for cand in candidates[:4]:
+        cu = cand.upper()
+        for sym in avail_list:
+            su = sym.upper()
+            if su.startswith(cu) and 0 < (len(su) - len(cu)) <= 6:
+                return sym
+
+    return candidates[0] if candidates else compact
+
+
+def _validate_no_newlines(val: str, label: str) -> str:
+    if "\n" in val or "\r" in val:
+        raise ValueError(f"{label} inválido: quebras de linha não são permitidas.")
+    return val
+
+
+def load_mt5_config(env_path: Optional[str] = None) -> Dict[str, Any]:
+    """Carrega a configuração da corretora MetaTrader 5 do `.env`."""
+    path = env_path or ENV_PATH
+    env_data = read_env_file(path)
+
+    broker_provider = get_env_value(env_data, "BROKER_PROVIDER", "mt5").lower()
+    if broker_provider not in ("mt5", "binance"):
+        broker_provider = "mt5"
+
+    login_raw = get_env_value(env_data, "MT5_LOGIN", "").strip()
+    password = get_env_value(env_data, "MT5_PASSWORD", "")
+    server = get_env_value(env_data, "MT5_SERVER", "").strip()
+    terminal_path = get_env_value(env_data, "MT5_TERMINAL_PATH", "").strip()
+    symbol_suffix = get_env_value(env_data, "MT5_SYMBOL_SUFFIX", "").strip()
+    is_demo = get_env_value(env_data, "MT5_DEMO", "true").lower() in ("true", "1", "yes", "sim")
+
+    raw_mode = get_env_value(env_data, "MT5_TRADING_MODE", get_env_value(env_data, "TRADING_MODE", "paper")).lower()
+    if raw_mode == "testnet":
+        raw_mode = "demo"
+    if raw_mode not in VALID_MT5_MODES:
+        raw_mode = "paper"
+
+    default_lot = max(0.01, min(50.0, to_float(get_env_value(env_data, "MT5_DEFAULT_LOT", "0.01"), 0.01)))
+    trade_amount_usd = to_float(get_env_value(env_data, "TRADE_AMOUNT_USDT", "50"), 50.0)
+    max_daily_loss = to_float(get_env_value(env_data, "MAX_DAILY_LOSS_USDT", "20"), 20.0)
+    max_trades_day = int(to_float(get_env_value(env_data, "MAX_TRADES_PER_DAY", "10"), 10.0))
+
+    login_int = int(login_raw) if login_raw.isdigit() else 0
+    has_credentials = bool(login_int > 0 and password and server)
+
+    return {
+        "broker_provider": broker_provider,
+        "login": login_int,
+        "login_str": str(login_int) if login_int > 0 else "",
+        "password": password,
+        "password_masked": mask_secret(password) if password else "",
+        "server": server,
+        "terminal_path": terminal_path,
+        "symbol_suffix": symbol_suffix,
+        "is_demo": is_demo,
+        "trading_mode": raw_mode,
+        "default_lot": round(default_lot, 2),
+        "trade_amount_usd": trade_amount_usd,
+        "max_daily_loss_usd": max_daily_loss,
+        "max_trades_per_day": max_trades_day,
+        "has_credentials": has_credentials,
+        "env_path": path,
+    }
+
+
+def save_mt5_config(
+    *,
+    login: str,
+    password: str,
+    server: str,
+    is_demo: bool = True,
+    trading_mode: str = "demo",
+    default_lot: float = 0.01,
+    terminal_path: str = "",
+    symbol_suffix: str = "",
+    env_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Valida e salva credenciais da corretora MetaTrader 5 no `.env` atomicamente."""
+    path = env_path or ENV_PATH
+    current = load_mt5_config(env_path=path)
+
+    login_clean = _validate_no_newlines((login or "").strip(), "Login MT5")
+    if login_clean:
+        if not _LOGIN_RE.match(login_clean):
+            raise ValueError("Login MT5 inválido: informe apenas o número da conta (4 a 20 dígitos).")
+        final_login = login_clean
+    else:
+        final_login = current["login_str"]
+
+    pwd_clean = _validate_no_newlines((password or "").strip(), "Senha MT5")
+    if pwd_clean and "..." not in pwd_clean and not pwd_clean.startswith(("*", "•")):
+        final_password = pwd_clean
+    else:
+        final_password = current["password"]
+
+    srv_clean = _validate_no_newlines((server or "").strip(), "Servidor MT5")
+    if srv_clean:
+        if not _SERVER_RE.match(srv_clean):
+            raise ValueError("Servidor MT5 inválido: use apenas letras, números, pontos, traços ou espaços.")
+        final_server = srv_clean
+    else:
+        final_server = current["server"]
+
+    term_clean = _validate_no_newlines((terminal_path or "").strip(), "Caminho do Terminal MT5")
+    suf_clean = _validate_no_newlines((symbol_suffix or "").strip(), "Sufixo de símbolo")
+    if not _SUFFIX_RE.match(suf_clean):
+        raise ValueError("Sufixo de símbolo inválido.")
+
+    mode_clean = (trading_mode or "demo").strip().lower()
+    if mode_clean == "testnet":
+        mode_clean = "demo"
+    if mode_clean not in VALID_MT5_MODES:
+        mode_clean = "paper"
+
+    final_demo = True if mode_clean == "demo" else (False if mode_clean == "live" else bool(is_demo))
+    final_lot = max(0.01, min(50.0, round(to_float(default_lot, 0.01), 2)))
+
+    managed = {
+        "BROKER_PROVIDER": "mt5",
+        "MT5_LOGIN": final_login,
+        "MT5_PASSWORD": final_password,
+        "MT5_SERVER": final_server,
+        "MT5_DEMO": "true" if final_demo else "false",
+        "MT5_TRADING_MODE": mode_clean,
+        "MT5_DEFAULT_LOT": f"{final_lot:.2f}",
+        "MT5_TERMINAL_PATH": term_clean,
+        "MT5_SYMBOL_SUFFIX": suf_clean,
+    }
+    update_env_keys(managed, path)
+    return load_mt5_config(env_path=path)

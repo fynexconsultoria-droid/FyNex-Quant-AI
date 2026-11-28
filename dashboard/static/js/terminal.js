@@ -250,8 +250,8 @@ export async function fetchStatus() {
     }
 
     renderOpenPositionLines(data.open_position);
-    state.binanceHasKeys = Boolean(data.binance && data.binance.has_keys);
-    updateBinanceStatusUI(data.binance);
+    state.binanceHasKeys = Boolean((data.broker && data.broker.has_credentials) || (data.binance && data.binance.has_keys));
+    updateBinanceStatusUI(data.broker || data.binance);
   } catch (err) {
     console.error("Erro ao buscar status do robô:", err);
   }

@@ -1,39 +1,44 @@
 /**
- * Controlador do Modal de Conexão e Credenciais Binance (FyNex Quant AI)
+ * Controlador do Modal de Conexão com Corretora Internacional MetaTrader 5 (FyNex Quant AI)
+ * Consome `/api/broker/config`, `/api/broker/save` e `/api/broker/test`.
  */
 
+import { apiGet, apiPost } from "./api.js";
 import { hooks } from "./state.js";
-import { csrfHeaders, escapeHtml, showToast } from "./utils.js";
+import { escapeHtml, showToast } from "./utils.js";
 
-let currentSelectedEnvIsTestnet = false;
-let savedApiKeyMasked = "";
+let currentSelectedIsDemo = true;
+let presetsBound = false;
 
-export function updateBinanceStatusUI(binance) {
+export function updateBinanceStatusUI(broker) {
   const btnText = document.getElementById("binanceBtnText");
   const badgeDot = document.getElementById("binanceBadgeDot");
   const tag = document.getElementById("binanceStatusTag");
 
   if (!btnText || !badgeDot) return;
 
-  if (binance && binance.has_keys) {
-    const modeUpper = (binance.trading_mode || "paper").toUpperCase();
-    if (binance.testnet) {
-      btnText.textContent = "Binance Testnet";
+  const hasCreds = Boolean(broker && (broker.has_credentials || broker.has_keys));
+  const isDemo = Boolean(broker && (broker.is_demo !== undefined ? broker.is_demo : broker.testnet));
+  const modeUpper = ((broker && broker.trading_mode) || "paper").toUpperCase();
+
+  if (hasCreds) {
+    if (isDemo) {
+      btnText.textContent = "MT5 Demo";
       badgeDot.className = "binance-badge-dot testnet";
       if (tag) {
-        tag.textContent = `Testnet (${modeUpper})`;
+        tag.textContent = `MT5 Demo (${modeUpper})`;
         tag.className = "binance-status-tag testnet";
       }
     } else {
-      btnText.textContent = "Binance Conectada";
+      btnText.textContent = "MT5 Conectada";
       badgeDot.className = "binance-badge-dot connected";
       if (tag) {
-        tag.textContent = `Conta Real (${modeUpper})`;
+        tag.textContent = `MT5 Real (${modeUpper})`;
         tag.className = "binance-status-tag connected";
       }
     }
   } else {
-    btnText.textContent = "Conectar Binance";
+    btnText.textContent = "Corretora MT5";
     badgeDot.className = "binance-badge-dot";
     if (tag) {
       tag.textContent = "Desconectada";
@@ -46,7 +51,8 @@ export async function openBinanceModal() {
   const modal = document.getElementById("binanceModalOverlay");
   if (modal) {
     modal.classList.add("active");
-    await loadBinanceModalData();
+    bindBrokerPresetButtons();
+    await loadBrokerModalData();
   }
 }
 
@@ -61,19 +67,19 @@ export function closeBinanceModalOnOutsideClick(e) {
   }
 }
 
-export function selectEnvironment(isTestnet) {
-  currentSelectedEnvIsTestnet = isTestnet;
-  const btnTestnet = document.getElementById("segTestnet");
+export function selectEnvironment(isDemo) {
+  currentSelectedIsDemo = Boolean(isDemo);
+  const btnDemo = document.getElementById("segTestnet");
   const btnLive = document.getElementById("segLive");
-  if (btnTestnet && btnLive) {
-    btnTestnet.classList.toggle("active", Boolean(isTestnet));
-    btnLive.classList.toggle("active", !isTestnet);
+  if (btnDemo && btnLive) {
+    btnDemo.classList.toggle("active", currentSelectedIsDemo);
+    btnLive.classList.toggle("active", !currentSelectedIsDemo);
   }
 
   const checked = document.querySelector('input[name="tradingMode"]:checked');
   if (
     checked &&
-    ((checked.value === "testnet" && !isTestnet) || (checked.value === "live" && isTestnet))
+    ((checked.value === "testnet" && !currentSelectedIsDemo) || (checked.value === "live" && currentSelectedIsDemo))
   ) {
     const paper = document.getElementById("modePaper");
     if (paper) paper.checked = true;
@@ -89,13 +95,28 @@ export function bindTradingModeListener() {
   });
 }
 
+function bindBrokerPresetButtons() {
+  if (presetsBound) return;
+  presetsBound = true;
+  document.querySelectorAll("#mt5BrokerPresets [data-mt5-server]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const srv = document.getElementById("inputMt5Server");
+      if (srv) {
+        srv.value = btn.dataset.mt5Server || "";
+        selectEnvironment(true);
+        showToast(`🌐 Servidor selecionado: ${srv.value}`, "info");
+      }
+    });
+  });
+}
+
 export async function pasteApiKey() {
   try {
     const text = await navigator.clipboard.readText();
     const inp = document.getElementById("inputApiKey");
     if (text && inp) {
       inp.value = text.trim();
-      showToast("📋 API Key colada da área de transferência.", "info");
+      showToast("📋 Login MT5 colado da área de transferência.", "info");
     }
   } catch (_) {
     showToast("Não foi possível ler a área de transferência. Cole manualmente com Ctrl+V.", "error");
@@ -120,244 +141,192 @@ export function setQuickAmount(val) {
   if (amountInput) amountInput.value = Number(val).toFixed(2);
 }
 
-export async function loadBinanceModalData() {
+async function loadBrokerModalData() {
+  const resultBox = document.getElementById("testResultBox");
+  if (resultBox) {
+    resultBox.style.display = "none";
+    resultBox.innerHTML = "";
+  }
+
   try {
-    const res = await fetch("/api/binance/config");
-    if (!res.ok) return;
-    const cfg = await res.json();
+    const cfg = await apiGet("/api/broker/config");
 
-    selectEnvironment(cfg.testnet);
+    selectEnvironment(Boolean(cfg.is_demo));
 
-    const modeRadio = document.querySelector(`input[name="tradingMode"][value="${cfg.trading_mode}"]`);
+    const modeVal = cfg.trading_mode === "demo" ? "testnet" : cfg.trading_mode || "paper";
+    const modeRadio = document.querySelector(`input[name="tradingMode"][value="${modeVal}"]`);
     if (modeRadio) modeRadio.checked = true;
 
-    const amountInput = document.getElementById("inputTradeAmount");
-    if (amountInput && cfg.trade_amount_usdt) {
-      amountInput.value = Number(cfg.trade_amount_usdt).toFixed(2);
-    }
+    const loginInp = document.getElementById("inputApiKey");
+    const pwdInp = document.getElementById("inputApiSecret");
+    const srvInp = document.getElementById("inputMt5Server");
+    const termInp = document.getElementById("inputMt5TerminalPath");
+    const lotInp = document.getElementById("inputTradeAmount");
 
-    const keyHint = document.getElementById("apiKeyStatusHint");
-    const secretHint = document.getElementById("apiSecretStatusHint");
-    const banner = document.getElementById("modalConnectionBanner");
-    const bannerIcon = document.getElementById("modalBannerIcon");
-    const bannerTitle = document.getElementById("modalBannerTitle");
-    const bannerDesc = document.getElementById("modalBannerDesc");
+    if (loginInp) loginInp.value = cfg.login || "";
+    if (pwdInp) pwdInp.value = "";
+    if (srvInp) srvInp.value = cfg.server || "";
+    if (termInp) termInp.value = cfg.terminal_path || "";
+    if (lotInp) lotInp.value = Number(cfg.default_lot || 0.01).toFixed(2);
 
-    savedApiKeyMasked = cfg.api_key_masked || "";
-
-    if (cfg.has_keys) {
-      document.getElementById("inputApiKey").value = cfg.api_key_masked;
-      document.getElementById("inputApiSecret").value = "••••••••••••••••••••••••••••••••";
-      if (keyHint) keyHint.textContent = `(Chave salva: ${cfg.api_key_masked})`;
-      if (secretHint) secretHint.textContent = "(Chave secreta salva de forma segura)";
-
-      banner.className = `binance-status-banner ${cfg.testnet ? "testnet" : "connected"}`;
-      bannerIcon.textContent = cfg.testnet ? "🧪" : "✅";
-      bannerTitle.textContent = cfg.testnet
-        ? "Binance Testnet Conectada"
-        : "Binance Spot Oficial Conectada";
-      bannerDesc.textContent = `Modo Ativo: ${cfg.trading_mode.toUpperCase()} | Alocação: $${Number(
-        cfg.trade_amount_usdt
-      ).toFixed(2)} USDT`;
-      await testBinanceConnectionModal(true);
+    const loginHint = document.getElementById("apiKeyStatusHint");
+    const pwdHint = document.getElementById("apiSecretStatusHint");
+    if (cfg.has_credentials) {
+      if (loginHint) {
+        loginHint.textContent = `✓ Conta #${cfg.login}`;
+        loginHint.className = "label-hint saved";
+      }
+      if (pwdHint) {
+        pwdHint.textContent = "✓ Senha salva (deixe vazio p/ manter)";
+        pwdHint.className = "label-hint saved";
+      }
+      if (pwdInp) pwdInp.placeholder = "•••••••••••••••• (mantém senha salva)";
+      updateModalBanner(
+        cfg.is_demo ? "testnet" : "connected",
+        cfg.is_demo ? "🧪" : "✅",
+        cfg.is_demo ? `Conta Demo MT5 Configurada (${cfg.server})` : `Conta Real MT5 Configurada (${cfg.server})`,
+        `Conta #${cfg.login} • Modo: ${String(cfg.trading_mode || "demo").toUpperCase()} • Lote padrão: ${Number(cfg.default_lot || 0.01).toFixed(2)}`
+      );
     } else {
-      document.getElementById("inputApiKey").value = "";
-      document.getElementById("inputApiSecret").value = "";
-      if (keyHint) keyHint.textContent = "";
-      if (secretHint) secretHint.textContent = "";
-
-      banner.className = "binance-status-banner disconnected";
-      bannerIcon.textContent = "⚠️";
-      bannerTitle.textContent = "Nenhuma Chave Binance Configurada";
-      bannerDesc.textContent =
-        "Preencha a API Key e API Secret abaixo para sincronizar seus saldos e permissões.";
+      if (loginHint) loginHint.textContent = "";
+      if (pwdHint) pwdHint.textContent = "";
+      if (pwdInp) pwdInp.placeholder = "Senha da conta MT5";
+      updateModalBanner(
+        "disconnected",
+        "🌐",
+        "Nenhuma Conta MT5 Conectada",
+        "Informe Login, Senha e Servidor da sua conta Demo ou Real gratuita no MetaTrader 5."
+      );
     }
-  } catch (err) {
-    console.error("Erro ao carregar configurações da Binance:", err);
+  } catch (e) {
+    console.error("Erro ao carregar config MT5:", e);
   }
 }
 
-export async function testBinanceConnectionModal(silent = false) {
-  const resultBox = document.getElementById("testResultBox");
+function updateModalBanner(stateClass, icon, title, desc) {
+  const banner = document.getElementById("modalConnectionBanner");
+  const iconEl = document.getElementById("modalBannerIcon");
+  const titleEl = document.getElementById("modalBannerTitle");
+  const descEl = document.getElementById("modalBannerDesc");
+  if (!banner) return;
+  banner.className = `binance-status-banner ${stateClass}`;
+  if (iconEl) iconEl.textContent = icon;
+  if (titleEl) titleEl.textContent = title;
+  if (descEl) descEl.textContent = desc;
+}
+
+function renderTestResult(res) {
+  const box = document.getElementById("testResultBox");
+  if (!box) return;
+  box.style.display = "block";
+
+  if (res && res.success) {
+    const typeLabel = res.account_type === "REAL" ? "CONTA REAL" : "CONTA DEMO GRÁTIS";
+    box.className = "test-result-box success";
+    box.innerHTML = `
+      <div class="test-res-header">
+        <strong>✅ ${escapeHtml(res.broker || "MetaTrader 5")} (${escapeHtml(typeLabel)})</strong>
+        <span class="test-perm-badge">${escapeHtml(String(res.latency_ms || 0))} ms</span>
+      </div>
+      <div class="test-res-msg">${escapeHtml(res.message || "Conexão MT5 validada com sucesso!")}</div>
+      <div class="test-balances-grid">
+        <div class="bal-chip"><span class="bal-asset">Saldo</span><span class="bal-val">${escapeHtml(res.currency || "USD")} ${Number(res.balance || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span></div>
+        <div class="bal-chip"><span class="bal-asset">Equity</span><span class="bal-val">${escapeHtml(res.currency || "USD")} ${Number(res.equity || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</span></div>
+        <div class="bal-chip"><span class="bal-asset">Alavancagem</span><span class="bal-val">1:${escapeHtml(String(res.leverage || 0))}</span></div>
+        <div class="bal-chip"><span class="bal-asset">Ativos</span><span class="bal-val">${escapeHtml(String(res.symbols_count || 0))} pares</span></div>
+      </div>
+    `;
+  } else {
+    box.className = "test-result-box error";
+    box.innerHTML = `
+      <div class="test-res-header">
+        <strong>❌ Falha ao conectar ao MetaTrader 5</strong>
+      </div>
+      <div class="test-res-msg">${escapeHtml((res && res.message) || "Verifique se o terminal MetaTrader 5 está aberto no Windows.")}</div>
+    `;
+  }
+}
+
+export async function testBinanceConnectionModal() {
   const spinner = document.getElementById("modalTestSpinner");
   const btnText = document.getElementById("btnModalTestText");
+  const btn = document.getElementById("btnModalTest");
 
-  if (!silent) {
-    if (spinner) spinner.style.display = "inline";
-    if (btnText) btnText.textContent = "Testando...";
-  }
-
-  const apiKeyInput = (document.getElementById("inputApiKey")?.value || "").trim();
-  const apiSecretInput = (document.getElementById("inputApiSecret")?.value || "").trim();
-
-  const isKeyMasked = apiKeyInput === savedApiKeyMasked;
-  const isSecretMasked = apiSecretInput.startsWith("•") || apiSecretInput.startsWith("*");
-
-  const payload = {
-    api_key: isKeyMasked ? null : apiKeyInput || null,
-    api_secret: isSecretMasked ? null : apiSecretInput || null,
-    testnet: currentSelectedEnvIsTestnet,
-  };
+  if (spinner) spinner.style.display = "inline-block";
+  if (btnText) btnText.textContent = "Testando MT5...";
+  if (btn) btn.disabled = true;
 
   try {
-    const res = await fetch("/api/binance/test", {
-      method: "POST",
-      headers: csrfHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify(payload),
+    const login = (document.getElementById("inputApiKey")?.value || "").trim() || null;
+    const password = (document.getElementById("inputApiSecret")?.value || "").trim() || null;
+    const server = (document.getElementById("inputMt5Server")?.value || "").trim() || null;
+    const terminalPath = (document.getElementById("inputMt5TerminalPath")?.value || "").trim() || null;
+
+    const data = await apiPost("/api/broker/test", {
+      login,
+      password,
+      server,
+      terminal_path: terminalPath,
     });
-    const data = await res.json();
-
-    resultBox.style.display = "flex";
-
+    renderTestResult(data);
     if (data.success) {
-      resultBox.className = "test-result-box";
-      let balancesHtml = "";
-      if (data.assets && data.assets.length > 0) {
-        balancesHtml = `
-          <div class="test-balances-grid">
-            ${data.assets
-              .map(
-                (a) => `
-              <div class="test-balance-item">
-                <span class="asset-name">${escapeHtml(a.asset)}</span>
-                <span class="asset-val">${escapeHtml(
-                  Number(a.free).toLocaleString("en-US", {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 6,
-                  })
-                )}</span>
-              </div>
-            `
-              )
-              .join("")}
-          </div>
-        `;
-      }
-
-      resultBox.innerHTML = `
-        <div class="test-result-title">
-          <span>✅</span> ${escapeHtml(data.message || "Conexão estabelecida com sucesso!")}
-        </div>
-        <div style="font-size: 0.8rem; color: var(--text-muted);">
-          Saldo USDT Livre: <strong style="color: #10b981;">$${escapeHtml(
-            Number(data.usdt_free || 0).toFixed(2)
-          )} USDT</strong> | 
-          BTC Total: <strong style="color: #F0B90B;">${escapeHtml(
-            Number(data.btc_total || 0).toFixed(6)
-          )} BTC</strong>
-        </div>
-        ${balancesHtml}
-        <div style="font-size: 0.725rem; color: var(--text-dim); display: flex; gap: 0.75rem; flex-wrap: wrap;">
-          <span>Trading Spot: ${data.can_trade ? "✅ Ativo" : "❌ Inativo"}</span>
-          <span>Saques: ${data.can_withdraw ? "⚠️ Permitido" : "🔒 Bloqueado (Segurança Máxima)"}</span>
-          ${
-            data.clock_drift_ms !== null && data.clock_drift_ms !== undefined
-              ? `<span>Clock Drift: ${escapeHtml(String(data.clock_drift_ms))} ms</span>`
-              : ""
-          }
-          ${
-            data.active_mirror
-              ? `<span>Endpoint: ${escapeHtml(String(data.active_mirror).replace(/^https?:\/\//, ""))}</span>`
-              : ""
-          }
-        </div>
-      `;
-
-      const kpiBalance = document.getElementById("kpiBinanceBalance");
-      const kpiBtc = document.getElementById("kpiBinanceBtc");
-      if (kpiBalance) {
-        kpiBalance.innerHTML = `$${escapeHtml(
-          Number(data.usdt_free || 0).toFixed(2)
-        )} <span class="kpi-currency">USDT</span>`;
-      }
-      if (kpiBtc) kpiBtc.textContent = `${Number(data.btc_total || 0).toFixed(6)} BTC`;
+      showToast("✅ Conexão MetaTrader 5 validada com sucesso!", "success");
     } else {
-      resultBox.className = "test-result-box error";
-      resultBox.innerHTML = `
-        <div class="test-result-title"><span>❌</span> Falha de Conexão com a Binance</div>
-        <div style="font-size: 0.8rem; color: #fda4af;">
-          ${escapeHtml(data.message || data.detail || "Verifique se a API Key e Secret estão corretas.")}
-        </div>
-        ${
-          data.detail
-            ? `<div style="font-size: 0.725rem; color: var(--text-dim); font-family: var(--font-mono);">${escapeHtml(
-                data.detail
-              )}</div>`
-            : ""
-        }
-      `;
+      showToast(data.message || "Falha ao conectar no MT5.", "error");
     }
-  } catch (err) {
-    resultBox.style.display = "flex";
-    resultBox.className = "test-result-box error";
-    resultBox.innerHTML = `
-      <div class="test-result-title"><span>❌</span> Erro de Requisição</div>
-      <div style="font-size: 0.8rem; color: #fda4af;">${escapeHtml(err.message || err)}</div>
-    `;
+  } catch (e) {
+    renderTestResult({ success: false, message: e.message || `Erro ao testar MT5: ${e}` });
+    showToast("Erro ao testar conexão MT5.", "error");
   } finally {
-    if (!silent) {
-      if (spinner) spinner.style.display = "none";
-      if (btnText) btnText.textContent = "🔍 Testar Conexão";
-    }
+    if (spinner) spinner.style.display = "none";
+    if (btnText) btnText.textContent = "🔍 Testar Conexão MT5";
+    if (btn) btn.disabled = false;
   }
 }
 
 export async function saveBinanceConnectionModal() {
-  const apiKeyInput = (document.getElementById("inputApiKey")?.value || "").trim();
-  const apiSecretInput = (document.getElementById("inputApiSecret")?.value || "").trim();
-  const amountVal = parseFloat(document.getElementById("inputTradeAmount")?.value || "50") || 50.0;
+  const btn = document.getElementById("btnModalSave");
+  const btnText = document.getElementById("btnModalSaveText");
 
-  const modeRadio = document.querySelector('input[name="tradingMode"]:checked');
-  const tradingMode = modeRadio ? modeRadio.value : "paper";
+  const login = (document.getElementById("inputApiKey")?.value || "").trim();
+  const password = (document.getElementById("inputApiSecret")?.value || "").trim();
+  const server = (document.getElementById("inputMt5Server")?.value || "").trim();
+  const terminalPath = (document.getElementById("inputMt5TerminalPath")?.value || "").trim();
+  const defaultLot = parseFloat(document.getElementById("inputTradeAmount")?.value || "0.01") || 0.01;
+  const rawMode = document.querySelector('input[name="tradingMode"]:checked')?.value || "paper";
+  const tradingMode = rawMode === "testnet" ? "demo" : rawMode;
 
-  const finalKey = apiKeyInput === savedApiKeyMasked ? "" : apiKeyInput;
-  const finalSecret =
-    apiSecretInput.startsWith("•") || apiSecretInput.startsWith("*") ? "" : apiSecretInput;
+  if (tradingMode === "live") {
+    const ok = confirm(
+      "⚠️ ATENÇÃO: Você selecionou o modo MT5 CONTA REAL!\n\n" +
+        "Ordens reais serão enviadas na sua corretora MetaTrader 5.\n" +
+        "Deseja confirmar e salvar essas configurações?"
+    );
+    if (!ok) return;
+  }
 
-  const saveBtn = document.getElementById("btnModalSave");
-  const saveBtnText = document.getElementById("btnModalSaveText");
-  if (saveBtn) saveBtn.disabled = true;
-  if (saveBtnText) saveBtnText.textContent = "Salvando...";
+  if (btn) btn.disabled = true;
+  if (btnText) btnText.textContent = "⏳ Salvando...";
 
   try {
-    const res = await fetch("/api/binance/save", {
-      method: "POST",
-      headers: csrfHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({
-        api_key: finalKey,
-        api_secret: finalSecret,
-        testnet: currentSelectedEnvIsTestnet,
-        trading_mode: tradingMode,
-        trade_amount_usdt: amountVal,
-      }),
+    const data = await apiPost("/api/broker/save", {
+      login,
+      password,
+      server,
+      is_demo: currentSelectedIsDemo,
+      trading_mode: tradingMode,
+      default_lot: defaultLot,
+      terminal_path: terminalPath,
     });
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      showToast(`Falha ao salvar: ${data.detail || "Erro no servidor"}`, "error");
-      return;
-    }
-
-    if (data.test_result && data.test_result.success) {
-      showToast(
-        `✅ ${data.message} • ${data.test_result.environment} • Saldo USDT: $${(
-          data.test_result.usdt_free || 0
-        ).toFixed(2)}`,
-        "success"
-      );
-    } else {
-      showToast(
-        `⚠️ ${data.message} • ${(data.test_result && data.test_result.message) || "Verifique suas chaves."}`,
-        "warning"
-      );
-    }
-
-    closeBinanceModal();
-    if (typeof hooks.onRefreshAll === "function") await hooks.onRefreshAll();
-  } catch (err) {
-    showToast(`Erro ao salvar dados da Binance: ${err}`, "error");
+    showToast(data.message || "Configurações MT5 salvas!", "success");
+    if (data.test_result) renderTestResult(data.test_result);
+    await loadBrokerModalData();
+    if (typeof hooks.onRefreshStatus === "function") await hooks.onRefreshStatus();
+  } catch (e) {
+    showToast(e.message || `Erro ao salvar configurações MT5: ${e}`, "error");
   } finally {
-    if (saveBtn) saveBtn.disabled = false;
-    if (saveBtnText) saveBtnText.textContent = "💾 Salvar e Aplicar";
+    if (btn) btn.disabled = false;
+    if (btnText) btnText.textContent = "💾 Salvar e Conectar";
   }
 }
