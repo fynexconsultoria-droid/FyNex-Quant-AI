@@ -1,0 +1,35 @@
+        <section class="view-section" id="view-news">
+          <div class="view-header">
+            <div>
+              <h2>Notícias Ao Vivo do Mercado Financeiro</h2>
+              <p class="view-subtitle">Cobertura em tempo real de Criptomoedas, Forex, Banco Central, Bolsas e Macroeconomia</p>
+            </div>
+            <div class="news-header-controls">
+              <input type="text" id="newsSearchInput" class="search-input news-search" placeholder="Filtrar por palavra-chave (BTC, Fed, Dólar, Ouro)...">
+              <button type="button" class="btn btn-secondary" id="btnRefreshNews">🔄 Atualizar Feed</button>
+            </div>
+          </div>
+
+          <div class="news-toolbar">
+            <div class="news-filter-pills" id="newsFilterPills">
+              <button type="button" class="filter-pill active" data-cat="all">Todas</button>
+              <button type="button" class="filter-pill" data-cat="cripto">₿ Cripto</button>
+              <button type="button" class="filter-pill" data-cat="forex">💱 Forex & Câmbio</button>
+              <button type="button" class="filter-pill" data-cat="macro">🌎 Ações & Macro</button>
+            </div>
+            <div class="news-sentiment-summary" id="newsSentimentSummary">
+              <span class="sent-chip positivo" id="sentCountPos">🟢 0 Alta</span>
+              <span class="sent-chip negativo" id="sentCountNeg">🔴 0 Baixa</span>
+              <span class="sent-chip neutro" id="sentCountNeu">⚪ 0 Neutro</span>
+              <span class="dim mono-val" id="newsLastUpdated">--</span>
+            </div>
+          </div>
+
+          <div class="news-grid" id="fullNewsGrid">
+            <div class="empty-state">Carregando notícias ao vivo...</div>
+          </div>
+        </section>
+
+        <!-- ================================================================
+             ÁREA 3: ROBÔ IA, CALIBRAÇÃO & PREVISÕES
+             ================================================================ -->

@@ -1,0 +1,651 @@
+        <section class="view-section" id="view-ai">
+          <div class="view-header">
+            <div>
+              <h2>Robô Quantitativo & Inteligência Artificial</h2>
+              <p class="view-subtitle">Monitoramento de acurácia viva, governança Demo → Conta Real, modelo campeão em operação e histórico de sinais</p>
+            </div>
+          </div>
+
+          <!-- Ponte de Governança: Conta Demo (Treinamento IA) ↔ Conta Real (Dinheiro Real) -->
+          <div class="card account-governance-card" id="accountGovernanceCard">
+            <div class="card-header">
+              <div>
+                <h3>🏛️ Divisão de Contas &amp; Auto-Evolução Sincronizada (Demo ↔ Conta Real)</h3>
+                <span class="ticket-sub">Evolução automática da IA ativa nas duas contas (validação walk-forward fora da amostra): todo novo campeão validado atualiza Demo e Conta Real automaticamente, mantendo aprovação do administrador para ordens reais</span>
+              </div>
+              <span class="badge badge-subtle" id="govBridgeSyncBadge">Verificando modelos...</span>
+            </div>
+
+            <div class="gov-three-col">
+              <!-- Esquerda: Conta Demo -->
+              <div class="gov-panel demo-panel">
+                <div class="gov-panel-head">
+                  <span class="gov-panel-title">🧪 Conta Demo (Treino IA)</span>
+                  <span class="badge badge-subtle" id="govDemoBotBadge">⚪ OFFLINE</span>
+                </div>
+                <div class="gov-metric-grid">
+                  <div class="gov-metric-box">
+                    <span class="gov-metric-lbl">Modelo em Treino</span>
+                    <span class="gov-metric-val accent-cyan" id="govDemoModelVer">--</span>
+                  </div>
+                  <div class="gov-metric-box">
+                    <span class="gov-metric-lbl">Prec. Compra</span>
+                    <span class="gov-metric-val" id="govDemoModelAcc">--%</span>
+                  </div>
+                  <div class="gov-metric-box">
+                    <span class="gov-metric-lbl">Win Rate Demo</span>
+                    <span class="gov-metric-val" id="govDemoWinRate">0.0%</span>
+                  </div>
+                  <div class="gov-metric-box">
+                    <span class="gov-metric-lbl">PnL Simulado</span>
+                    <span class="gov-metric-val" id="govDemoPnl">$0.00</span>
+                  </div>
+                </div>
+                <label class="gov-toggle-row" title="Mantém o robô Demo rodando continuamente para coletar candles, avaliar previsões, aprender com erros e acompanhar o mercado 24/7">
+                  <span>🧪 Manter IA sempre treinando o mercado (24/7)</span>
+                  <input type="checkbox" id="chkDemoAlwaysOn" checked>
+                </label>
+                <div class="gov-panel-actions">
+                  <button type="button" class="btn btn-primary" id="btnGovToggleDemoBot">▶ Iniciar Robô Demo</button>
+                </div>
+              </div>
+
+              <!-- Centro: Ponte de Promoção -->
+              <div class="gov-panel bridge-panel">
+                <div class="gov-panel-head">
+                  <span class="gov-panel-title">⚡ Ponte de Promoção IA</span>
+                </div>
+                <div class="gov-bridge-controls">
+                  <label class="gov-metric-lbl" for="govPromoteVersionSelect">Selecionar versão treinada na Demo</label>
+                  <select id="govPromoteVersionSelect" class="search-input" style="margin:0;">
+                    <option value="">Carregando versões...</option>
+                  </select>
+                  <button type="button" class="btn btn-acc-gold" id="btnPromoteModelToLive" style="height:36px;justify-content:center;">
+                    🚀 Promover Modelo para Conta Real
+                  </button>
+                  <label class="gov-toggle-row" title="Ativo por padrão: a IA evolui automaticamente nas duas contas (Demo e Conta Real) sempre que um novo modelo vence a validação walk-forward">
+                    <span>⚡ Auto-evolução automática nas duas contas (Demo ↔ Real)</span>
+                    <input type="checkbox" id="chkAutoPromoteLive" checked>
+                  </label>
+                </div>
+              </div>
+
+              <!-- Direita: Conta Real -->
+              <div class="gov-panel live-panel">
+                <div class="gov-panel-head">
+                  <span class="gov-panel-title">💎 Conta Real (Dinheiro Real)</span>
+                  <span class="badge badge-subtle" id="govLiveBotBadge">⚪ OFFLINE</span>
+                </div>
+                <div class="gov-metric-grid">
+                  <div class="gov-metric-box">
+                    <span class="gov-metric-lbl">Campeão Live</span>
+                    <span class="gov-metric-val text-up" id="govLiveModelVer">--</span>
+                  </div>
+                  <div class="gov-metric-box">
+                    <span class="gov-metric-lbl">Prec. Campeão</span>
+                    <span class="gov-metric-val" id="govLiveModelAcc">--%</span>
+                  </div>
+                  <div class="gov-metric-box">
+                    <span class="gov-metric-lbl">Win Rate Real</span>
+                    <span class="gov-metric-val" id="govLiveWinRate">0.0%</span>
+                  </div>
+                  <div class="gov-metric-box">
+                    <span class="gov-metric-lbl">PnL Real</span>
+                    <span class="gov-metric-val" id="govLivePnl">$0.00</span>
+                  </div>
+                </div>
+                <div class="live-sniper-box" id="liveSniperBox">
+                  <label class="gov-toggle-row" style="padding:0.35rem 0.5rem;" title="Na Conta Real, filtra apenas entradas de alta convicção (confiança IA elevada, tendência alinhada, R/R >= 1.5x e macro/bolsas favoráveis)">
+                    <span>🎯 Só operações de maior potencial (Sniper)</span>
+                    <input type="checkbox" id="chkLiveHighPotentialOnly" checked>
+                  </label>
+                  <div class="live-sniper-row">
+                    <label class="live-sniper-field">
+                      <span>Conf. IA mín.</span>
+                      <select id="liveMinConfSelect" class="ticket-input" style="padding:0.24rem 0.4rem;font-size:0.75rem;">
+                        <option value="68">68%</option>
+                        <option value="70">70%</option>
+                        <option value="72" selected>72% (Padrão)</option>
+                        <option value="75">75% (Rig.)</option>
+                        <option value="80">80% (Máx.)</option>
+                      </select>
+                    </label>
+                    <label class="live-sniper-field">
+                      <span>Score mín.</span>
+                      <select id="liveMinScoreSelect" class="ticket-input" style="padding:0.24rem 0.4rem;font-size:0.75rem;">
+                        <option value="72">72/100</option>
+                        <option value="75">75/100</option>
+                        <option value="78" selected>78/100</option>
+                        <option value="82">82/100</option>
+                        <option value="85">85/100</option>
+                      </select>
+                    </label>
+                  </div>
+                  <div class="live-sniper-row" style="align-items:center;">
+                    <label class="gov-toggle-row" style="padding:0.28rem 0.45rem;font-size:0.71rem;" title="Começa no mínimo da Binance ($10 USDT — ideal para R$ 150) e aumenta a mão automaticamente conforme o saldo em USDT cresce">
+                      <span>📈 Micro-Banca (Juros Compostos)</span>
+                      <input type="checkbox" id="chkLiveMicroCompound" checked>
+                    </label>
+                    <label class="live-sniper-field">
+                      <span>Aloc. / Saldo</span>
+                      <select id="liveCompoundPctSelect" class="ticket-input" style="padding:0.24rem 0.4rem;font-size:0.75rem;">
+                        <option value="30">30% (Conserv.)</option>
+                        <option value="40" selected>40% (R$150+)</option>
+                        <option value="50">50% (Dinâmico)</option>
+                      </select>
+                    </label>
+                  </div>
+                </div>
+                <div class="readiness-list" id="govLiveReadinessList"></div>
+                <div class="gov-panel-actions">
+                  <button type="button" class="btn btn-acc-live" id="btnGovToggleLiveBot">💎 Iniciar Robô REAL</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="table-scroll" style="margin-top:0.85rem;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Promovido em (UTC)</th>
+                    <th>Ativo / TF</th>
+                    <th>Versão</th>
+                    <th>Score / Prec.</th>
+                    <th>Origem</th>
+                    <th>Observação</th>
+                  </tr>
+                </thead>
+                <tbody id="govPromotionsHistoryBody">
+                  <tr><td colspan="6" class="empty-cell">Carregando histórico de promoções para Conta Real...</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Central de Aprovação de Ordens da Conta Real (Telegram / WhatsApp / Painel Admin) -->
+          <div class="card live-approvals-card" id="liveApprovalsCard">
+            <div class="card-header">
+              <div>
+                <h3>🔐 Aprovação de Ordens da Conta Real (Gráficos 1h+)</h3>
+                <span class="ticket-sub">Na Conta Real, nenhuma ordem é executada sem aprovação do administrador. O sistema envia alerta no Telegram/WhatsApp e a IA continua buscando novas oportunidades enquanto aguarda sua decisão.</span>
+              </div>
+              <div class="copilot-actions">
+                <span class="badge badge-subtle" id="liveApprovalsCountBadge">0 pendente(s)</span>
+                <span class="badge badge-subtle" id="approvalTgStatusBadge">Telegram: --</span>
+                <span class="badge badge-subtle" id="approvalWaStatusBadge">WhatsApp: --</span>
+                <button type="button" class="btn btn-secondary" id="btnPollTelegramApprovals" title="Verificar comandos /aprovar ou /rejeitar enviados no Telegram">📲 Sincronizar Telegram</button>
+                <button type="button" class="btn btn-secondary" id="btnRefreshLiveApprovals">🔄 Atualizar Fila</button>
+              </div>
+            </div>
+            <div class="table-scroll" style="margin-top:0.65rem;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>#ID</th>
+                    <th>Data</th>
+                    <th>Ativo</th>
+                    <th>IA</th>
+                    <th>Entrada</th>
+                    <th>TP / SL</th>
+                    <th>Pré-Ordem (Bolsas / News)</th>
+                    <th>Alerta</th>
+                    <th>Status</th>
+                    <th>Ação</th>
+                  </tr>
+                </thead>
+                <tbody id="liveApprovalsTableBody">
+                  <tr><td colspan="10" class="empty-cell">Nenhuma ordem da Conta Real aguardando aprovação no momento. Quando a IA encontrar uma entrada validada em 1h+, ela pesquisará bolsas globais e notícias e enviará aqui e no seu Telegram/WhatsApp.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <section class="kpi-grid">
+            <div class="card kpi-card">
+              <div class="kpi-header">
+                <span class="kpi-title" id="kpiCapitalTitle">Patrimônio Simulado (Demo)</span>
+                <span class="kpi-icon money">💰</span>
+              </div>
+              <div class="kpi-value" id="kpiCapital">$1,000.00</div>
+              <div class="kpi-subtext" id="kpiPnL">
+                <span class="pnl-badge positive" id="pnlBadge">+0.00%</span>
+                <span class="subtext-muted" id="pnlUsd">+$0.00 acumulado</span>
+              </div>
+            </div>
+
+            <div class="card kpi-card">
+              <div class="kpi-header">
+                <span class="kpi-title">Acurácia Viva (Últimas 30)</span>
+                <span class="kpi-icon accuracy">🎯</span>
+              </div>
+              <div class="kpi-value" id="kpiAccuracy">0.0%</div>
+              <div class="kpi-progress-bar">
+                <div class="kpi-progress-fill" id="accuracyProgress" style="width: 50%;"></div>
+              </div>
+              <div class="kpi-subtext">
+                <span class="subtext-muted" id="kpiEvaluations">0 acertos / 0 avaliações</span>
+              </div>
+            </div>
+
+            <div class="card kpi-card">
+              <div class="kpi-header">
+                <span class="kpi-title">Regime & Calibração IA</span>
+                <span class="kpi-icon brain">🧠</span>
+              </div>
+              <div class="kpi-value mode-badge" id="kpiCalibMode">
+                <span id="calibBadgeIcon">ℹ️</span> <span id="calibModeText">CALIBRAÇÃO INICIAL</span>
+              </div>
+              <div class="kpi-subtext">
+                <span class="subtext-muted" id="kpiCalibDesc">Filtro de probabilidade ativo: 55%</span>
+              </div>
+            </div>
+
+            <div class="card kpi-card">
+              <div class="kpi-header">
+                <span class="kpi-title">Estatísticas de Trades IA</span>
+                <span class="kpi-icon chart">⚡</span>
+              </div>
+              <div class="kpi-value" id="kpiWinRate">0.0% <span class="kpi-small">Win Rate</span></div>
+              <div class="kpi-subtext">
+                <span class="subtext-muted" id="kpiTradesCount">0 trades (0V / 0D)</span>
+              </div>
+            </div>
+          </section>
+
+          <div class="card model-card">
+            <div class="card-header">
+              <h3>Cérebro Quantitativo da IA</h3>
+              <span class="badge model-ver" id="modelVerBadge">Versão v1</span>
+            </div>
+            <div class="model-details-grid">
+              <div class="model-detail-item">
+                <span class="detail-label">Arquitetura</span>
+                <span class="detail-val">Ensemble Calibrado (RF + ExtraTrees + HistGB)</span>
+              </div>
+              <div class="model-detail-item">
+                <span class="detail-label">Acurácia no Teste Inicial</span>
+                <span class="detail-val highlight" id="modelInitialAcc">--%</span>
+              </div>
+              <div class="model-detail-item">
+                <span class="detail-label">Persistência em Disco</span>
+                <span class="detail-val text-success">Ativa (pasta models/)</span>
+              </div>
+              <div class="model-detail-item">
+                <span class="detail-label">Features Calculadas</span>
+                <span class="detail-val" id="modelFeaturesList">22 Indicadores Estacionários + Ponderação Temporal</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Card de Evolução Contínua da IA & Radar Global (Petróleo, Minérios, Terras Raras, Guerras, Clima) -->
+          <div class="card evolution-card">
+            <div class="card-header">
+              <div>
+                <h3>Evolução &amp; Adaptação Contínua da IA ao Cenário Global</h3>
+                <span class="ticket-sub" id="evoNextMilestone">Evoluindo continuamente conforme mudanças de mercado, geopolítica, clima e commodities</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:0.55rem;flex-wrap:wrap;">
+                <span class="xtb-tag" id="evoAdaptationBadge">🟢 Sincronizada</span>
+                <span class="badge model-ver" id="evoLevelBadge">Nível 1 • 0%</span>
+              </div>
+            </div>
+
+            <div class="evo-progress-track large">
+              <div class="evo-progress-fill" id="evoMainBar" style="width: 10%;"></div>
+            </div>
+
+            <div class="evo-pillars-grid">
+              <div class="evo-pillar">
+                <span class="market-metric-label">Memória 1h (Candles)</span>
+                <strong class="mono-val" id="evoCandlesVal">0 / 3.000</strong>
+              </div>
+              <div class="evo-pillar">
+                <span class="market-metric-label">Contextos Macro Salvos</span>
+                <strong class="mono-val" id="evoMacroVal">0 / 100</strong>
+              </div>
+              <div class="evo-pillar">
+                <span class="market-metric-label">Ciclos de Aprendizado</span>
+                <strong class="mono-val" id="evoCyclesVal">0 ciclos</strong>
+              </div>
+              <div class="evo-pillar">
+                <span class="market-metric-label">Assertividade Recente</span>
+                <strong class="mono-val text-up" id="evoAccVal">--%</strong>
+              </div>
+            </div>
+
+            <!-- Radar Global: Petróleo, Ouro/Prata, Terras Raras, Cobre, Guerras & Clima -->
+            <div class="market-strip" style="margin-top:0.85rem;padding:0.65rem 0 0;border:none;border-top:1px solid rgba(255,255,255,0.06);border-radius:0;background:transparent;box-shadow:none;">
+              <div class="market-metric">
+                <span class="market-metric-label">🛢️ Petróleo (WTI)</span>
+                <span class="market-metric-value" id="globOilVal">--</span>
+                <span class="market-metric-sub" id="globOilChg">--%</span>
+              </div>
+              <div class="market-metric">
+                <span class="market-metric-label">🥇 Ouro / Prata</span>
+                <span class="market-metric-value" id="globGoldVal">--</span>
+                <span class="market-metric-sub" id="globSilverChg">Prata: --%</span>
+              </div>
+              <div class="market-metric">
+                <span class="market-metric-label">🧲 Terras Raras (REMX)</span>
+                <span class="market-metric-value" id="globRareVal">--</span>
+                <span class="market-metric-sub" id="globRareChg">--%</span>
+              </div>
+              <div class="market-metric">
+                <span class="market-metric-label">⛏️ Cobre Industrial</span>
+                <span class="market-metric-value" id="globCopperVal">--</span>
+                <span class="market-metric-sub" id="globCopperChg">--%</span>
+              </div>
+              <div class="market-metric">
+                <span class="market-metric-label">⚔️ Guerras &amp; Geopolítica</span>
+                <span class="market-metric-value" id="globWarVal">0 alertas</span>
+                <span class="market-metric-sub" id="globWarNote">Monitoramento ao vivo</span>
+              </div>
+              <div class="market-metric">
+                <span class="market-metric-label">🌪️ Clima &amp; Minérios</span>
+                <span class="market-metric-value" id="globClimateVal">0 menções</span>
+                <span class="market-metric-sub" id="globMineralsNote">Minérios: 0</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Laboratório de Auto-Análise de Erros & Aprendizado Adaptativo -->
+          <div class="card" id="errorLearningCard">
+            <div class="card-header">
+              <div>
+                <h3>🔬 Auto-Análise de Erros &amp; Aprendizado Adaptativo</h3>
+                <span class="ticket-sub" id="errLearnSummarySub">Quando a IA erra, analisa todos os parâmetros (técnicos, macro, volume e SL) para adaptar filtros e reforçar o retreino</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                <span class="xtb-tag" id="errLearnCountBadge">0 erros (14d)</span>
+                <span class="badge badge-subtle" id="errLearnRulesBadge">0 travas ativas</span>
+              </div>
+            </div>
+            <div id="errLearnRulesList" class="ai-chat-chips" style="margin-top:0;margin-bottom:0.65rem;"></div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Data (UTC)</th>
+                    <th>Origem</th>
+                    <th>Causa Principal</th>
+                    <th>PnL / Prob.</th>
+                    <th>Lição Aprendida pela IA</th>
+                  </tr>
+                </thead>
+                <tbody id="errLearnTableBody">
+                  <tr><td colspan="5" class="empty-cell">Nenhum erro analisado ainda neste par/timeframe. A auto-análise roda automaticamente a cada falha.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Painel de Inteligência Macro, Bolsas de Valores Globais & Notícias para Decisão de Entrada -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>🏛️ Inteligência Macro, Bolsas Globais &amp; Notícias na Decisão de Entrada</h3>
+                <span class="ticket-sub" id="macroRegimeDesc">Analisando Bolsas Globais (S&amp;P 500, Nasdaq, Dow Jones, VIX, Ibovespa, DAX, FTSE, Nikkei), Dólar (DXY), Juros EUA 10Y e Notícias antes de cada ordem real...</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:0.55rem;flex-wrap:wrap;">
+                <span class="badge badge-subtle" id="macroEquitiesBadge">🏛️ BOLSAS ESTÁVEIS</span>
+                <span class="xtb-tag" id="macroRegimeBadge">⚖️ MACRO NEUTRO</span>
+                <button type="button" class="btn btn-secondary" id="btnRefreshMacro" style="height:32px;padding:0 0.7rem;">🔄 Atualizar</button>
+              </div>
+            </div>
+            <div class="market-strip" style="padding:0.4rem 0;border:none;background:transparent;box-shadow:none;">
+              <div class="market-metric">
+                <span class="market-metric-label">Dólar (DXY)</span>
+                <span class="market-metric-value" id="macroDxyVal">--</span>
+                <span class="market-metric-sub" id="macroDxyChg">--%</span>
+              </div>
+              <div class="market-metric">
+                <span class="market-metric-label">Juros EUA 10Y</span>
+                <span class="market-metric-value" id="macroUs10yVal">--%</span>
+                <span class="market-metric-sub" id="macroUs10yChg">--%</span>
+              </div>
+              <div class="market-metric">
+                <span class="market-metric-label">S&amp;P 500 (EUA)</span>
+                <span class="market-metric-value" id="macroSp500Val">--</span>
+                <span class="market-metric-sub" id="macroSp500Chg">--%</span>
+              </div>
+              <div class="market-metric">
+                <span class="market-metric-label">Fear &amp; Greed</span>
+                <span class="market-metric-value" id="macroFngVal">--</span>
+                <span class="market-metric-sub" id="macroFngLabel">--</span>
+              </div>
+              <div class="market-metric">
+                <span class="market-metric-label">Notícias &amp; Inflação/Fed</span>
+                <span class="market-metric-value" id="macroNewsScore">--</span>
+                <span class="market-metric-sub" id="macroFedBias">Fed/Inflação: --</span>
+              </div>
+              <div class="market-metric">
+                <span class="market-metric-label">Score Macro / Ajuste</span>
+                <span class="market-metric-value accent-cyan" id="macroTotalScore">0.0</span>
+                <span class="market-metric-sub" id="macroAdjFilter">Filtro entrada: +0%</span>
+              </div>
+            </div>
+
+            <!-- Faixa de Bolsas de Valores Globais & Índice VIX -->
+            <div class="market-strip" style="margin-top:0.55rem;padding:0.6rem 0 0;border:none;border-top:1px solid rgba(255,255,255,0.06);border-radius:0;background:transparent;box-shadow:none;">
+              <div class="market-metric">
+                <span class="market-metric-label">📈 Nasdaq 100 (Tech EUA)</span>
+                <span class="market-metric-value" id="macroNasdaqVal">--</span>
+                <span class="market-metric-sub" id="macroNasdaqChg">--%</span>
+              </div>
+              <div class="market-metric">
+                <span class="market-metric-label">🏛️ Dow Jones 30</span>
+                <span class="market-metric-value" id="macroDowVal">--</span>
+                <span class="market-metric-sub" id="macroDowChg">--%</span>
+              </div>
+              <div class="market-metric">
+                <span class="market-metric-label">⚡ VIX (Volatilidade)</span>
+                <span class="market-metric-value" id="macroVixVal">--</span>
+                <span class="market-metric-sub" id="macroVixChg">--%</span>
+              </div>
+              <div class="market-metric">
+                <span class="market-metric-label">🇧🇷 Ibovespa (B3)</span>
+                <span class="market-metric-value" id="macroIbovVal">--</span>
+                <span class="market-metric-sub" id="macroIbovChg">--%</span>
+              </div>
+              <div class="market-metric">
+                <span class="market-metric-label">🇪🇺 DAX 40 (Alemanha)</span>
+                <span class="market-metric-value" id="macroDaxVal">--</span>
+                <span class="market-metric-sub" id="macroDaxChg">--%</span>
+              </div>
+              <div class="market-metric">
+                <span class="market-metric-label">🌍 Londres / Tóquio</span>
+                <span class="market-metric-value" id="macroGlobalEqVal">--</span>
+                <span class="market-metric-sub" id="macroGlobalEqSub">FTSE --% • Nikkei --%</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Automação Multi-Ativos & Configuração de Canais (Telegram / WhatsApp para Aprovação Conta Real) -->
+          <div class="card copilot-card" id="xtbCopilotCard">
+            <div class="card-header">
+              <div>
+                <h3>🤖 Automação Multi-Ativos (1h+) &amp; Canais de Aprovação (Telegram / WhatsApp)</h3>
+                <span class="ticket-sub" id="copilotMarketStatus">Operação 100% automatizada (sem envio de sugestões manuais de ativos ao celular) • Telegram/WhatsApp exclusivos para aprovação de ordens da Conta Real</span>
+              </div>
+              <div class="copilot-actions">
+                <span class="xtb-tag" id="copilotModeBadge">⚡ AUTOMAÇÃO 1h+ ATIVA</span>
+                <button type="button" class="btn btn-secondary" id="btnCopilotSound" title="Ativar/Desativar alerta sonoro no painel">🔊 Som: ON</button>
+                <button type="button" class="btn btn-secondary" id="btnToggleWhatsAppBox" title="Configurar WhatsApp (CallMeBot) para receber pedidos de aprovação da Conta Real">💬 WhatsApp (Aprovação)</button>
+                <button type="button" class="btn btn-secondary" id="btnToggleTelegramBox" title="Configurar Telegram para aprovar/rejeitar ordens da Conta Real pelo celular">📲 Telegram (Aprovação)</button>
+                <button type="button" class="btn btn-primary" id="btnScanXtbNow">🔎 Rodar Scanner 1h+</button>
+              </div>
+            </div>
+
+            <!-- Configuração do WhatsApp via CallMeBot (Colapsável) -->
+            <div class="copilot-telegram-box copilot-wa-box" id="copilotWhatsAppBox" style="display:none;">
+              <div class="wa-guide-banner">
+                <strong>💬 WhatsApp CallMeBot (Gratuito):</strong>
+                Salve <code>+34 623 78 64 49</code> nos contatos e envie no WhatsApp:
+                <code>I allow callmebot to send me messages</code> — ou clique em
+                <a href="https://wa.me/34623786449?text=I%20allow%20callmebot%20to%20send%20me%20messages" target="_blank" rel="noopener noreferrer">📲 Abrir direto no WhatsApp</a>
+                (<a href="https://www.callmebot.com/blog/free-api-whatsapp-messages/" target="_blank" rel="noopener noreferrer">ver número atual no CallMeBot</a>)
+                e cole abaixo a API Key recebida.
+              </div>
+              <div class="copilot-wa-grid">
+                <input type="text" id="waPhoneInput" class="search-input" placeholder="Seu WhatsApp com DDD (ex: +5562986290913)" autocomplete="off">
+                <input type="password" id="waApiKeyInput" class="search-input" placeholder="API Key do CallMeBot (ex: 1234567)" autocomplete="off">
+                <select id="waDailyHourSelect" class="search-input" title="Horário do Resumo Diário (Brasília)">
+                  <option value="0">Resumo 00:00</option>
+                  <option value="1">Resumo 01:00</option>
+                  <option value="2">Resumo 02:00</option>
+                  <option value="3">Resumo 03:00</option>
+                  <option value="4">Resumo 04:00</option>
+                  <option value="5">Resumo 05:00</option>
+                  <option value="6">Resumo 06:00</option>
+                  <option value="7">Resumo 07:00</option>
+                  <option value="8">Resumo 08:00</option>
+                  <option value="9">Resumo 09:00</option>
+                  <option value="10">Resumo 10:00</option>
+                  <option value="11">Resumo 11:00</option>
+                  <option value="12">Resumo 12:00</option>
+                  <option value="13">Resumo 13:00</option>
+                  <option value="14">Resumo 14:00</option>
+                  <option value="15">Resumo 15:00</option>
+                  <option value="16">Resumo 16:00</option>
+                  <option value="17">Resumo 17:00</option>
+                  <option value="18">Resumo 18:00</option>
+                  <option value="19">Resumo 19:00</option>
+                  <option value="20">Resumo 20:00</option>
+                  <option value="21" selected>Resumo 21:00</option>
+                  <option value="22">Resumo 22:00</option>
+                  <option value="23">Resumo 23:00</option>
+                </select>
+                <label class="wa-toggle-label" title="Ativar/Pausar envio no WhatsApp">
+                  <input type="checkbox" id="waEnabledCheck" checked> Ativo
+                </label>
+                <button type="button" class="btn btn-primary" id="btnSaveWhatsApp">💾 Salvar &amp; Testar</button>
+                <button type="button" class="btn btn-secondary" id="btnSendDailySummaryWa" title="Enviar agora o resumo consolidado de hoje para o WhatsApp">📊 Resumo Hoje</button>
+              </div>
+              <span class="ticket-sub" id="waConfigStatus">Receba no WhatsApp: entradas, saídas (lucro/prejuízo), falhas operacionais e resumo diário automático.</span>
+            </div>
+
+            <!-- Configuração Opcional do Telegram (Colapsável) -->
+            <div class="copilot-telegram-box" id="copilotTelegramBox" style="display:none;">
+              <div class="copilot-tg-grid">
+                <input type="password" id="tgBotTokenInput" class="search-input" placeholder="Bot Token do @BotFather (ex: 123456:ABC...)" autocomplete="off">
+                <input type="text" id="tgChatIdInput" class="search-input" placeholder="Seu Chat ID (ex: 987654321)" autocomplete="off">
+                <button type="button" class="btn btn-primary" id="btnSaveTelegram">💾 Salvar &amp; Testar</button>
+              </div>
+              <span class="ticket-sub" id="tgConfigStatus">Configure Bot Token e Chat ID para aprovar ou rejeitar ordens da Conta Real direto pelo Telegram.</span>
+            </div>
+
+            <div class="table-scroll" style="margin-top:0.65rem;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Horário</th>
+                    <th>Ticker xStation 5</th>
+                    <th>Direção</th>
+                    <th>Score IA</th>
+                    <th>Entrada</th>
+                    <th>Stop Loss</th>
+                    <th>Take Profit</th>
+                    <th>Lote / Alav.</th>
+                    <th>Motivo</th>
+                    <th>Ações</th>
+                  </tr>
+                </thead>
+                <tbody id="xtbCopilotBody">
+                  <tr><td colspan="10" class="empty-cell">Nenhum sinal 1h+ gerado ainda. Clique em "🔎 Rodar Scanner 1h+" quando o mercado global estiver aberto.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- Centro de Treinamento da IA -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h3>Centro de Treinamento Profundo da IA (Cripto &amp; Forex/XTB + Macro)</h3>
+                <span class="ticket-sub" id="aiTrainStage">Baixa histórico real para o SQLite local (Binance ou Forex/Commodities), compara RF, ExtraTrees, HistGB e Ensemble e promove o campeão</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:0.55rem;flex-wrap:wrap;">
+                <select id="aiTrainTimeframe" class="btn btn-secondary" style="height:34px;" title="Timeframe de Treinamento (somente 1h ou superior)">
+                  <option value="1h" selected>1h (Padrão)</option>
+                  <option value="4h">4h (Swing)</option>
+                  <option value="1d">1d (Diário)</option>
+                </select>
+                <select id="aiTrainCandles" class="btn btn-secondary" style="height:34px;">
+                  <option value="1500">1.500 candles</option>
+                  <option value="3000" selected>3.000 candles</option>
+                  <option value="5000">5.000 candles</option>
+                </select>
+                <button type="button" class="btn btn-primary" id="btnStartAiTrain" style="height:34px;">🧠 Treinar IA Agora</button>
+              </div>
+            </div>
+            <div class="ai-autotrain-bar" id="aiAutoTrainBar">
+              <div class="ai-autotrain-left">
+                <span class="xtb-tag" id="aiAutoTrainStatusBadge">🟢 Auto-Treino 1h ATIVO</span>
+                <span class="ai-autotrain-countdown mono-val" id="aiAutoTrainCountdown">Próximo ciclo: calculando...</span>
+                <span class="dim" id="aiAutoTrainMeta">Sincroniza automaticamente na Demo e Conta Real</span>
+              </div>
+              <div class="ai-autotrain-right">
+                <label class="ai-autotrain-toggle" for="chkAiAutoTrainEnabled" title="Treinar automaticamente em segundo plano e sincronizar o modelo campeão na Demo e Conta Real">
+                  <input type="checkbox" id="chkAiAutoTrainEnabled" checked>
+                  <span>⚡ Treinar sozinho a cada</span>
+                </label>
+                <select id="aiAutoTrainIntervalSelect" class="btn btn-secondary" style="height:30px;padding:0 0.5rem;font-size:0.76rem;" title="Intervalo do treinamento automático profundo">
+                  <option value="60" selected>1 hora</option>
+                  <option value="120">2 horas</option>
+                  <option value="240">4 horas</option>
+                  <option value="360">6 horas</option>
+                  <option value="720">12 horas</option>
+                  <option value="1440">24 horas</option>
+                </select>
+              </div>
+            </div>
+            <div class="kpi-progress-bar" style="margin-bottom:0.85rem;">
+              <div class="kpi-progress-fill" id="aiTrainProgress" style="width: 0%;"></div>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Arquitetura</th>
+                    <th>Status</th>
+                    <th>Prec. Compra</th>
+                    <th>Profit Factor</th>
+                    <th>ROC-AUC</th>
+                    <th>PnL Simulado</th>
+                    <th>Th Ótimo</th>
+                    <th>Sinais</th>
+                  </tr>
+                </thead>
+                <tbody id="aiTrainResultsBody">
+                  <tr><td colspan="8" class="empty-cell">Clique em "Treinar IA Agora" para comparar arquiteturas e promover o melhor modelo.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="two-col-grid">
+            <div class="card predictions-card">
+              <div class="card-header">
+                <h3>Últimas Previsões da IA</h3>
+                <span class="badge badge-subtle" id="predictionsCountBadge">0 registradas</span>
+              </div>
+              <div class="predictions-list expanded" id="predictionsList">
+                <div class="empty-state">Carregando histórico de previsões...</div>
+              </div>
+            </div>
+
+            <div class="card trades-card">
+              <div class="card-header">
+                <h3>Operações do Robô IA</h3>
+                <span class="badge badge-subtle" id="tradesCountBadge">0 concluídas</span>
+              </div>
+              <div class="trades-list expanded" id="tradesList">
+                <div class="empty-state">Nenhuma operação encerrada até o momento.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================================================================
+             ÁREA 4: CENTRAL FINANCEIRA COMPLETA & GRÁFICOS QUANTITATIVOS
+             ================================================================ -->

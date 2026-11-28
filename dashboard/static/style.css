@@ -1,12 +1,10 @@
-/* FyNex Quant AI — Modular Stylesheet Manifest */
+/* FyNex Quant AI — Modular Stylesheet Manifest (9 consolidated layers) */
+@import url("/static/css/tokens.css");
 @import url("/static/css/base.css");
-@import url("/static/css/binance_modal.css");
-@import url("/static/css/market_strip.css");
-@import url("/static/css/workspace_xtb.css");
-@import url("/static/css/alignment.css");
-@import url("/static/css/ai_copilot.css");
-@import url("/static/css/chat_polish.css");
-@import url("/static/css/ui_upgrade.css");
-@import url("/static/css/finance.css");
-@import url("/static/css/accounts.css");
-@import url("/static/css/desktop_polish.css");
+@import url("/static/css/modal_binance.css");
+@import url("/static/css/view_terminal.css");
+@import url("/static/css/view_ai.css");
+@import url("/static/css/components.css");
+@import url("/static/css/view_finance.css");
+@import url("/static/css/view_accounts.css");
+@import url("/static/css/layout.css");

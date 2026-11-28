@@ -2,7 +2,8 @@
  * Terminal Principal: Polling, Status do Robô, Candles, Previsões, Trades, Logs e Saúde
  */
 
-import { fetchAccountsOverview, fetchLiveApprovals } from "./accounts.js";
+import { fetchAccountsOverview } from "./accounts.js";
+import { fetchLiveApprovals } from "./live_approvals.js";
 import { fetchAiErrorLessons, fetchAiEvolution } from "./ai_center.js";
 import { updateBinanceStatusUI } from "./binance_modal.js";
 import { refreshEmaSeries, renderOpenPositionLines, updateLoadedCandlesWithTick } from "./chart.js";

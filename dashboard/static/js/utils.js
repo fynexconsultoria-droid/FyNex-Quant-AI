@@ -57,6 +57,21 @@ export function fmtSignedUsd(v) {
   })}`;
 }
 
+export function fmtSignedCompactUsd(val) {
+  const n = Number(val || 0);
+  const sign = n >= 0 ? "+" : "-";
+  const abs = Math.abs(n);
+  if (abs >= 1000) return `${sign}$${(abs / 1000).toFixed(1)}k`;
+  return `${sign}$${abs.toFixed(0)}`;
+}
+
+export function setText(id, text, cls = null) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.textContent = text;
+  if (cls !== null) el.className = cls;
+}
+
 export function showToast(message, type = "info") {
   const container = document.getElementById("toastContainer");
   if (!container) return;

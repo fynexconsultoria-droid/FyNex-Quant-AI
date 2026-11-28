@@ -1,0 +1,84 @@
+      <header class="topbar">
+        <div class="ticker-box">
+          <button type="button" class="mobile-menu-btn" id="btnMobileMenu" aria-label="Abrir Menu" title="Abrir Menu">☰</button>
+          <select id="symbolSelect" class="ticker-symbol-select" title="Selecionar Ativo (Cripto ou Forex)">
+            <optgroup label="Cripto (Binance Spot)">
+              <option value="BTC/USDT" selected>BTC/USDT</option>
+              <option value="ETH/USDT">ETH/USDT</option>
+              <option value="SOL/USDT">SOL/USDT</option>
+              <option value="BNB/USDT">BNB/USDT</option>
+              <option value="XRP/USDT">XRP/USDT</option>
+            </optgroup>
+            <optgroup label="Forex (Pares de Moedas)">
+              <option value="EUR/USD">EUR/USD</option>
+              <option value="GBP/USD">GBP/USD</option>
+              <option value="USD/JPY">USD/JPY</option>
+              <option value="USD/BRL">USD/BRL</option>
+              <option value="EUR/BRL">EUR/BRL</option>
+              <option value="AUD/USD">AUD/USD</option>
+              <option value="USD/CHF">USD/CHF</option>
+            </optgroup>
+            <optgroup label="Metais Preciosos, Energia &amp; Terras Raras">
+              <option value="XAU/USD">XAU/USD (Ouro)</option>
+              <option value="XAG/USD">XAG/USD (Prata)</option>
+              <option value="XPT/USD">XPT/USD (Platina)</option>
+              <option value="COPPER/USD">COPPER/USD (Cobre)</option>
+              <option value="OIL/USD">OIL/USD (Petróleo WTI)</option>
+              <option value="BRENT/USD">BRENT/USD (Petróleo Brent)</option>
+              <option value="NATGAS/USD">NATGAS/USD (Gás Natural)</option>
+              <option value="REMX/USD">REMX/USD (Terras Raras)</option>
+            </optgroup>
+            <optgroup label="Índices &amp; Bolsas Globais">
+              <option value="US500/USD">US500/USD (S&amp;P 500)</option>
+              <option value="US100/USD">US100/USD (Nasdaq 100)</option>
+              <option value="US30/USD">US30/USD (Dow Jones 30)</option>
+              <option value="DE40/USD">DE40/USD (DAX 40 Alemanha)</option>
+              <option value="IBOV/BRL">IBOV/BRL (Ibovespa B3)</option>
+              <option value="JP225/USD">JP225/USD (Nikkei 225 Japão)</option>
+              <option value="VIX/USD">VIX/USD (Volatilidade VIX)</option>
+            </optgroup>
+          </select>
+          <span class="asset-category-pill crypto" id="activeCategoryPill">CRIPTO</span>
+          <span class="ticker-price" id="tickerPrice">$0.00</span>
+          <span class="ticker-change" id="tickerChange24h">--%</span>
+          <span class="ticker-badge" id="tickerBadge">Spot Live</span>
+          <span class="ticker-latency" id="tickerLatency" title="Latência API">-- ms</span>
+        </div>
+
+        <div class="topbar-actions">
+          <select id="timeframeSelect" class="btn btn-secondary" title="Selecionar Tempo Gráfico (somente 1h ou superior)">
+            <option value="1h" selected>1h</option>
+            <option value="4h">4h</option>
+            <option value="1d">1d</option>
+          </select>
+
+          <button class="btn btn-binance" id="btnOpenBinance" title="Configurar Conexão com a Binance">
+            <svg class="binance-logo-svg" viewBox="0 0 24 24" width="16" height="16">
+              <path d="M12 2L8.5 5.5L12 9L15.5 5.5L12 2Z" fill="#F0B90B"/>
+              <path d="M3.5 10.5L7 14L10.5 10.5L7 7L3.5 10.5Z" fill="#F0B90B"/>
+              <path d="M13.5 10.5L17 14L20.5 10.5L17 7L13.5 10.5Z" fill="#F0B90B"/>
+              <path d="M8.5 15.5L12 19L15.5 15.5L12 12L8.5 15.5Z" fill="#F0B90B"/>
+            </svg>
+            <span id="binanceBtnText">Conectar Binance</span>
+            <span class="binance-badge-dot" id="binanceBadgeDot"></span>
+          </button>
+
+          <div class="bot-status-pill" id="botStatusPill">
+            <span class="status-dot" id="statusDot"></span>
+            <span class="status-label" id="statusLabel">Conectando...</span>
+          </div>
+
+          <button class="btn btn-primary" id="btnToggleBot">
+            <span class="btn-icon" id="btnBotIcon">▶</span>
+            <span id="btnBotText">Iniciar Robô</span>
+          </button>
+
+          <button class="btn btn-secondary" id="btnRefreshDashboard" title="Atualizar Dados">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M23 4v6h-6M1 20v-6h6M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <!-- Container das Áreas Separadas -->

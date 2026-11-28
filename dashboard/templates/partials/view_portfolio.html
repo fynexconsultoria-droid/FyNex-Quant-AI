@@ -1,0 +1,86 @@
+        <section class="view-section" id="view-portfolio">
+          <div class="view-header">
+            <div>
+              <h2>Portfólio, Carteira Binance & Mesa XTB</h2>
+              <p class="view-subtitle">Visão consolidada da sua conta Binance Spot e do seu simulador multi-ativos (Forex & Cripto)</p>
+            </div>
+          </div>
+
+          <section class="kpi-grid">
+            <div class="card kpi-card binance-kpi-card" id="binanceWalletCard" title="Clique para gerenciar a conexão com a Binance">
+              <div class="kpi-header">
+                <span class="kpi-title" id="kpiBinanceTitle">Carteira Binance Spot</span>
+                <span class="kpi-icon binance-glow-icon">🟡</span>
+              </div>
+              <div class="kpi-value binance-val" id="kpiBinanceBalance">$0.00 <span class="kpi-currency">USDT</span></div>
+              <div class="kpi-subtext" id="kpiBinanceSub">
+                <span class="binance-status-tag disconnected" id="binanceStatusTag">Desconectada</span>
+                <span class="subtext-muted" id="kpiBinanceBtc">0.000000 BTC</span>
+              </div>
+            </div>
+
+            <div class="card kpi-card">
+              <div class="kpi-header">
+                <span class="kpi-title">Saldo Mesa XTB</span>
+                <span class="kpi-icon">🏦</span>
+              </div>
+              <div class="kpi-value" id="portXtbBalance">$10,000.00</div>
+              <div class="kpi-subtext">
+                <span class="subtext-muted" id="portXtbRealized">Realizado: $0.00</span>
+              </div>
+            </div>
+
+            <div class="card kpi-card">
+              <div class="kpi-header">
+                <span class="kpi-title">Equity (Patrimônio Vivo)</span>
+                <span class="kpi-icon">📈</span>
+              </div>
+              <div class="kpi-value" id="portXtbEquity">$10,000.00</div>
+              <div class="kpi-subtext">
+                <span class="subtext-muted" id="portXtbFloating">PnL Flutuante: $0.00</span>
+              </div>
+            </div>
+
+            <div class="card kpi-card">
+              <div class="kpi-header">
+                <span class="kpi-title">Margem Usada / Livre</span>
+                <span class="kpi-icon">⚖️</span>
+              </div>
+              <div class="kpi-value" id="portXtbMargin">$0.00</div>
+              <div class="kpi-subtext">
+                <span class="subtext-muted" id="portXtbFreeMargin">Livre: $10,000.00</span>
+              </div>
+            </div>
+          </section>
+
+          <div class="card">
+            <div class="card-header">
+              <h3>Histórico de Operações Fechadas (Mesa XTB — Forex & Cripto)</h3>
+              <span class="badge badge-subtle" id="xtbTradesCount">0 encerradas</span>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Fechamento (UTC)</th>
+                    <th>Ativo</th>
+                    <th>Lado</th>
+                    <th>Lotes</th>
+                    <th>Entrada</th>
+                    <th>Saída</th>
+                    <th>Motivo</th>
+                    <th>PnL ($)</th>
+                    <th>ROI (%)</th>
+                  </tr>
+                </thead>
+                <tbody id="xtbTradesHistoryBody">
+                  <tr><td colspan="9" class="empty-cell">Nenhuma operação manual encerrada ainda.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================================================================
+             ÁREA 5: CONSOLE DE LOGS & DIAGNÓSTICO DE CONEXÕES
+             ================================================================ -->

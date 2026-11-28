@@ -1,0 +1,125 @@
+    <aside class="sidebar" id="appSidebar">
+      <div class="sidebar-brand">
+        <div class="brand-logo">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M12 2L2 7L12 12L22 7L12 2Z" stroke="url(#paint0_linear)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M2 17L12 22L22 17" stroke="url(#paint1_linear)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M2 12L12 17L22 12" stroke="url(#paint2_linear)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <defs>
+              <linearGradient id="paint0_linear" x1="2" y1="2" x2="22" y2="12" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#00f2fe"/><stop offset="1" stop-color="#4facfe"/>
+              </linearGradient>
+              <linearGradient id="paint1_linear" x1="2" y1="17" x2="22" y2="22" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#4facfe"/><stop offset="1" stop-color="#8b5cf6"/>
+              </linearGradient>
+              <linearGradient id="paint2_linear" x1="2" y1="12" x2="22" y2="17" gradientUnits="userSpaceOnUse">
+                <stop stop-color="#00f2fe"/><stop offset="1" stop-color="#8b5cf6"/>
+              </linearGradient>
+            </defs>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <span class="brand-name">FyNex <span class="highlight">PRO</span></span>
+          <span class="brand-subtitle">Cripto • Forex • IA</span>
+        </div>
+      </div>
+
+      <!-- Seletor de Conta Estilo Corretora Internacional (Demo / Treino IA vs Conta Real) -->
+      <div class="account-switcher-card" id="accountSwitcherCard" role="region" aria-label="Divisão de Contas">
+        <div class="account-switcher-header">
+          <span>CONTA ATIVA</span>
+          <span class="dim">DEMO / REAL</span>
+        </div>
+        <div class="account-switcher-tabs">
+          <button type="button" class="acc-switch-btn demo active" id="btnSwitchDemo" title="Abrir Conta Demo / Laboratório de Treinamento da IA (/demo)">
+            <span class="acc-switch-top">
+              <span>🧪 DEMO</span>
+              <span class="acc-mini-dot demo" id="accDotDemo"></span>
+            </span>
+            <span class="acc-switch-bal" id="accBalDemo">$1,000.00</span>
+            <span class="acc-switch-sub">Treino IA</span>
+          </button>
+          <button type="button" class="acc-switch-btn live" id="btnSwitchLive" title="Abrir Conta Real — Dinheiro Real Binance Spot (/live)">
+            <span class="acc-switch-top">
+              <span>💎 REAL</span>
+              <span class="acc-mini-dot live" id="accDotLive"></span>
+            </span>
+            <span class="acc-switch-bal" id="accBalLive">Sem chaves</span>
+            <span class="acc-switch-sub">Dinheiro Real</span>
+          </button>
+        </div>
+        <div class="parallel-bots-strip" title="Os robôs Demo e Real podem operar em paralelo de forma isolada">
+          <span class="parallel-bot-chip dim" id="parallelDemoStatus">Demo: OFF</span>
+          <span class="parallel-bot-chip dim" id="parallelLiveStatus">Real: OFF</span>
+        </div>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="Áreas do Terminal">
+        <button type="button" class="nav-item active" data-view="terminal">
+          <span class="nav-icon">📊</span>
+          <span class="nav-label">Terminal Ao Vivo</span>
+          <span class="nav-pill" id="navOpenPosBadge">0</span>
+        </button>
+        <button type="button" class="nav-item" data-view="news">
+          <span class="nav-icon">📰</span>
+          <span class="nav-label">Notícias Ao Vivo</span>
+          <span class="nav-pill live-pill" id="navNewsBadge">LIVE</span>
+        </button>
+        <button type="button" class="nav-item" data-view="ai">
+          <span class="nav-icon">🤖</span>
+          <span class="nav-label">Robô IA & Sinais</span>
+        </button>
+        <button type="button" class="nav-item" data-view="finance">
+          <span class="nav-icon">💰</span>
+          <span class="nav-label">Financeiro</span>
+          <span class="nav-pill" id="navFinancePnlBadge">$0</span>
+        </button>
+        <button type="button" class="nav-item" data-view="portfolio">
+          <span class="nav-icon">💼</span>
+          <span class="nav-label">Portfólio & Mesa</span>
+        </button>
+        <button type="button" class="nav-item" data-view="system">
+          <span class="nav-icon">🖥️</span>
+          <span class="nav-label">Console & APIs</span>
+        </button>
+      </nav>
+
+      <!-- Barra de Evolução Contínua da IA (sempre visível) -->
+      <div class="sidebar-evo-box" id="sidebarEvoBox" title="Evolução automática contínua nas contas Demo e Real — clique para ver detalhes">
+        <div class="sidebar-acc-header">
+          <span>EVOLUÇÃO IA</span>
+          <span class="mono-val accent-cyan" id="sideEvoPct">0%</span>
+        </div>
+        <div class="evo-progress-track">
+          <div class="evo-progress-fill" id="sideEvoBar" style="width: 10%;"></div>
+        </div>
+        <div class="sidebar-evo-meta">
+          <span id="sideEvoLevel">Nível 1</span>
+          <span class="dim" id="sideEvoStatus">Sincronizada</span>
+        </div>
+      </div>
+
+      <!-- Resumo Rápido da Conta XTB na Sidebar -->
+      <div class="sidebar-account-box">
+        <div class="sidebar-acc-header">
+          <span>MESA MULTI-ATIVOS</span>
+          <span class="xtb-tag">MODO XTB</span>
+        </div>
+        <div class="sidebar-acc-row">
+          <span class="dim">Equity</span>
+          <strong class="mono-val" id="sideXtbEquity">$10,000.00</strong>
+        </div>
+        <div class="sidebar-acc-row">
+          <span class="dim">PnL Aberto</span>
+          <strong class="mono-val" id="sideXtbFloating">$0.00</strong>
+        </div>
+        <div class="sidebar-acc-row">
+          <span class="dim">Margem Livre</span>
+          <span class="mono-val dim" id="sideXtbFreeMargin">$10,000.00</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Coluna Principal (Topbar + Views Separadas) -->
+    <div class="app-main">
+      <!-- Topbar Global -->

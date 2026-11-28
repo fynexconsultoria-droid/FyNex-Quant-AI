@@ -4,7 +4,7 @@
 
 import { fetchAccountsOverview } from "./accounts.js";
 import { hooks, state } from "./state.js";
-import { csrfHeaders, escapeHtml, isActiveForex, showToast } from "./utils.js";
+import { csrfHeaders, escapeHtml, isActiveForex, setText, showToast } from "./utils.js";
 
 let aiTrainPollTimer = null;
 let autoTrainTargetEpochMs = 0;
@@ -143,13 +143,6 @@ export async function saveAiTrainScheduleUI() {
   } catch (err) {
     showToast(`Erro ao salvar agendamento de auto-treino: ${err}`, "error");
   }
-}
-
-function setText(id, text, cls = null) {
-  const el = document.getElementById(id);
-  if (!el) return;
-  el.textContent = text;
-  if (cls !== null) el.className = cls;
 }
 
 export async function startAiTraining() {

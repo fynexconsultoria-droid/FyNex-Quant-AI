@@ -1,0 +1,227 @@
+        <section class="view-section active" id="view-terminal">
+          <!-- Faixa de Mercado ao Vivo -->
+          <div class="card market-strip" id="liveMarketStrip">
+            <div class="market-metric">
+              <span class="market-metric-label">Faixa 24h (Mín ↔ Máx)</span>
+              <div class="market-range-row">
+                <span class="mono-val dim" id="mktLow24h">--</span>
+                <div class="market-range-track">
+                  <div class="market-range-fill" id="mktRangeFill" style="width: 50%;"></div>
+                  <div class="market-range-dot" id="mktRangeDot" style="left: 50%;"></div>
+                </div>
+                <span class="mono-val dim" id="mktHigh24h">--</span>
+              </div>
+            </div>
+
+            <div class="market-metric">
+              <span class="market-metric-label">Volume 24h</span>
+              <span class="market-metric-value" id="mktVol24h">--</span>
+            </div>
+
+            <div class="market-metric">
+              <span class="market-metric-label">Bid / Ask • Spread</span>
+              <div class="market-bidask-row">
+                <span class="mono-val text-up" id="mktBestBid">--</span>
+                <span class="dim">/</span>
+                <span class="mono-val text-down" id="mktBestAsk">--</span>
+                <span class="spread-pill" id="mktSpread">--%</span>
+              </div>
+            </div>
+
+            <div class="market-metric">
+              <span class="market-metric-label">Order Book (C/V)</span>
+              <div class="pressure-wrap">
+                <div class="pressure-labels">
+                  <span class="text-up" id="mktBuyPressure">50% C</span>
+                  <span class="text-down" id="mktSellPressure">50% V</span>
+                </div>
+                <div class="pressure-bar">
+                  <div class="pressure-buy" id="mktPressureBar" style="width: 50%;"></div>
+                </div>
+              </div>
+            </div>
+
+            <div class="market-metric">
+              <span class="market-metric-label">Fecha Candle em</span>
+              <span class="market-metric-value mono-val accent-cyan" id="mktCandleCountdown">--:--</span>
+            </div>
+
+            <div class="market-metric">
+              <span class="market-metric-label">Saúde Binance API</span>
+              <div class="conn-health-row">
+                <span class="health-dot" id="mktHealthDot"></span>
+                <span class="mono-val" id="mktConnStatus">Verificando...</span>
+              </div>
+              <span class="market-metric-sub" id="mktConnDetail">Latência -- ms • Clock --</span>
+            </div>
+          </div>
+
+          <!-- Grid Principal do Terminal: Watchlist | Gráfico | Boleta XTB -->
+          <div class="terminal-grid">
+            <!-- Watchlist Multi-Ativos (Estilo XTB) -->
+            <div class="card watchlist-card">
+              <div class="watchlist-header">
+                <h3>Mercados</h3>
+                <div class="watchlist-tabs four-tabs" id="watchlistTabs">
+                  <button type="button" class="wl-tab active" data-cat="all">Todos</button>
+                  <button type="button" class="wl-tab" data-cat="forex">Forex</button>
+                  <button type="button" class="wl-tab" data-cat="commodities">Metais</button>
+                  <button type="button" class="wl-tab" data-cat="crypto">Cripto</button>
+                </div>
+              </div>
+              <input type="text" id="watchlistSearch" class="search-input" placeholder="Buscar ativo (BTC, EUR, XAU)..." autocomplete="off">
+              <div class="watchlist-items" id="watchlistContainer">
+                <div class="empty-state">Carregando cotações ao vivo...</div>
+              </div>
+            </div>
+
+            <!-- Gráfico TradingView Central -->
+            <div class="card chart-card">
+              <div class="card-header chart-card-header">
+                <div class="header-title">
+                  <h3 id="chartTitle">BTC/USDT • Binance Spot</h3>
+                  <span class="timeframe-tag" id="activeTimeframeTag">1h</span>
+                </div>
+                <div class="chart-controls">
+                  <button type="button" class="chart-tool-btn active" id="btnToggleEma" title="Exibir/Ocultar EMA 9 e EMA 21">EMA 9/21</button>
+                  <button type="button" class="chart-tool-btn" id="btnFitChart" title="Ajustar Zoom">Ajustar</button>
+                  <span class="live-pulse-dot" id="chartLiveDot" title="Streaming Ativo"></span>
+                  <span class="chart-meta-info" id="chartLastUpdate">Atualizado agora</span>
+                </div>
+              </div>
+              <div class="chart-wrapper" id="tvChartContainer"></div>
+            </div>
+
+            <!-- Boleta de Execução Estilo XTB (Forex & Cripto) -->
+            <div class="card xtb-ticket-card">
+              <div class="xtb-live-notice">
+                ℹ️ <strong>Conta Real ativa:</strong> ordens reais com dinheiro são executadas pelo <strong>Robô IA (Binance Spot)</strong> usando o Modelo Campeão. Esta boleta XTB permanece em simulação multi-ativos.
+              </div>
+              <div class="card-header compact">
+                <div>
+                  <h3 id="xtbTicketSymbol">BTC/USDT</h3>
+                  <span class="ticket-sub" id="xtbTicketName">Bitcoin / Tether</span>
+                </div>
+                <span class="xtb-tag" id="xtbTicketBadge">CRIPTO</span>
+              </div>
+
+              <!-- Botões Gigantes SELL / BUY estilo XTB -->
+              <div class="xtb-trade-buttons">
+                <button type="button" class="xtb-btn sell" id="btnXtbSell">
+                  <span class="xtb-btn-label">VENDER (SELL)</span>
+                  <span class="xtb-btn-price" id="xtbSellPrice">--</span>
+                </button>
+                <button type="button" class="xtb-btn buy" id="btnXtbBuy">
+                  <span class="xtb-btn-label">COMPRAR (BUY)</span>
+                  <span class="xtb-btn-price" id="xtbBuyPrice">--</span>
+                </button>
+              </div>
+
+              <div class="xtb-spread-row">
+                <span>Spread ao vivo</span>
+                <strong class="mono-val" id="xtbSpreadInfo">--</strong>
+              </div>
+
+              <!-- Volume / Lotes -->
+              <div class="ticket-field">
+                <label class="ticket-label" for="xtbLotsInput">
+                  Volume (Lotes)
+                  <span class="dim" id="xtbContractHint">1 lote = 1 un.</span>
+                </label>
+                <input type="number" id="xtbLotsInput" class="ticket-input" value="0.01" min="0.001" step="0.01">
+                <div class="quick-lot-row">
+                  <button type="button" class="quick-lot-btn" data-lot="0.01">0.01</button>
+                  <button type="button" class="quick-lot-btn" data-lot="0.05">0.05</button>
+                  <button type="button" class="quick-lot-btn" data-lot="0.10">0.10</button>
+                  <button type="button" class="quick-lot-btn" data-lot="0.50">0.50</button>
+                  <button type="button" class="quick-lot-btn" data-lot="1.00">1.00</button>
+                </div>
+              </div>
+
+              <!-- Alavancagem -->
+              <div class="ticket-field">
+                <label class="ticket-label" for="xtbLeverageSelect">Alavancagem (Simulador XTB)</label>
+                <select id="xtbLeverageSelect" class="ticket-input">
+                  <option value="1">1:1 (Sem Alavancagem)</option>
+                  <option value="5">1:5</option>
+                  <option value="10" selected>1:10</option>
+                  <option value="20">1:20</option>
+                  <option value="30">1:30 (Forex Padrão)</option>
+                  <option value="50">1:50</option>
+                  <option value="100">1:100</option>
+                </select>
+              </div>
+
+              <!-- Stop Loss & Take Profit -->
+              <div class="ticket-sltp-grid">
+                <div class="ticket-field">
+                  <label class="ticket-label" for="xtbSlInput">Stop Loss (Opcional)</label>
+                  <input type="number" id="xtbSlInput" class="ticket-input" placeholder="Ex: 0.00" step="any">
+                </div>
+                <div class="ticket-field">
+                  <label class="ticket-label" for="xtbTpInput">Take Profit (Opcional)</label>
+                  <input type="number" id="xtbTpInput" class="ticket-input" placeholder="Ex: 0.00" step="any">
+                </div>
+              </div>
+
+              <!-- Estimativa de Margem -->
+              <div class="ticket-summary">
+                <div class="ticket-sum-row">
+                  <span>Margem Necessária</span>
+                  <strong class="mono-val accent-cyan" id="xtbEstMargin">$0.00</strong>
+                </div>
+                <div class="ticket-sum-row">
+                  <span>Margem Livre</span>
+                  <span class="mono-val" id="xtbFreeMarginTicket">$10,000.00</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Painel Inferior do Terminal: Posições Abertas + Mini Feed de Notícias -->
+          <div class="terminal-bottom-grid">
+            <div class="card positions-card">
+              <div class="card-header compact">
+                <div class="header-title">
+                  <h3>Posições Abertas (Mesa XTB — Forex & Cripto)</h3>
+                  <span class="badge badge-subtle" id="openPositionsCount">0 abertas</span>
+                </div>
+                <span class="mono-val" id="terminalFloatingPnl">PnL Aberto: $0.00</span>
+              </div>
+              <div class="table-scroll">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Ativo</th>
+                      <th>Tipo</th>
+                      <th>Lotes</th>
+                      <th>Entrada</th>
+                      <th>Atual</th>
+                      <th>SL / TP</th>
+                      <th>Margem</th>
+                      <th>Lucro / Prejuízo</th>
+                      <th>Ação</th>
+                    </tr>
+                  </thead>
+                  <tbody id="xtbPositionsBody">
+                    <tr><td colspan="9" class="empty-cell">Nenhuma posição aberta. Use a boleta ao lado para operar Forex ou Cripto!</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card mini-news-card">
+              <div class="card-header compact">
+                <h3>Radar de Notícias Ao Vivo</h3>
+                <button type="button" class="link-btn" id="btnGoToNews">Ver todas →</button>
+              </div>
+              <div class="mini-news-list" id="miniNewsList">
+                <div class="empty-state">Buscando manchetes ao vivo...</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================================================================
+             ÁREA 2: NOTÍCIAS AO VIVO DO MUNDO DOS INVESTIMENTOS
+             ================================================================ -->

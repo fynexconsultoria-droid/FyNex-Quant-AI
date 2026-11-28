@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>FyNex Quant AI — Terminal Multi-Ativos (Cripto & Forex XTB)</title>
+  <meta name="description" content="Terminal Quantitativo em Tempo Real para Criptomoedas, Forex estilo XTB, Notícias ao Vivo e Machine Learning Contínuo">
+
+  <!-- Fontes Google -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+  <!-- TradingView Lightweight Charts CDN -->
+  <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
+
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
+  <div class="app-shell">
+    <!-- Sidebar de Navegação Multi-Áreas -->
+<!-- @include partials/sidebar.html --><!-- @include partials/topbar.html -->      <main class="dashboard-container">
+
+        <!-- Faixa Global de Contexto da Conta (Demo vs Conta Real) -->
+        <div class="account-context-banner" id="accountContextBanner">
+          <div class="acc-banner-left">
+            <span class="acc-banner-pill demo" id="accBannerPill">🧪 CONTA DEMO • TREINO IA</span>
+            <div class="acc-banner-copy">
+              <span class="acc-banner-title" id="accBannerTitle">Laboratório de Treinamento &amp; Simulação Realista da IA</span>
+              <span class="acc-banner-desc" id="accBannerDesc">Simula entradas reais com taxas, slippage, SL/TP e auto-análise de erros. Promova o melhor modelo para a Conta Real quando estiver pronto.</span>
+            </div>
+          </div>
+          <div class="acc-banner-right">
+            <span class="acc-model-chip" id="accBannerModelChip">🧠 Modelo Demo: --</span>
+            <button type="button" class="acc-pending-chip" id="accBannerPendingBtn" style="display:none;" title="Ordens da Conta Real aguardando aprovação do administrador">🔐 0 pendente(s)</button>
+            <button type="button" class="acc-upgrade-chip" id="accBannerUpgradeBtn" style="display:none;" title="Ir para a ponte de promoção de modelo">✨ Promover p/ Real</button>
+            <button type="button" class="btn btn-acc-gold" id="btnQuickSwitchAccount" style="height:32px;padding:0 0.75rem;font-size:0.76rem;">💎 Ir para Conta Real →</button>
+          </div>
+        </div>
+
+        <!-- ================================================================
+             ÁREA 1: TERMINAL AO VIVO (Watchlist + Gráfico + Boleta XTB + Posições)
+             ================================================================ -->
+<!-- @include partials/view_terminal.html --><!-- @include partials/view_news.html --><!-- @include partials/view_ai.html --><!-- @include partials/view_finance.html --><!-- @include partials/view_portfolio.html --><!-- @include partials/view_system.html -->  <div class="toast-container" id="toastContainer"></div>
+
+  <!-- Modal de Configuração e Conexão da Binance -->
+<!-- @include partials/modal_binance.html --><!-- @include partials/drawer_ai_chat.html -->  <script type="module" src="/static/js/main.js"></script>
+</body>
+</html>

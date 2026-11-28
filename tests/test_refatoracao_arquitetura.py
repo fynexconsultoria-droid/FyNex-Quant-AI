@@ -156,10 +156,12 @@ def test_modular_packages_and_root_facades_exports():
 
 
 def test_frontend_es_modules_and_css_manifest_integrity():
+    from dashboard import server
+
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
     static_dir = os.path.join(root, "dashboard", "static")
 
-    index_html = open(os.path.join(static_dir, "index.html"), encoding="utf-8").read()
+    index_html = server.assemble_index_html() or ""
     assert '<script type="module" src="/static/js/main.js"></script>' in index_html
 
     js_dir = os.path.join(static_dir, "js")

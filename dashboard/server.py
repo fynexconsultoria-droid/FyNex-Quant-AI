@@ -15,6 +15,7 @@ Módulos internos:
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import sys
 import time
@@ -174,14 +175,36 @@ def db_connection():
 
 
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
+TEMPLATES_DIR = os.path.join(os.path.dirname(__file__), "templates")
+_INCLUDE_RE = re.compile(r"<!--\s*@include\s+(partials/[A-Za-z0-9_.-]+\.html)\s*-->")
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
-def _render_index_html(initial_account: str = "demo"):
+def assemble_index_html() -> str | None:
+    """Monta `templates/index.html` expandindo parciais server-side (com fallback para `static/index.html`)."""
+    tpl_file = os.path.join(TEMPLATES_DIR, "index.html")
+    if os.path.exists(tpl_file):
+        with open(tpl_file, "r", encoding="utf-8") as f:
+            raw = f.read()
+
+        def _load_partial(match: re.Match) -> str:
+            rel = match.group(1)
+            part_path = os.path.join(TEMPLATES_DIR, rel)
+            with open(part_path, "r", encoding="utf-8") as pf:
+                return pf.read()
+
+        return _INCLUDE_RE.sub(_load_partial, raw)
+
     index_file = os.path.join(STATIC_DIR, "index.html")
     if os.path.exists(index_file):
         with open(index_file, "r", encoding="utf-8") as f:
-            html = f.read()
+            return f.read()
+    return None
+
+
+def _render_index_html(initial_account: str = "demo"):
+    html = assemble_index_html()
+    if html is not None:
         meta_tags = (
             f'<meta name="csrf-token" content="{CSRF_TOKEN}">\n'
             f'  <meta name="initial-account" content="{initial_account}">'

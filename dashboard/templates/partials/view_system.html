@@ -1,0 +1,71 @@
+        <section class="view-section" id="view-system">
+          <div class="view-header">
+            <div>
+              <h2>Console do Robô & Diagnóstico de Conexões</h2>
+              <p class="view-subtitle">Telemetria da API Binance (latência, failover de mirrors, sincronismo de relógio) e logs em tempo real</p>
+            </div>
+            <button type="button" class="btn btn-secondary" id="btnRecheckHealth">🩺 Testar Conexão Binance</button>
+          </div>
+
+          <section class="kpi-grid">
+            <div class="card kpi-card">
+              <div class="kpi-header">
+                <span class="kpi-title">Status & Latência Binance</span>
+                <span class="kpi-icon">📡</span>
+              </div>
+              <div class="kpi-value" id="sysHealthLatency">-- ms</div>
+              <div class="kpi-subtext"><span class="subtext-muted" id="sysHealthStatus">Verificando...</span></div>
+            </div>
+
+            <div class="card kpi-card">
+              <div class="kpi-header">
+                <span class="kpi-title">Clock Drift (Relógio)</span>
+                <span class="kpi-icon">⏱️</span>
+              </div>
+              <div class="kpi-value" id="sysClockDrift">-- ms</div>
+              <div class="kpi-subtext"><span class="subtext-muted" id="sysClockNote">Tolerância Binance: ±5000 ms</span></div>
+            </div>
+
+            <div class="card kpi-card">
+              <div class="kpi-header">
+                <span class="kpi-title">Mirror Ativo</span>
+                <span class="kpi-icon">🌐</span>
+              </div>
+              <div class="kpi-value" style="font-size: 1.15rem;" id="sysActiveMirror">api.binance.com</div>
+              <div class="kpi-subtext"><span class="subtext-muted" id="sysMirrorSwitches">Failovers: 0</span></div>
+            </div>
+
+            <div class="card kpi-card">
+              <div class="kpi-header">
+                <span class="kpi-title">Requisições & Retries</span>
+                <span class="kpi-icon">📊</span>
+              </div>
+              <div class="kpi-value" id="sysTotalReqs">0</div>
+              <div class="kpi-subtext"><span class="subtext-muted" id="sysFailRetries">Falhas: 0 • Retries: 0</span></div>
+            </div>
+          </section>
+
+          <div class="card terminal-card">
+            <div class="card-header">
+              <div class="terminal-dots">
+                <span class="dot red"></span>
+                <span class="dot yellow"></span>
+                <span class="dot green"></span>
+              </div>
+              <span class="terminal-title" id="consoleLogTitle">Console Log ao Vivo — Conta Demo (logs/trading_bot_demo.log)</span>
+              <div class="console-account-tabs" id="consoleAccountTabs">
+                <button type="button" class="fin-pill active" data-log-acc="demo">🧪 Log Demo</button>
+                <button type="button" class="fin-pill" data-log-acc="live">💎 Log Real</button>
+              </div>
+            </div>
+            <div class="terminal-body expanded-terminal" id="terminalBody">
+              Carregando logs...
+            </div>
+          </div>
+        </section>
+
+      </main>
+    </div>
+  </div>
+
+  <!-- Toast Container -->

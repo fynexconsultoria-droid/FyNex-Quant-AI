@@ -8,14 +8,13 @@ import {
   controlAccountBot,
   detectInitialAccount,
   fetchAccountsOverview,
-  fetchLiveApprovals,
-  pollTelegramApprovalsNow,
   promoteModelToLive,
   saveAccountPoliciesFromUI,
   switchAccount,
   syncPromoteButtonLabel,
   updateAutoPromotePolicy,
 } from "./accounts.js";
+import { fetchLiveApprovals, pollTelegramApprovalsNow } from "./live_approvals.js";
 import {
   fetchAiErrorLessons,
   fetchAiEvolution,
