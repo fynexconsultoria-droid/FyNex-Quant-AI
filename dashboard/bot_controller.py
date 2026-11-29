@@ -9,6 +9,7 @@ parada limpa protegendo `order_in_flight == 1` e controle de cooldown para refre
 from __future__ import annotations
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -19,8 +20,9 @@ from typing import Any, Dict, Optional, Tuple
 import psutil
 from fastapi import HTTPException
 
-import binance_client
-from core import forex_market
+from core import forex_market, mt5 as mt5_broker
+
+logger = logging.getLogger("QuantTradingBot")
 from core.infra.sqlite import sqlite_readonly_optional, table_exists
 from core.logging_setup import (
     BASE_DIR,
@@ -272,29 +274,30 @@ def is_order_in_flight(account: Optional[str] = None) -> bool:
                 row = conn.execute("SELECT order_in_flight FROM bot_state WHERE id = 1").fetchone()
                 return bool(row and row["order_in_flight"])
             return False
-        except Exception:
-            return False
+        except Exception as exc:
+            logger.warning(f"[BOT_CONTROLLER] Falha ao ler order_in_flight (fail-closed -> True): {exc}")
+            return True
 
 
 def _validate_live_account_start() -> None:
-    """Valida todos os pré-requisitos de segurança antes de iniciar o robô na Conta Real (Dinheiro Real)."""
+    """Valida todos os pré-requisitos de segurança antes de iniciar o robô na Conta Real (Exness MT5)."""
     import trading_bot
 
-    bin_cfg = binance_client.load_binance_config()
-    if not bin_cfg["has_keys"]:
+    mt5_cfg = mt5_broker.load_mt5_config()
+    if not mt5_cfg["has_credentials"]:
         raise HTTPException(
             status_code=400,
             detail=(
-                "Conta Real bloqueada: configure sua API Key e API Secret de PRODUÇÃO da Binance "
-                "no botão 'Conectar Binance' antes de iniciar o robô com dinheiro real."
+                "Conta Real bloqueada: configure Login, Senha e Servidor de PRODUÇÃO da Exness MT5 "
+                "na aba Corretora antes de iniciar o robô com dinheiro real."
             ),
         )
-    if bin_cfg["testnet"]:
+    if mt5_cfg["is_demo"]:
         raise HTTPException(
             status_code=400,
             detail=(
-                "Conta Real bloqueada: suas credenciais atuais estão marcadas como TESTNET (Sandbox). "
-                "Selecione 'Produção (Live)' com chaves reais da Binance ou opere na Conta Demo."
+                "Conta Real bloqueada: suas credenciais atuais da Exness MT5 estão marcadas como DEMO. "
+                "Configure sua conta Real ou opere na Conta Demo."
             ),
         )
     if not getattr(trading_bot, "LIVE_TRADING_ENABLED", False):
@@ -323,14 +326,6 @@ def start_bot_process(
             detail=(
                 f"Timeframe '{timeframe}' bloqueado pela política operacional. "
                 f"O sistema opera exclusivamente com gráficos de 1 hora ou superiores: {', '.join(OPERATIONAL_TIMEFRAMES)}."
-            ),
-        )
-    if forex_market.is_forex_symbol(symbol):
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                f"O robô autônomo Binance Spot opera apenas pares cripto (ex.: BTC/USDT). "
-                f"'{symbol}' é monitorado automaticamente pelo Copiloto XTB / Forex IA."
             ),
         )
 

@@ -46,6 +46,23 @@ XTB_SYMBOL_MAP: Dict[str, str] = {
     "REMX/USD": "REMX.US",
     "US500/USD": "US500",
     "US100/USD": "US100",
+    # Ações EUA (CFDs Exness)
+    "AAPL/USD": "AAPL",
+    "NVDA/USD": "NVDA",
+    "MSFT/USD": "MSFT",
+    "AMZN/USD": "AMZN",
+    "GOOGL/USD": "GOOGL",
+    "META/USD": "META",
+    "TSLA/USD": "TSLA",
+    "NFLX/USD": "NFLX",
+    "AMD/USD": "AMD",
+    "JPM/USD": "JPM",
+    "MA/USD": "MA",
+    "DIS/USD": "DIS",
+    "KO/USD": "KO",
+    "BA/USD": "BA",
+    "PYPL/USD": "PYPL",
+    "INTC/USD": "INTC",
 }
 
 VALID_SIGNAL_STATUSES = ("NEW", "EXECUTED_XTB", "DISMISSED")

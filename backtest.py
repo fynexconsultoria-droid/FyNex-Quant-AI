@@ -102,14 +102,14 @@ def _compute_backtest_metrics(
         profit_factor = 0.0
         profit_factor_display = "0.00"
 
-    # Sharpe Ratio anualizado pela frequência real dos trades
-    if total_trades >= 2:
-        rets = np.array([t["pnl_pct"] for t in trades], dtype=float)
-        std = float(np.std(rets, ddof=1))
-        tf_sec = timeframe_to_seconds(timeframe)
-        elapsed_years = max((samples * tf_sec) / (365.0 * 86400.0), 1e-6)
-        trades_per_year = total_trades / elapsed_years
-        sharpe = float((np.mean(rets) / std) * math.sqrt(trades_per_year)) if std > 1e-9 else 0.0
+    # Sharpe Ratio anualizado sobre os retornos periódicos da curva de equity
+    if len(equity_curve) >= 3:
+        eq_arr = np.array(equity_curve, dtype=float)
+        eq_rets = np.diff(eq_arr) / np.maximum(eq_arr[:-1], 1e-9)
+        std = float(np.std(eq_rets, ddof=1))
+        tf_sec = max(60, timeframe_to_seconds(timeframe))
+        candles_per_year = (365.0 * 86400.0) / tf_sec
+        sharpe = float((np.mean(eq_rets) / std) * math.sqrt(candles_per_year)) if std > 1e-9 else 0.0
     else:
         sharpe = 0.0
 
@@ -146,6 +146,7 @@ def run_walk_forward_backtest(
     fee_pct: float = PAPER_FEE_PCT,
     slippage_pct: float = PAPER_SLIPPAGE_PCT,
     target_mode: str = "triple_barrier",
+    allow_weekend_gaps: bool = True,
 ) -> Dict[str, Any]:
     """
     Executa simulação walk-forward alinhada ao robô real:
@@ -167,7 +168,9 @@ def run_walk_forward_backtest(
     horizon = profile.horizon_candles
     conf_th = profile.confidence
 
-    clean_df = get_latest_contiguous_segment(df.copy(), timeframe)
+    from core.market_data import prepare_training_history
+
+    clean_df = prepare_training_history(df.copy(), timeframe, allow_weekend_gaps=allow_weekend_gaps)
     if len(clean_df) < train_window + horizon + 20:
         return _empty_backtest_result(
             timeframe,

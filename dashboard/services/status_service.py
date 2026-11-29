@@ -5,12 +5,14 @@ Serviço de Status do Bot e Consulta de Candles (FyNex Quant AI)
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-import binance_client
-from core import mt5 as mt5_broker
+from core import forex_market, mt5 as mt5_broker
+
+logger = logging.getLogger("QuantTradingBot")
 from core.database import timeframe_to_seconds
 from core.infra.sqlite import sqlite_readonly_optional, table_exists
 from core.ml import DynamicCalibrator, ModelPersistence
@@ -194,14 +196,6 @@ def build_bot_status(
 
     demo_ver, live_ver, newer_demo = has_newer_demo_model(demo_meta, live_champ_meta)
     calib_status = build_calibration_status(bot_state, active_symbol, active_tf, rolling_acc)
-    bin_cfg = binance_client.load_binance_config()
-    binance_summary = {
-        "has_keys": bin_cfg["has_keys"],
-        "api_key_masked": bin_cfg["api_key_masked"],
-        "testnet": bin_cfg["testnet"],
-        "trading_mode": bin_cfg["trading_mode"],
-        "trade_amount_usdt": bin_cfg["trade_amount_usdt"],
-    }
     mt5_cfg = mt5_broker.load_mt5_config()
     broker_summary = {
         "provider": mt5_cfg["broker_provider"],
@@ -211,6 +205,7 @@ def build_bot_status(
         "is_demo": mt5_cfg["is_demo"],
         "trading_mode": mt5_cfg["trading_mode"],
         "default_lot": mt5_cfg["default_lot"],
+        "trade_amount_usd": mt5_cfg["trade_amount_usd"],
         "package_installed": mt5_broker.is_mt5_package_available(),
     }
 
@@ -233,7 +228,6 @@ def build_bot_status(
         "trade_stats": trade_stats,
         "simulated_capital": 1000.0 + paper_pnl_usd,
         "open_position": open_position,
-        "binance": binance_summary,
         "broker": broker_summary,
     }
 
@@ -280,12 +274,12 @@ def load_crypto_candles(
         is_stale = (not candles) or ((now_sec - candles[-1]["time"]) > max(180, tf_sec * 3))
         if is_stale:
             try:
-                live_candles = binance_client.fetch_live_candles(
-                    symbol=symbol, timeframe=timeframe, limit=limit, testnet=False
+                live_candles = forex_market.fetch_forex_candles(
+                    symbol=symbol, timeframe=timeframe, limit=limit
                 )
                 if live_candles:
                     return live_candles
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(f"[CANDLES] Fallback ao vivo falhou para {symbol} ({timeframe}): {exc}")
 
     return candles

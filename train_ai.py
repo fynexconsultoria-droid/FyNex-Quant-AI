@@ -17,11 +17,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 
-import binance_client
 from core import error_learning, forex_market
 from core.database import TradingDatabase, timeframe_to_ms
 from core.logging_setup import DEFAULT_DB_PATH, DEFAULT_MODELS_DIR, setup_logging
-from core.market_data import fetch_live_ohlcv, prepare_training_history
+from core.market_data import prepare_training_history
 from core.ml import (
     InsufficientLabelsError,
     ModelPersistence,
@@ -33,20 +32,23 @@ from strategy_config import DEFAULT_TIMEFRAME, PAPER_FEE_PCT, PAPER_SLIPPAGE_PCT
 
 
 def _resolve_transaction_costs(symbol: str) -> Tuple[float, float]:
-    """Retorna `(fee_pct, slippage_pct)` realista por classe de ativo (evita aplicar taxa Spot 0.24% em Forex)."""
+    """Retorna `(fee_pct, slippage_pct)` realista por classe de ativo (evita aplicar taxa Spot 0.24% em Forex/Ações)."""
     if forex_market.is_forex_symbol(symbol):
         inst = forex_market.MARKET_INSTRUMENTS.get(symbol.upper(), {})
         cat = str(inst.get("category", "forex")).lower()
         if cat == "forex":
-            # Spread típico XTB em Forex major/minor: ~0.012% por lado (0.024% ida/volta)
+            # Spread típico XTB/Exness em Forex major/minor: ~0.012% por lado (0.024% ida/volta)
             return 0.0, 0.00012
+        if cat == "stocks":
+            # CFDs de Ações EUA na Exness: spread típico ~0.05% por lado (~0.10% ida/volta)
+            return 0.0, 0.0005
         # Metais, Energia & Índices (XAU/USD, OIL/USD, US500/USD): ~0.025% por lado (0.05% ida/volta)
         return 0.0, 0.00025
     return PAPER_FEE_PCT, PAPER_SLIPPAGE_PCT
 
 
 def _resolve_training_profile(symbol: str, timeframe: str) -> StrategyProfile:
-    """Retorna perfil calibrado por classe de ativo: Cripto (Binance), Forex (Moedas) ou Commodities/Índices."""
+    """Retorna perfil calibrado por classe de ativo: Cripto (Binance), Forex, Ações EUA (Exness) ou Commodities/Índices."""
     if forex_market.is_forex_symbol(symbol):
         inst = forex_market.MARKET_INSTRUMENTS.get(symbol.upper(), {})
         cat = str(inst.get("category", "forex")).lower()
@@ -66,6 +68,55 @@ def _resolve_training_profile(symbol: str, timeframe: str) -> StrategyProfile:
                 max_tp_pct=0.0120,
                 min_sl_pct=0.0014,
                 max_sl_pct=0.0080,
+            )
+        if cat == "stocks":
+            # Ações EUA (CFDs Exness): perfis calibrados para Swing Trade (1d/4h) e Intraday (1h)
+            if timeframe == "1d":
+                return StrategyProfile(
+                    timeframe="1d",
+                    tp_pct=0.0450,
+                    sl_pct=0.0260,
+                    horizon_candles=10,
+                    confidence=0.56,
+                    retrain_every=3,
+                    use_atr_barriers=True,
+                    atr_tp_mult=2.2,
+                    atr_sl_mult=1.4,
+                    min_tp_pct=0.0200,
+                    max_tp_pct=0.0900,
+                    min_sl_pct=0.0120,
+                    max_sl_pct=0.0450,
+                )
+            if timeframe == "4h":
+                return StrategyProfile(
+                    timeframe="4h",
+                    tp_pct=0.0240,
+                    sl_pct=0.0150,
+                    horizon_candles=12,
+                    confidence=0.56,
+                    retrain_every=4,
+                    use_atr_barriers=True,
+                    atr_tp_mult=2.1,
+                    atr_sl_mult=1.4,
+                    min_tp_pct=0.0100,
+                    max_tp_pct=0.0500,
+                    min_sl_pct=0.0070,
+                    max_sl_pct=0.0280,
+                )
+            return StrategyProfile(
+                timeframe=timeframe,
+                tp_pct=0.0140,
+                sl_pct=0.0090,
+                horizon_candles=14,
+                confidence=0.56,
+                retrain_every=6,
+                use_atr_barriers=True,
+                atr_tp_mult=2.0,
+                atr_sl_mult=1.35,
+                min_tp_pct=0.0060,
+                max_tp_pct=0.0320,
+                min_sl_pct=0.0040,
+                max_sl_pct=0.0180,
             )
         # Metais, Energia & Índices (XAU/USD, OIL/USD, US500/USD, etc.)
         return StrategyProfile(
@@ -88,43 +139,15 @@ def _resolve_training_profile(symbol: str, timeframe: str) -> StrategyProfile:
 
 def download_deep_history(
     db: TradingDatabase,
-    symbol: str = "BTC/USDT",
+    symbol: str = "AAPL/USD",
     timeframe: str = DEFAULT_TIMEFRAME,
     target_candles: int = 5000,
 ) -> int:
-    """Baixa histórico longo de velas fechadas (Binance para Cripto; Yahoo Finance para Forex/XTB) e salva no SQLite."""
-    if forex_market.is_forex_symbol(symbol):
-        df = forex_market.fetch_forex_history(symbol=symbol, timeframe=timeframe, target_candles=target_candles)
-        if df.empty:
-            return 0
-        return db.save_candles(symbol, timeframe, df, drop_last_open=False)
-
-    exchange = binance_client.get_binance_exchange(testnet=False)
-    tf_ms = timeframe_to_ms(timeframe)
-    now_ms = int(time.time() * 1000)
-    since_ms = now_ms - (target_candles + 5) * tf_ms
-
-    total_saved = 0
-    cursor = since_ms
-    batches = max(1, (target_candles // 1000) + 2)
-
-    for _ in range(batches):
-        df = fetch_live_ohlcv(exchange, symbol=symbol, timeframe=timeframe, limit=1000, since=cursor)
-        if df.empty:
-            break
-        # Filtra apenas candles já fechados por timestamp (nunca descarta o candle #1000 histórico fechado)
-        ts_ms = df["timestamp"].map(lambda t: int(t.timestamp() * 1000))
-        closed_df = df.loc[(ts_ms + tf_ms) <= now_ms].reset_index(drop=True)
-        if closed_df.empty:
-            break
-        total_saved += db.save_candles(symbol, timeframe, closed_df, drop_last_open=False)
-        last_saved_ts = int(closed_df["timestamp"].iloc[-1].timestamp() * 1000)
-        if len(df) < 1000 or last_saved_ts >= now_ms - tf_ms or last_saved_ts < cursor:
-            break
-        cursor = last_saved_ts + tf_ms
-        time.sleep(0.25)
-
-    return total_saved
+    """Baixa histórico longo de velas fechadas via feed unificado Yahoo Finance (Ações Exness, Forex, Metais, Índices e Cripto) e salva no SQLite."""
+    df = forex_market.fetch_forex_history(symbol=symbol, timeframe=timeframe, target_candles=target_candles)
+    if df.empty:
+        return 0
+    return db.save_candles(symbol, timeframe, df, drop_last_open=False)
 
 
 def train_and_select_best_model(
@@ -321,23 +344,117 @@ def train_all_forex_models(
     return summaries
 
 
+def train_all_stock_models(
+    db_path: str = DEFAULT_DB_PATH,
+    timeframes: Tuple[str, ...] = ("1h", "1d"),
+    target_candles: int = 3000,
+    models_dir: str = DEFAULT_MODELS_DIR,
+    offline: bool = False,
+    symbols: Optional[Tuple[str, ...]] = None,
+) -> List[Dict[str, Any]]:
+    """Baixa histórico real das Ações EUA (Exness) para o SQLite e treina ML em 1h (Intraday) e 1d (Swing Trade)."""
+    from core import macro_intelligence, stock_ai_trader
+
+    db = TradingDatabase(db_path=db_path)
+    macro_store = macro_intelligence.MacroLearningStore(db_path=db_path)
+    target_symbols = symbols or stock_ai_trader.EXNESS_STOCK_SYMBOLS
+    summaries: List[Dict[str, Any]] = []
+
+    for tf in timeframes:
+        for sym in target_symbols:
+            try:
+                saved_c = 0
+                if not offline:
+                    saved_c = download_deep_history(db, symbol=sym, timeframe=tf, target_candles=target_candles)
+                df = db.get_recent_candles(sym, tf, limit=max(target_candles, 2000))
+                if df.empty or len(df) < 120:
+                    summaries.append({
+                        "symbol": sym,
+                        "timeframe": tf,
+                        "status": "skipped",
+                        "candles": len(df),
+                        "error": "Histórico < 120 candles",
+                    })
+                    continue
+                summary = train_and_select_best_model(
+                    df,
+                    symbol=sym,
+                    timeframe=tf,
+                    models_dir=models_dir,
+                    save_winner=True,
+                    db_path=db_path,
+                )
+                winner = summary.get("winner") or {}
+                try:
+                    macro_store.record_learning_cycle(
+                        symbol=sym,
+                        timeframe=tf,
+                        model_version=int(summary.get("model_version", 1)),
+                        model_type=str(winner.get("model_type", "ensemble")),
+                        metrics=winner,
+                        macro_score=0.0,
+                        promoted=True,
+                        notes=f"Treino ML Ações Exness {tf} ({summary['candles_used']} candles no SQLite)",
+                    )
+                except Exception:
+                    pass
+                summaries.append({
+                    "symbol": sym,
+                    "timeframe": tf,
+                    "status": "trained",
+                    "saved_candles": saved_c,
+                    "candles_used": summary["candles_used"],
+                    "model_version": summary["model_version"],
+                    "winner": winner,
+                    "saved_path": summary["saved_path"],
+                })
+            except Exception as exc:
+                summaries.append({"symbol": sym, "timeframe": tf, "status": "error", "error": str(exc)})
+    return summaries
+
+
 def main() -> None:
     setup_logging(console=True)
 
-    parser = argparse.ArgumentParser(description="Treinamento Histórico Profundo da IA FyNex (Cripto & Forex/XTB)")
-    parser.add_argument("--symbol", type=str, default="BTC/USDT", help="Par negociado (ex: BTC/USDT, XAU/USD, EUR/USD)")
+    parser = argparse.ArgumentParser(description="Treinamento Histórico Profundo da IA FyNex (Cripto, Forex & Ações Exness)")
+    parser.add_argument("--symbol", type=str, default="BTC/USDT", help="Par negociado (ex: BTC/USDT, AAPL/USD, NVDA/USD, EUR/USD)")
     parser.add_argument("--all-forex", action="store_true", help="Baixa histórico e treina ML para todos os pares Forex/Commodities/Índices")
+    parser.add_argument("--all-stocks", action="store_true", help="Baixa histórico e treina ML para todas as Ações EUA (Exness) em 1h e 1d")
     parser.add_argument(
         "--timeframe",
         type=str,
         default=DEFAULT_TIMEFRAME,
-        choices=["1m", "3m", "5m", "15m", "30m", "1h"],
+        choices=["1m", "3m", "5m", "15m", "30m", "1h", "4h", "1d"],
         help=f"Timeframe para treino (padrão: {DEFAULT_TIMEFRAME})",
     )
     parser.add_argument("--candles", type=int, default=5000, help="Quantidade de candles históricos a baixar (padrão: 5000)")
     parser.add_argument("--offline", action="store_true", help="Usa apenas os candles já salvos no SQLite (sem baixar da rede)")
     parser.add_argument("--db-path", type=str, default=DEFAULT_DB_PATH, help="Caminho do banco SQLite")
     args = parser.parse_args()
+
+    if args.all_stocks:
+        tfs = (args.timeframe,) if args.timeframe in ("4h", "1d") else ("1h", "1d")
+        print("=" * 72)
+        print(f"  FyNex Quant AI - Treinamento ML em Lote Ações EUA Exness ({', '.join(tfs)})")
+        print("=" * 72)
+        res = train_all_stock_models(
+            db_path=args.db_path,
+            timeframes=tfs,
+            target_candles=args.candles,
+            offline=args.offline,
+        )
+        for item in res:
+            if item["status"] == "trained":
+                w = item["winner"]
+                print(
+                    f"  ✅ {item['symbol']:<10s} [{item['timeframe']}] | v{item['model_version']} {w['model_type'].upper():<8s} | "
+                    f"Candles: {item['candles_used']:4d} | Prec: {w['precision_buy']*100:5.1f}% ({w['buy_signals']:2d}) | "
+                    f"PF: {w['profit_factor']:.2f} | AUC: {w['roc_auc']:.3f} | PnL: {w['sim_pnl_pct']:+6.2f}%"
+                )
+            else:
+                print(f"  ⚠️ {item['symbol']:<10s} [{item['timeframe']}] | {item['status']}: {item.get('error', '')}")
+        print("=" * 72)
+        return
 
     if args.all_forex:
         print("=" * 72)

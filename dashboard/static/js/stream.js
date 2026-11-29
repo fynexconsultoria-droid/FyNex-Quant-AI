@@ -12,9 +12,12 @@ export function updateCandleCountdown() {
   const tfSec = TIMEFRAME_SECONDS[state.activeTimeframe] || 60;
   const nowSec = Math.floor(Date.now() / 1000);
   const rem = tfSec - (nowSec % tfSec);
-  const mins = Math.floor(rem / 60);
+  const hrs = Math.floor(rem / 3600);
+  const mins = Math.floor((rem % 3600) / 60);
   const secs = rem % 60;
-  el.textContent = `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  el.textContent = hrs > 0
+    ? `${String(hrs).padStart(2, "0")}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`
+    : `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
 export function update24hRangeBar(price) {
@@ -146,10 +149,9 @@ export function disconnectLiveMarketStream() {
 
 export function connectLiveMarketStream() {
   disconnectLiveMarketStream();
-  if (isActiveForex()) {
-    setLiveBadgeState("forex");
-    return;
-  }
+  // Feed unificado Exness / Yahoo Finance via polling HTTP seguro (sem WebSocket Binance)
+  setLiveBadgeState("forex");
+  return;
   const s = state.activeSymbol.replace("/", "").toLowerCase();
   const streams = `${s}@kline_${state.activeTimeframe}/${s}@ticker/${s}@bookTicker`;
   const endpoints = [

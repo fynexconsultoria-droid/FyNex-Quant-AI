@@ -329,7 +329,7 @@ export async function fetchMacroIntelligence(forceRefresh = false) {
 export async function fetchAiEvolution() {
   try {
     const q = new URLSearchParams({
-      symbol: isActiveForex() ? "BTC/USDT" : state.activeSymbol,
+      symbol: state.activeSymbol || "AAPL/USD",
       timeframe: state.activeTimeframe || "1h",
     });
     const res = await fetch(`/api/ai/evolution?${q.toString()}`);
@@ -390,8 +390,8 @@ export async function fetchAiEvolution() {
 
 export async function fetchAiErrorLessons() {
   try {
-    const sym = state.activeSymbol || "BTC/USDT";
-    const tf = isActiveForex() ? "1h" : state.activeTimeframe;
+    const sym = state.activeSymbol || "AAPL/USD";
+    const tf = state.activeTimeframe || "1h";
     const q = new URLSearchParams({ symbol: sym, timeframe: tf, limit: "8" });
     const res = await fetch(`/api/ai/error-lessons?${q.toString()}`);
     if (!res.ok) return;

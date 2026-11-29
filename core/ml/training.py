@@ -427,23 +427,31 @@ def should_promote_challenger(
     min_precision_buy: float = 0.50,
     min_buy_signals: int = 20,
 ) -> bool:
-    """Decide se o modelo desafiante deve substituir o campeão atual na mesma janela."""
+    """
+    Decide se o modelo desafiante deve substituir o campeão atual usando comparação
+    normalizada por trade (expectativa/trade + profit_factor), evitando lock-in por
+    diferença de tamanho de janela histórica.
+    """
+    chal_prec = float(challenger_metrics.get("precision_buy", 0.0))
+
+    if "sim_pnl_pct" in challenger_metrics:
+        chal_pnl = float(challenger_metrics["sim_pnl_pct"])
+        chal_buys = int(challenger_metrics.get("buy_signals", 0))
+        if chal_buys < min_buy_signals or chal_prec < min_precision_buy or chal_pnl <= 0.0:
+            return False
+        if not champion_metrics or "sim_pnl_pct" not in champion_metrics:
+            return True
+        champ_prec = float(champion_metrics.get("precision_buy", 0.0))
+        champ_pnl = float(champion_metrics["sim_pnl_pct"])
+        champ_buys = max(1, int(champion_metrics.get("buy_signals", 1) or 1))
+        # Compara expectativa média por trade (invariante ao número de candles da janela OOF)
+        chal_exp = chal_pnl / max(1, chal_buys)
+        champ_exp = champ_pnl / champ_buys
+        return chal_exp > max(0.0, champ_exp) and chal_prec >= (champ_prec - 0.01)
+
     if not champion_metrics:
         return True
-
-    chal_prec = float(challenger_metrics.get("precision_buy", 0.0))
     champ_prec = float(champion_metrics.get("precision_buy", 0.0))
-
-    if "sim_pnl_pct" in challenger_metrics and "sim_pnl_pct" in champion_metrics:
-        chal_pnl = float(challenger_metrics["sim_pnl_pct"])
-        champ_pnl = float(champion_metrics["sim_pnl_pct"])
-        chal_buys = int(challenger_metrics.get("buy_signals", 0))
-        if chal_buys < min_buy_signals:
-            return False
-        if chal_prec < min_precision_buy:
-            return False
-        return chal_pnl > max(0.0, champ_pnl) and chal_prec >= (champ_prec - 0.01)
-
     chal_acc = float(challenger_metrics.get("accuracy", 0.5))
     champ_acc = float(champion_metrics.get("accuracy", 0.5))
     chal_score = 0.6 * chal_prec + 0.4 * chal_acc

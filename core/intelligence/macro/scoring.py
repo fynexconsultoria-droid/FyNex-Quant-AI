@@ -120,6 +120,12 @@ def compute_macro_decision(snapshot: Dict[str, Any]) -> Dict[str, Any]:
         score -= min(12.0, war_m * 2.5)
         drivers.append(f"Alerta Geopolítico ({war_m} notícias)")
 
+    pol_score = float(snapshot.get("political_risk_score") or 0.0)
+    if abs(pol_score) >= 10.0:
+        score += max(-15.0, min(15.0, pol_score * 0.20))
+        pol_label = "Política pró-mercado" if pol_score > 0 else "Risco Político/Tarifário"
+        drivers.append(f"{pol_label} ({pol_score:+.0f})")
+
     fg = snapshot.get("fear_greed_value")
     if fg is not None:
         fg_int = int(fg)

@@ -12,6 +12,7 @@ import os
 import secrets
 import sys
 import threading
+import time
 from typing import Dict, Optional, Tuple
 from urllib.parse import urlparse
 
@@ -59,12 +60,21 @@ CSP_HEADER = (
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
     "font-src 'self' https://fonts.gstatic.com; "
     "img-src 'self' data:; "
-    "connect-src 'self' wss://stream.binance.com:9443 wss://stream.binance.com:443 wss://stream.binance.com; "
+    "connect-src 'self'; "
     "form-action 'self'; "
     "object-src 'none'; "
     "frame-ancestors 'none'; "
     "base-uri 'self'"
 )
+
+_AUTH_FAIL_TRACKER: Dict[str, list[float]] = {}
+_AUTH_FAIL_LOCK = threading.Lock()
+_AUTH_MAX_FAILS = 5
+_AUTH_WINDOW_SEC = 60.0
+
+
+def _is_pytest_mode() -> bool:
+    return bool(os.environ.get("PYTEST_CURRENT_TEST"))
 
 
 def _register_cloud_hosts() -> None:
@@ -149,7 +159,29 @@ def _parse_host_header(host: str) -> str:
 
 
 def _is_loopback_host(hostname: str) -> bool:
-    return hostname in ("127.0.0.1", "localhost", "::1", "testserver")
+    if hostname in ("127.0.0.1", "localhost", "::1"):
+        return True
+    return _is_pytest_mode() and hostname == "testserver"
+
+
+def _is_auth_rate_limited(client_ip: str) -> bool:
+    if not client_ip or _is_pytest_mode():
+        return False
+    now = time.monotonic()
+    with _AUTH_FAIL_LOCK:
+        stamps = [t for t in _AUTH_FAIL_TRACKER.get(client_ip, []) if (now - t) < _AUTH_WINDOW_SEC]
+        _AUTH_FAIL_TRACKER[client_ip] = stamps
+        return len(stamps) >= _AUTH_MAX_FAILS
+
+
+def _record_auth_failure(client_ip: str) -> None:
+    if not client_ip or _is_pytest_mode():
+        return
+    now = time.monotonic()
+    with _AUTH_FAIL_LOCK:
+        stamps = [t for t in _AUTH_FAIL_TRACKER.get(client_ip, []) if (now - t) < _AUTH_WINDOW_SEC]
+        stamps.append(now)
+        _AUTH_FAIL_TRACKER[client_ip] = stamps
 
 
 def _check_basic_auth(request: Request) -> bool:
@@ -163,7 +195,8 @@ def _check_basic_auth(request: Request) -> bool:
     req_hostname = _parse_host_header((request.headers.get("host") or "").strip().lower())
     client_host = ((request.client.host if request.client else "") or "").strip().lower()
     public_reg = bool(_resolve_server_attr("_PUBLIC_HOSTS_REGISTERED", _PUBLIC_HOSTS_REGISTERED))
-    is_non_local_client = bool(client_host) and client_host not in ("127.0.0.1", "::1", "localhost", "testclient")
+    local_clients = ("127.0.0.1", "::1", "localhost", "testclient") if _is_pytest_mode() else ("127.0.0.1", "::1", "localhost")
+    is_non_local_client = bool(client_host) and client_host not in local_clients
     is_public_exposure = (
         public_reg
         or is_non_local_client
@@ -172,17 +205,23 @@ def _check_basic_auth(request: Request) -> bool:
     )
     if not expected_pw:
         return not is_public_exposure
+    if _is_auth_rate_limited(client_host):
+        return False
     expected_user = _get_auth_env("FYNEX_DASHBOARD_USER", "admin") or "admin"
     auth = request.headers.get("authorization") or ""
     if not auth.lower().startswith("basic "):
+        _record_auth_failure(client_host)
         return False
     try:
         decoded = base64.b64decode(auth.split(" ", 1)[1].strip()).decode("utf-8")
         user, _, pw = decoded.partition(":")
         user_ok = secrets.compare_digest(user, expected_user)
         pw_ok = secrets.compare_digest(pw, expected_pw)
+        if not (user_ok and pw_ok):
+            _record_auth_failure(client_host)
         return user_ok and pw_ok
     except Exception:
+        _record_auth_failure(client_host)
         return False
 
 
@@ -212,6 +251,8 @@ def _apply_security_headers(response, *, is_api: bool = False, is_static: bool =
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
+    if _PUBLIC_HOSTS_REGISTERED:
+        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     if is_api and "Cache-Control" not in response.headers:
         response.headers["Cache-Control"] = "no-store, max-age=0"
     elif is_static and "Cache-Control" not in response.headers:

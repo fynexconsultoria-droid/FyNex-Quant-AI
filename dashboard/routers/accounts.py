@@ -151,7 +151,7 @@ def get_live_order_approvals(
 
 @router.post("/api/live/approvals/{order_id}/approve", dependencies=[Depends(require_csrf)])
 def approve_live_order(order_id: int, payload: Optional[LiveOrderDecisionPayload] = None):
-    """Aprova uma proposta pendente e executa a ordem real na Binance Spot com proteção OCO."""
+    """Aprova uma proposta pendente e executa a ordem real na Exness MT5 com SL/TP nativos."""
     store = LiveOrderApprovalStore(db_path=get_db_path())
     note = (payload.note if payload else "").strip()
     try:
@@ -159,7 +159,7 @@ def approve_live_order(order_id: int, payload: Optional[LiveOrderDecisionPayload
         return {
             "status": "executed",
             "order": executed,
-            "message": f"Ordem real #{order_id} ({executed['symbol']}) aprovada e executada na Binance Spot!",
+            "message": f"Ordem real #{order_id} ({executed['symbol']}) aprovada e executada na Exness MT5!",
         }
     except KeyError as e:
         raise HTTPException(status_code=404, detail=str(e))

@@ -46,6 +46,11 @@ export function formatCompactUsd(val) {
   return `$${num.toFixed(0)}`;
 }
 
+export function safeHref(url) {
+  const raw = String(url || "").trim();
+  return /^https?:\/\//i.test(raw) ? raw : "#";
+}
+
 export function fmtUsd(v) {
   return `$${Number(v || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }

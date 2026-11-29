@@ -8,7 +8,6 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
-import binance_client
 from core import forex_market
 from core.infra.sqlite import sqlite_readonly_optional, table_exists
 from core.infra.utils import tail_lines
@@ -69,18 +68,12 @@ def get_candles(
     limit: int = Query(default=150, ge=1, le=1000),
     source: str = Query(default="auto", pattern="^(auto|db|live)$"),
 ):
-    """Retorna candles OHLCV prontos para o gráfico TradingView (Cripto SQLite/Binance ou Forex)."""
-    if forex_market.is_forex_symbol(symbol):
+    """Retorna candles OHLCV prontos para o gráfico TradingView (Feed Unificado Yahoo / SQLite)."""
+    if source == "live" or forex_market.is_forex_symbol(symbol):
         try:
             return forex_market.fetch_forex_candles(symbol=symbol, timeframe=timeframe, limit=limit)
         except Exception:
-            raise HTTPException(status_code=503, detail=f"Falha ao buscar candles Forex para {symbol}.")
-
-    if source == "live":
-        try:
-            return binance_client.fetch_live_candles(symbol=symbol, timeframe=timeframe, limit=limit, testnet=False)
-        except Exception:
-            raise HTTPException(status_code=503, detail="Falha ao buscar candles ao vivo da Binance.")
+            raise HTTPException(status_code=503, detail=f"Falha ao buscar candles ao vivo para {symbol}.")
 
     return load_crypto_candles(
         db_path=_status_db_path(),

@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, fields as dataclass_fields
 from typing import Optional
 
-from core.infra.sqlite import ensure_column
+from core.infra.sqlite import SCHEMA_REGISTRY, ensure_column
 from core.infra.utils import utc_now_str
 from core.trading.models import Position
 
@@ -15,6 +15,13 @@ _POSITION_FIELD_NAMES = frozenset(f.name for f in dataclass_fields(Position))
 class PositionStore:
     def __init__(self, db):
         self.db = db
+        db_key = getattr(self.db, "db_path", None)
+        if db_key:
+            SCHEMA_REGISTRY.ensure_initialized("open_positions", db_key, self._init_tables)
+        else:
+            self._init_tables()
+
+    def _init_tables(self) -> None:
         with self.db._get_connection() as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS open_positions (

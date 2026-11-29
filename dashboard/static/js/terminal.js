@@ -5,7 +5,6 @@
 import { fetchAccountsOverview } from "./accounts.js";
 import { fetchLiveApprovals } from "./live_approvals.js";
 import { fetchAiErrorLessons, fetchAiEvolution } from "./ai_center.js";
-import { updateBinanceStatusUI } from "./binance_modal.js";
 import { refreshEmaSeries, renderOpenPositionLines, updateLoadedCandlesWithTick } from "./chart.js";
 import { fetchXtbCopilotSignals } from "./copilot_alerts.js";
 import { fetchNewsFeed } from "./news.js";
@@ -13,6 +12,14 @@ import { state } from "./state.js";
 import { update24hStatsUI, updateBidAskUI, updateLiveTickerPrice } from "./stream.js";
 import { csrfHeaders, escapeHtml, isActiveForex, showToast } from "./utils.js";
 import { fetchInstrumentsCatalog, fetchWatchlist, fetchXtbAccount } from "./xtb_desk.js";
+
+function updateBrokerButtonUI(brokerCfg) {
+  const txt = document.getElementById("binanceBtnText");
+  const dot = document.getElementById("binanceBadgeDot");
+  const hasCreds = Boolean(brokerCfg && brokerCfg.has_credentials);
+  if (txt) txt.textContent = hasCreds ? (brokerCfg.is_demo ? "Exness Demo" : "Exness Real") : "Exness MT5";
+  if (dot) dot.className = `binance-badge-dot ${hasCreds ? (brokerCfg.is_demo ? "testnet" : "live") : ""}`;
+}
 
 export async function fetchLiveTickerFallback() {
   try {
@@ -65,7 +72,7 @@ export async function fetchMarketDepth() {
 export async function fetchBinanceHealth(forceRefresh = false) {
   state.lastHealthFetchAt = Date.now();
   try {
-    const url = forceRefresh ? "/api/binance/health?refresh=true" : "/api/binance/health";
+    const url = forceRefresh ? "/api/broker/health?refresh=true" : "/api/broker/health";
     const res = await fetch(url);
     if (!res.ok) return;
     const h = await res.json();
@@ -77,34 +84,18 @@ export async function fetchBinanceHealth(forceRefresh = false) {
     const lat = h.latency_ms !== null && h.latency_ms !== undefined ? `${Math.round(h.latency_ms)} ms` : "-- ms";
     if (latBadge) latBadge.textContent = lat;
 
-    if (h.ok) {
-      if (dot) dot.className = `health-dot ${h.clock_synced ? "healthy" : "degraded"}`;
-      if (statusEl) statusEl.textContent = h.clock_synced ? "Conectado" : "Clock Desinc.";
-      const driftStr =
-        h.clock_drift_ms !== null && h.clock_drift_ms !== undefined
-          ? `${h.clock_drift_ms >= 0 ? "+" : ""}${h.clock_drift_ms}ms`
-          : "--";
-      const mirrorHost = String(h.active_mirror || "api.binance.com").replace(/^https?:\/\//, "");
-      if (detailEl) detailEl.textContent = `${lat} • Clock ${driftStr} • ${mirrorHost}`;
-
-      const m = h.metrics || {};
-      const set = (id, v) => {
-        const el = document.getElementById(id);
-        if (el) el.textContent = v;
-      };
-      set("sysHealthLatency", lat);
-      set("sysHealthStatus", h.clock_synced ? "🟢 Operacional (Healthy)" : "🟡 Alerta de Relógio");
-      set("sysClockDrift", driftStr);
-      set("sysActiveMirror", mirrorHost);
-      set("sysMirrorSwitches", `Failovers: ${m.mirror_switches || 0}`);
-      set("sysTotalReqs", String(m.total_requests || 0));
-      set("sysFailRetries", `Falhas: ${m.failed_requests || 0} • Retries: ${m.retries || 0}`);
-    } else {
-      if (dot) dot.className = "health-dot offline";
-      if (statusEl) statusEl.textContent = "Offline";
-      if (detailEl) detailEl.textContent = h.error ? String(h.error).slice(0, 42) : "Sem resposta da Binance";
+    if (h.connected || h.ok) {
+      if (dot) dot.className = "health-dot healthy";
+      if (statusEl) statusEl.textContent = "Exness MT5 Online";
+      if (detailEl) detailEl.textContent = `${h.server || "Exness-MT5"} • ${lat}`;
       const sysSt = document.getElementById("sysHealthStatus");
-      if (sysSt) sysSt.textContent = "🔴 Sem resposta da Binance";
+      if (sysSt) sysSt.textContent = "🟢 Exness MT5 Operacional";
+    } else {
+      if (dot) dot.className = "health-dot degraded";
+      if (statusEl) statusEl.textContent = "Modo Simulado";
+      if (detailEl) detailEl.textContent = h.message ? String(h.message).slice(0, 48) : "Exness MT5 aguardando configuração";
+      const sysSt = document.getElementById("sysHealthStatus");
+      if (sysSt) sysSt.textContent = "🟡 Paper Trading ativo (MT5 offline)";
     }
   } catch (_) {
     // silencioso
@@ -115,11 +106,11 @@ export async function fetchBinanceBalanceAuto(force = false) {
   if (!force && Date.now() - state.lastBalanceFetchAt < 20000) return;
   state.lastBalanceFetchAt = Date.now();
   try {
-    const res = await fetch("/api/binance/balance");
+    const res = await fetch("/api/broker/account");
     if (!res.ok) return;
     const data = await res.json();
-    if (data && data.success) {
-      state.liveUsdtFree = Number(data.usdt_free || 0);
+    if (data && data.connected) {
+      state.liveUsdtFree = Number(data.free_margin || data.balance || 0);
       const accBalLive = document.getElementById("accBalLive");
       if (accBalLive) {
         accBalLive.textContent = `$${state.liveUsdtFree.toLocaleString("en-US", {
@@ -128,13 +119,11 @@ export async function fetchBinanceBalanceAuto(force = false) {
         })}`;
       }
       const kpiBalance = document.getElementById("kpiBinanceBalance");
-      const kpiBtc = document.getElementById("kpiBinanceBtc");
       if (kpiBalance) {
         kpiBalance.innerHTML = `$${escapeHtml(
-          Number(data.usdt_free || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-        )} <span class="kpi-currency">USDT</span>`;
+          Number(data.equity || data.balance || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+        )} <span class="kpi-currency">USD</span>`;
       }
-      if (kpiBtc) kpiBtc.textContent = `${Number(data.btc_total || 0).toFixed(6)} BTC`;
     }
   } catch (_) {
     // silencioso
@@ -250,8 +239,8 @@ export async function fetchStatus() {
     }
 
     renderOpenPositionLines(data.open_position);
-    state.binanceHasKeys = Boolean((data.broker && data.broker.has_credentials) || (data.binance && data.binance.has_keys));
-    updateBinanceStatusUI(data.broker || data.binance);
+    state.binanceHasKeys = Boolean(data.broker && data.broker.has_credentials);
+    updateBrokerButtonUI(data.broker);
   } catch (err) {
     console.error("Erro ao buscar status do robô:", err);
   }

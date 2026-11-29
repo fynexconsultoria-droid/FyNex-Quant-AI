@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 SYMBOL_PATTERN = r"^[A-Z0-9]{2,10}/[A-Z0-9]{2,10}$"
 TIMEFRAME_PATTERN = r"^(1m|3m|5m|15m|30m|1h|4h|1d)$"
@@ -17,9 +17,9 @@ class LiveOrderDecisionPayload(BaseModel):
 
 
 class PromoteModelPayload(BaseModel):
-    symbol: str = "BTC/USDT"
-    timeframe: str = "1h"
-    version: Optional[int] = None
+    symbol: str = Field(default="AAPL/USD", pattern=SYMBOL_PATTERN)
+    timeframe: str = Field(default="1h", pattern=TIMEFRAME_PATTERN)
+    version: Optional[int] = Field(default=None, ge=1)
     notes: str = ""
 
 
@@ -38,10 +38,10 @@ class AccountPolicyPayload(BaseModel):
 class XTBOrderPayload(BaseModel):
     symbol: str
     side: str
-    lots: float
-    leverage: int = 30
-    sl_price: Optional[float] = None
-    tp_price: Optional[float] = None
+    lots: float = Field(..., gt=0, le=100, allow_inf_nan=False)
+    leverage: int = Field(default=20, ge=1, le=200)
+    sl_price: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+    tp_price: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
 
 
 class CopilotStatusPayload(BaseModel):
@@ -58,36 +58,22 @@ class WhatsAppConfigPayload(BaseModel):
     phone: str = ""
     apikey: str = ""
     enabled: bool = True
-    daily_report_hour: int = 21
+    daily_report_hour: int = Field(default=21, ge=0, le=23)
     send_test: bool = False
 
 
 class AiChatPayload(BaseModel):
     message: str
-    symbol: str = "BTC/USDT"
-    timeframe: str = "1h"
+    symbol: str = Field(default="AAPL/USD", pattern=SYMBOL_PATTERN)
+    timeframe: str = Field(default="1h", pattern=TIMEFRAME_PATTERN)
 
 
 class AiTrainSchedulePayload(BaseModel):
     enabled: bool = True
-    interval_minutes: int = 60
+    interval_minutes: int = Field(default=60, ge=5, le=1440)
     symbol: Optional[str] = None
     timeframe: Optional[str] = None
     candles: Optional[int] = None
-
-
-class BinanceConfigPayload(BaseModel):
-    api_key: Optional[str] = ""
-    api_secret: Optional[str] = ""
-    testnet: bool = False
-    trading_mode: str = "paper"
-    trade_amount_usdt: float = 50.0
-
-
-class BinanceTestPayload(BaseModel):
-    api_key: Optional[str] = None
-    api_secret: Optional[str] = None
-    testnet: Optional[bool] = None
 
 
 class BrokerConfigPayload(BaseModel):
@@ -96,7 +82,7 @@ class BrokerConfigPayload(BaseModel):
     server: Optional[str] = ""
     is_demo: bool = True
     trading_mode: str = "demo"
-    default_lot: float = 0.01
+    default_lot: float = Field(default=0.05, gt=0, le=50, allow_inf_nan=False)
     terminal_path: Optional[str] = ""
     symbol_suffix: Optional[str] = ""
 
@@ -111,7 +97,7 @@ class BrokerTestPayload(BaseModel):
 class BrokerOrderPayload(BaseModel):
     symbol: str
     side: str
-    lots: float = 0.01
-    sl_price: Optional[float] = None
-    tp_price: Optional[float] = None
+    lots: float = Field(default=0.05, gt=0, le=50, allow_inf_nan=False)
+    sl_price: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
+    tp_price: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
     comment: str = "FyNex Quant AI"

@@ -26,18 +26,6 @@ import {
 } from "./ai_center.js";
 import { fetchAiPerformanceAndWelcome, sendAiChatMessage, toggleAiChatDrawer } from "./ai_chat.js";
 import {
-  bindTradingModeListener,
-  closeBinanceModal,
-  closeBinanceModalOnOutsideClick,
-  openBinanceModal,
-  pasteApiKey,
-  saveBinanceConnectionModal,
-  selectEnvironment,
-  setQuickAmount,
-  testBinanceConnectionModal,
-  toggleSecretVisibility,
-} from "./binance_modal.js";
-import {
   clearPositionPriceLines,
   fitChartContent,
   initTradingViewChart,
@@ -49,6 +37,7 @@ import {
   fetchXtbCopilotSignals,
   saveTelegramConfigUI,
   saveWhatsAppConfigUI,
+  scanStocksCopilotNow,
   scanXtbCopilotNow,
   sendDailySummaryWhatsAppUI,
   toggleCopilotSound,
@@ -83,10 +72,11 @@ function syncActiveAssetUI() {
 
   const titleEl = document.getElementById("chartTitle");
   if (titleEl) {
-    if (cat === "commodities") titleEl.textContent = `${state.activeSymbol} • Metais & Commodities (Modo XTB)`;
-    else if (cat === "indices") titleEl.textContent = `${state.activeSymbol} • Índice Global (Modo XTB)`;
-    else if (cat === "forex") titleEl.textContent = `${state.activeSymbol} • Forex (Modo XTB)`;
-    else titleEl.textContent = `${state.activeSymbol} • Binance Spot`;
+    if (cat === "stocks") titleEl.textContent = `${state.activeSymbol} • Ações EUA (Exness)`;
+    else if (cat === "commodities") titleEl.textContent = `${state.activeSymbol} • Metais & Commodities (Exness)`;
+    else if (cat === "indices") titleEl.textContent = `${state.activeSymbol} • Índice Global (Exness)`;
+    else if (cat === "forex") titleEl.textContent = `${state.activeSymbol} • Forex (Exness)`;
+    else titleEl.textContent = `${state.activeSymbol} • Cripto 24/7 (Exness)`;
   }
 
   const tkSym = document.getElementById("xtbTicketSymbol");
@@ -249,8 +239,8 @@ function bindUIEvents() {
   on("timeframeSelect", "change", (e) => onTimeframeChange(e.target.value));
   on("btnToggleEma", "click", toggleEmaOverlay);
   on("btnFitChart", "click", fitChartContent);
-  on("btnOpenBinance", "click", openBinanceModal);
-  on("binanceWalletCard", "click", openBinanceModal);
+  on("btnOpenBinance", "click", () => switchView("system"));
+  on("binanceWalletCard", "click", () => switchView("system"));
   on("btnToggleBot", "click", toggleBot);
   on("btnRefreshDashboard", "click", async () => {
     const btn = document.getElementById("btnRefreshDashboard");
@@ -273,19 +263,6 @@ function bindUIEvents() {
         btn.style.opacity = "";
       }
     }
-  });
-
-  on("binanceModalOverlay", "click", closeBinanceModalOnOutsideClick);
-  on("btnCloseBinanceModal", "click", closeBinanceModal);
-  on("segTestnet", "click", () => selectEnvironment(true));
-  on("segLive", "click", () => selectEnvironment(false));
-  on("btnPasteApiKey", "click", pasteApiKey);
-  on("btnToggleSecret", "click", toggleSecretVisibility);
-  on("btnModalTest", "click", () => testBinanceConnectionModal(false));
-  on("btnModalSave", "click", saveBinanceConnectionModal);
-
-  document.querySelectorAll(".quick-btn[data-amount]").forEach((btn) => {
-    btn.addEventListener("click", () => setQuickAmount(Number(btn.dataset.amount)));
   });
 
   document.querySelectorAll(".sidebar-nav .nav-item[data-view]").forEach((btn) => {
@@ -377,6 +354,7 @@ function bindUIEvents() {
   });
   on("sidebarEvoBox", "click", () => switchView("ai"));
 
+  on("btnScanStocksNow", "click", scanStocksCopilotNow);
   on("btnScanXtbNow", "click", scanXtbCopilotNow);
   on("btnCopilotSound", "click", toggleCopilotSound);
   on("btnToggleWhatsAppBox", "click", () => {
@@ -408,7 +386,6 @@ function bindUIEvents() {
   on("btnCloseAiChatDrawer", "click", () => toggleAiChatDrawer(false));
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
-      closeBinanceModal();
       toggleAiChatDrawer(false);
       closeMobileSidebar();
     }
@@ -423,8 +400,6 @@ function bindUIEvents() {
   document.querySelectorAll("#aiChatChips [data-chat-q]").forEach((btn) => {
     btn.addEventListener("click", () => sendAiChatMessage(btn.dataset.chatQ));
   });
-
-  bindTradingModeListener();
 }
 
 // Registra hooks desacoplados entre módulos

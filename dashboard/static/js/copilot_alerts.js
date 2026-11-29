@@ -244,6 +244,43 @@ export async function scanXtbCopilotNow() {
   }
 }
 
+export async function scanStocksCopilotNow() {
+  const btn = document.getElementById("btnScanStocksNow");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "⏳ Escaneando Ações...";
+  }
+  try {
+    const res = await fetch("/api/stocks/copilot/scan", { method: "POST", headers: csrfHeaders() });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showToast(data.detail || "Falha ao escanear Ações Exness.", "error");
+      return;
+    }
+    const minSc = Number(data.min_score || 76);
+    if (data.last_action && typeof data.last_action === "object") {
+      playCopilotChime();
+      const act = data.last_action;
+      showToast(`📈 ${act.action} ${act.symbol} (${act.horizon_mode || "1H+1D"}) • Score ${Number(act.score || 0).toFixed(0)}/100`, "success");
+    } else {
+      const top = (data.opportunities || [])[0];
+      const prefix = data.market_open ? "Pregão EUA aberto" : "Análise Swing 1D (fora do pregão)";
+      const msg = top
+        ? `${prefix}. Melhor ação Exness: ${top.symbol} (${top.side} ${Number(top.score || 0).toFixed(0)}/100 • ${top.horizon_mode || "1H+1D"}) — meta >= ${minSc}.`
+        : `${prefix}. Nenhuma oportunidade forte em Ações Exness agora.`;
+      showToast(msg, "info");
+    }
+    await fetchXtbCopilotSignals();
+  } catch (err) {
+    showToast(`Erro no scanner de Ações Exness: ${err}`, "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "📈 Scanner Ações (Exness)";
+    }
+  }
+}
+
 export async function saveTelegramConfigUI() {
   const token = document.getElementById("tgBotTokenInput")?.value?.trim() || "";
   const chatId = document.getElementById("tgChatIdInput")?.value?.trim() || "";

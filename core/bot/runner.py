@@ -18,8 +18,7 @@ from typing import Any, Dict, List, Optional
 import pandas as pd
 
 import alerts
-import binance_client
-from core import error_learning, forex_ai_trader, macro_intelligence
+from core import error_learning, forex_ai_trader, macro_intelligence, mt5 as mt5_broker, stock_ai_trader
 from core.bot.inference import process_closed_candle, run_inference
 from core.bot.live_proposal_pipeline import (
     fetch_live_free_usdt,
@@ -126,10 +125,12 @@ class TradingBotRunner:
         self.macro_store = macro_intelligence.MacroLearningStore(db_path=self.db_path)
         self.error_learning = error_learning.ErrorLearningStore(db_path=self.db_path)
         self.forex_trader = forex_ai_trader.ForexAITrader(db_path=self.db_path)
+        self.stock_trader = stock_ai_trader.StockAITrader(db_path=self.db_path)
         self.live_approvals = LiveOrderApprovalStore(db_path=self.db_path)
         self.model_storage = ModelPersistence(models_dir=DEFAULT_MODELS_DIR)
         self._last_telegram_poll_ts = 0.0
         self._live_scan_in_progress = False
+        self._stock_cycle_in_progress = False
         self.exchange: Any = None
         self.positions: Optional[PositionManager] = None
         self.final_mode = "paper"
@@ -166,82 +167,74 @@ class TradingBotRunner:
                     pass
 
     def _resolve_runtime_config(self) -> Optional[Dict[str, Any]]:
-        bin_cfg = binance_client.load_binance_config()
+        mt5_cfg = mt5_broker.load_mt5_config()
         if self._account_override == "live":
             final_mode = "live"
         elif self._account_override == "demo":
             cand = (self._trading_mode_override or "paper").lower()
-            final_mode = cand if cand in ("paper", "testnet") else "paper"
+            final_mode = cand if cand in ("paper", "demo") else "paper"
         else:
-            final_mode = (self._trading_mode_override or bin_cfg["trading_mode"]).lower()
+            final_mode = (self._trading_mode_override or mt5_cfg["trading_mode"]).lower()
         self.account = self._account_override or ("live" if final_mode == "live" else "demo")
         final_amount = (
             self._trade_amount_override
             if self._trade_amount_override is not None
-            else bin_cfg["trade_amount_usdt"]
+            else mt5_cfg["trade_amount_usd"]
         )
-        final_testnet = (
-            self._testnet_override if self._testnet_override is not None else bin_cfg["testnet"]
+        final_demo = (
+            self._testnet_override if self._testnet_override is not None else mt5_cfg["is_demo"]
         )
 
         if final_mode == "live" and not _is_live_trading_enabled():
             logger.error(
                 "⛔ [BLOQUEADO] O modo 'live' está desativado no código até que a estratégia seja validada "
-                "em backtest com taxas e paper trading. Use 'paper' ou 'testnet'."
+                "em backtest e paper trading. Use 'paper' ou 'demo'."
             )
             return None
 
-        from core import mt5 as mt5_broker
-
         has_mt5_live, _ = mt5_broker.should_route_to_mt5(account_mode="live")
-        if final_mode in ("live", "testnet") and not bin_cfg["has_keys"] and not (final_mode == "live" and has_mt5_live):
+        if final_mode == "live" and not has_mt5_live:
             if self._account_override == "live":
                 logger.error(
-                    "⛔ [CONTA REAL BLOQUEADA] Configure sua Conta Real no MetaTrader 5 (ou chaves Binance Spot de produção) no .env."
+                    "⛔ [CONTA REAL BLOQUEADA] Configure sua Conta Real da Exness no MetaTrader 5 no .env."
                 )
                 return None
             logger.warning(
-                f"⚠️ [AVISO DE SEGURANÇA] Modo '{final_mode}' selecionado, mas sem credenciais reais configuradas "
-                f"no .env! Alternando automaticamente para 'paper' (simulado)."
+                "⚠️ [AVISO DE SEGURANÇA] Modo 'live' selecionado sem credenciais reais Exness MT5 no .env! "
+                "Alternando automaticamente para 'paper' (simulado)."
             )
             final_mode = "paper"
 
-        try:
-            final_testnet = binance_client.resolve_environment(final_mode, final_testnet)
-        except binance_client.EnvironmentConfigError as e:
-            logger.error(f"⛔ [CONFIGURAÇÃO INCOERENTE] {e}")
-            return None
-
         return {
-            "bin_cfg": bin_cfg,
+            "mt5_cfg": mt5_cfg,
             "mode": final_mode,
             "amount": final_amount,
-            "testnet": final_testnet,
+            "testnet": bool(final_demo),
         }
 
     def _log_startup_banner(
         self,
-        bin_cfg: Dict[str, Any],
+        mt5_cfg: Dict[str, Any],
         env_name: str,
         final_amount: float,
         risk_manager: RiskManager,
     ) -> None:
         mode_label = {
-            "live": "🔴 LIVE TRADING (ORDENS REAIS NA CONTA SPOT)",
-            "testnet": "🟠 TESTNET TRADING (ORDENS REAIS NO SANDBOX)",
+            "live": "🔴 LIVE TRADING (ORDENS REAIS NA EXNESS MT5)",
+            "demo": "🟠 DEMO TRADING (CONTA DEMO EXNESS MT5)",
             "paper": "🟢 PAPER TRADING (SIMULAÇÃO QUANTITATIVA SEGURA)",
         }.get(self.final_mode, "PAPER TRADING")
 
         logger.info("====================================================================")
-        logger.info("🚀 INICIANDO QUANT TRADING BOT - MACHINE LEARNING CONTÍNUO")
-        logger.info(f"   Par: {self.symbol} | Tempo Gráfico: {self.timeframe}")
+        logger.info("🚀 INICIANDO FYNEX QUANT AI - EXNESS / METATRADER 5")
+        logger.info(f"   Ativo: {self.symbol} | Tempo Gráfico: {self.timeframe}")
         logger.info(f"   Ambiente de Conexão: {env_name}")
         logger.info(f"   Modo de Operação: {mode_label}")
-        if bin_cfg["has_keys"]:
-            logger.info(f"   Conta Binance: Conectada ({bin_cfg['api_key_masked']})")
+        if mt5_cfg.get("has_credentials"):
+            logger.info(f"   Corretora MT5: {mt5_cfg['server']} (#{mt5_cfg['login_str']})")
         else:
-            logger.info("   Conta Binance: Chaves não informadas (Operando em modo público simulado)")
-        logger.info(f"   Alocação por Entrada: ${final_amount:,.2f} USDT")
+            logger.info("   Corretora MT5: Credenciais não informadas (Operando em modo simulado Paper)")
+        logger.info(f"   Alocação por Entrada: ${final_amount:,.2f} USD")
         logger.info(f"   Retreinamento Automático: A cada {self.retrain_every_n_candles} novos candles")
         logger.info(f"   Confiança Base: {self.confidence_threshold * 100:.0f}% (com Auto-Calibração Ativa)")
         logger.info(
@@ -251,8 +244,7 @@ class TradingBotRunner:
         logger.info(
             f"   Limites: Perda diária ${risk_manager.max_daily_loss_usdt:,.2f} | "
             f"{risk_manager.max_trades_per_day} trades/dia | "
-            f"Máx. por ordem ${risk_manager.max_trade_amount_usdt:,.2f} | "
-            f"OCO na exchange: {'Sim' if self.positions and self.positions.use_exchange_oco else 'Não'}"
+            f"Máx. por ordem ${risk_manager.max_trade_amount_usdt:,.2f}"
         )
         logger.info("====================================================================")
 
@@ -376,7 +368,7 @@ class TradingBotRunner:
         if cfg is None:
             return
 
-        bin_cfg = cfg["bin_cfg"]
+        mt5_cfg = cfg["mt5_cfg"]
         self.final_mode = cfg["mode"]
         final_amount = cfg["amount"]
         final_testnet = cfg["testnet"]
@@ -393,19 +385,14 @@ class TradingBotRunner:
 
         exit_code = 0
         try:
-            use_keys = bin_cfg["has_keys"] and self.final_mode in ("live", "testnet")
-            self.exchange = binance_client.get_binance_exchange(
-                api_key=bin_cfg["api_key"] if use_keys else None,
-                api_secret=bin_cfg["api_secret"] if use_keys else None,
-                testnet=final_testnet,
-            )
+            self.exchange = None
 
             risk_manager = RiskManager(
                 self.db,
                 mode=self.final_mode,
-                max_daily_loss_usdt=bin_cfg["max_daily_loss_usdt"],
-                max_trades_per_day=bin_cfg["max_trades_per_day"],
-                max_trade_amount_usdt=bin_cfg["max_trade_amount_usdt"],
+                max_daily_loss_usdt=mt5_cfg["max_daily_loss_usd"],
+                max_trades_per_day=mt5_cfg["max_trades_per_day"],
+                max_trade_amount_usdt=max(200.0, mt5_cfg["trade_amount_usd"] * 4.0),
             )
             self.positions = PositionManager(
                 self.db,
@@ -416,13 +403,13 @@ class TradingBotRunner:
                 stop_loss_pct=self.stop_loss_pct,
                 take_profit_pct=self.take_profit_pct,
                 trade_amount_usdt=final_amount,
-                use_exchange_oco=bin_cfg["use_exchange_oco"],
+                use_exchange_oco=False,
                 risk=risk_manager,
                 horizon_candles=self.horizon_candles,
             )
 
-            env_name = "Binance Spot Testnet (Sandbox)" if final_testnet else "Binance Spot Oficial (Mercado Real)"
-            self._log_startup_banner(bin_cfg, env_name, final_amount, risk_manager)
+            env_name = "Exness MT5 Demo" if final_testnet else "Exness MT5 Produção"
+            self._log_startup_banner(mt5_cfg, env_name, final_amount, risk_manager)
 
             logger.info(f"Sincronizando candles da {env_name}...")
             novos_inseridos = backfill_candles(

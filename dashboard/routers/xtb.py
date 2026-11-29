@@ -3,27 +3,41 @@
 from __future__ import annotations
 
 import sys
+import threading
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 import alerts
-from core import forex_ai_trader, forex_market, macro_intelligence, xtb_copilot
+from core import forex_ai_trader, forex_market, macro_intelligence, stock_ai_trader, xtb_copilot
 from core.logging_setup import DEFAULT_DB_PATH
 from dashboard.schemas import CopilotStatusPayload, TelegramConfigPayload, XTBOrderPayload
 from dashboard.security import require_csrf
 from dashboard.services.runtime import get_db_path as _db_path
 
 router = APIRouter(tags=["xtb"])
+_TRADER_CACHE_LOCK = threading.Lock()
 _FOREX_TRADER_CACHE: dict[str, forex_ai_trader.ForexAITrader] = {}
+_STOCK_TRADER_CACHE: dict[str, stock_ai_trader.StockAITrader] = {}
 
 
 def _get_forex_trader() -> forex_ai_trader.ForexAITrader:
     path = _db_path()
-    trader = _FOREX_TRADER_CACHE.get(path)
-    if trader is None:
-        trader = forex_ai_trader.ForexAITrader(db_path=path)
-        _FOREX_TRADER_CACHE[path] = trader
-    return trader
+    with _TRADER_CACHE_LOCK:
+        trader = _FOREX_TRADER_CACHE.get(path)
+        if trader is None:
+            trader = forex_ai_trader.ForexAITrader(db_path=path)
+            _FOREX_TRADER_CACHE[path] = trader
+        return trader
+
+
+def _get_stock_trader() -> stock_ai_trader.StockAITrader:
+    path = _db_path()
+    with _TRADER_CACHE_LOCK:
+        trader = _STOCK_TRADER_CACHE.get(path)
+        if trader is None:
+            trader = stock_ai_trader.StockAITrader(db_path=path)
+            _STOCK_TRADER_CACHE[path] = trader
+        return trader
 
 
 def _get_xtb_store() -> forex_market.XTBDeskStore:
@@ -81,6 +95,7 @@ def close_xtb_order(position_id: int):
 @router.get("/api/xtb/copilot/signals")
 def get_xtb_copilot_signals(limit: int = Query(default=25, ge=1, le=100)):
     is_open, msg = forex_ai_trader.is_forex_market_open()
+    stocks_open, stocks_msg = stock_ai_trader.is_us_stock_market_open()
     signals = _get_xtb_copilot().list_signals(limit=limit)
     new_count = sum(1 for s in signals if s.get("status") == "NEW")
     return {
@@ -89,7 +104,10 @@ def get_xtb_copilot_signals(limit: int = Query(default=25, ge=1, le=100)):
         "xtb_mode": "COPILOT_XSTATION5",
         "market_open": is_open,
         "status_message": msg,
+        "stocks_market_open": stocks_open,
+        "stocks_status_message": stocks_msg,
         "monitored_pairs": list(forex_ai_trader.FOREX_AI_PAIRS),
+        "monitored_stocks": list(stock_ai_trader.EXNESS_STOCK_SYMBOLS),
         "new_count": new_count,
         "telegram": xtb_copilot.get_telegram_config(),
         "whatsapp": alerts.get_whatsapp_config(),
@@ -114,6 +132,60 @@ def trigger_xtb_copilot_scan():
         "last_action": report.get("last_action"),
         "opportunities": report.get("opportunities", []),
         "signals": signals,
+    }
+
+
+@router.post("/api/stocks/copilot/scan", dependencies=[Depends(require_csrf)])
+def trigger_stocks_copilot_scan():
+    try:
+        macro_snap = macro_intelligence.fetch_macro_snapshot()
+    except Exception:
+        macro_snap = None
+    trader = _get_stock_trader()
+    report = trader.run_cycle(macro_snapshot=macro_snap, allow_after_hours_scan=True)
+    signals = _get_xtb_copilot().list_signals(limit=25)
+    return {
+        "status": "scanned",
+        "broker": "Exness (CFDs EUA)",
+        "market_open": report.get("market_open", False),
+        "status_message": report.get("status_message", ""),
+        "min_score": float(trader.min_score),
+        "last_action": report.get("last_action"),
+        "opportunities": report.get("opportunities", []),
+        "signals": signals,
+    }
+
+
+@router.post("/api/intelligence/scan-all", dependencies=[Depends(require_csrf)])
+def trigger_global_multi_market_scan():
+    """Varre TODOS os mercados (Ações EUA Exness + Forex + Metais + Índices) com inteligência intermercados + política e ranqueia as melhores oportunidades."""
+    try:
+        macro_snap = macro_intelligence.fetch_macro_snapshot()
+    except Exception:
+        macro_snap = None
+    stock_rep = _get_stock_trader().run_cycle(macro_snapshot=macro_snap, allow_after_hours_scan=True)
+    forex_rep = _get_forex_trader().run_cycle(macro_snapshot=macro_snap)
+
+    combined_opps = []
+    for o in stock_rep.get("opportunities", []):
+        item = dict(o)
+        item["market_group"] = "stocks"
+        combined_opps.append(item)
+    for o in forex_rep.get("opportunities", []):
+        item = dict(o)
+        item["market_group"] = "global_fx_commodities"
+        combined_opps.append(item)
+    combined_opps.sort(key=lambda x: float(x.get("score", 0.0)), reverse=True)
+
+    return {
+        "status": "scanned_all",
+        "stocks_market_open": stock_rep.get("market_open", False),
+        "forex_market_open": forex_rep.get("market_open", False),
+        "macro_regime": (macro_snap or {}).get("regime", "NEUTRO"),
+        "political_risk_score": (macro_snap or {}).get("political_risk_score", 0.0),
+        "top_opportunities": combined_opps[:15],
+        "stock_action": stock_rep.get("last_action"),
+        "forex_action": forex_rep.get("last_action"),
     }
 
 

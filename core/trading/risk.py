@@ -40,7 +40,19 @@ class RiskManager:
                 """,
                 (self.mode, today),
             ).fetchone()
-        return int(row["n"] or 0), float(row["pnl"] or 0.0)
+            open_today = 0
+            try:
+                orow = conn.execute(
+                    """
+                    SELECT COUNT(*) AS n FROM open_positions
+                    WHERE mode = ? AND substr(entry_time, 1, 10) = ?
+                    """,
+                    (self.mode, today),
+                ).fetchone()
+                open_today = int(orow["n"] or 0) if orow else 0
+            except Exception:
+                open_today = 0
+        return int(row["n"] or 0) + open_today, float(row["pnl"] or 0.0)
 
     def consecutive_losses(self, window_hours: Optional[float] = 24.0) -> int:
         """Conta quantas operações seguidas terminaram no prejuízo no modo atual (dentro da janela)."""

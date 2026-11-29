@@ -224,6 +224,7 @@ def background_retrain_worker(runner: Any, df_snapshot: pd.DataFrame, ver: int) 
                 sl_pct=runner.stop_loss_pct,
                 confidence_threshold=runner.confidence_threshold,
                 refit_full=True,
+                run_walk_forward_eval=False,
                 extra_sample_weights=hard_weights,
             )
             chal_metrics = getattr(challenger_final, "validation_metrics_", chal_metrics)

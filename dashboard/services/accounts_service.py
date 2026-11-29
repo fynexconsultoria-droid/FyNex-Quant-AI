@@ -5,12 +5,15 @@ Serviço de Contas (Demo vs Conta Real) e Governança de Modelos (FyNex Quant AI
 
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 from typing import Any, Dict, Optional
 
-import binance_client
+from core import mt5 as mt5_broker
 from core.database import TradingDatabase
+
+logger = logging.getLogger("QuantTradingBot")
 from core.infra.sqlite import sqlite_readonly_optional, table_exists
 from core.markets.xtb_desk import DEFAULT_XTB_CAPITAL_USD
 from core.ml import ModelPersistence, promote_and_record_champion
@@ -30,34 +33,28 @@ _TF_RE = re.compile(OPERATIONAL_TIMEFRAME_PATTERN)
 
 def build_live_readiness(symbol: str, champion_meta: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     import trading_bot
-    from core import mt5 as mt5_broker
 
-    bin_cfg = binance_client.load_binance_config()
     mt5_cfg = mt5_broker.load_mt5_config()
     has_mt5_real = bool(mt5_cfg["has_credentials"]) and not bool(mt5_cfg["is_demo"])
-    has_keys = bool(bin_cfg["has_keys"]) or bool(mt5_cfg["has_credentials"])
-    is_prod_keys = has_mt5_real or (bool(bin_cfg["has_keys"]) and not bool(bin_cfg["testnet"]))
+    has_keys = bool(mt5_cfg["has_credentials"])
+    is_prod_keys = has_mt5_real
     live_flag_enabled = bool(getattr(trading_bot, "LIVE_TRADING_ENABLED", False))
     has_champion = champion_meta is not None
 
     broker_detail = (
-        f"MT5 Conectada ({mt5_cfg['server']} • #{mt5_cfg['login_str']})"
+        f"Exness MT5 Produção ({mt5_cfg['server']} • #{mt5_cfg['login_str']})"
         if has_mt5_real
         else (
-            f"MT5 Demo ({mt5_cfg['server']})"
+            f"Exness MT5 Demo ({mt5_cfg['server']})"
             if mt5_cfg["has_credentials"]
-            else (
-                f"Binance ({bin_cfg['api_key_masked']})"
-                if (bin_cfg["has_keys"] and not bin_cfg["testnet"])
-                else "Configure sua conta gratuita no MetaTrader 5"
-            )
+            else "Configure sua conta Exness no MetaTrader 5"
         )
     )
 
     checks = [
         {
-            "key": "binance_keys",
-            "label": "Corretora Internacional MT5 (Produção)",
+            "key": "broker_keys",
+            "label": "Corretora Exness / MetaTrader 5 (Produção)",
             "ok": is_prod_keys,
             "detail": broker_detail,
         },
@@ -83,11 +80,11 @@ def build_live_readiness(symbol: str, champion_meta: Optional[Dict[str, Any]]) -
         },
         {
             "key": "risk_limits",
-            "label": "Gestão de Risco & Proteção OCO",
+            "label": "Gestão de Risco & SL/TP Nativo MT5",
             "ok": True,
             "detail": (
-                f"Alocação ${bin_cfg['trade_amount_usdt']:.0f} • Perda máx/dia ${bin_cfg['max_daily_loss_usdt']:.0f} "
-                f"• OCO {'Ativa' if bin_cfg['use_exchange_oco'] else 'Desativada'}"
+                f"Alocação ${mt5_cfg['trade_amount_usd']:.0f} • Perda máx/dia ${mt5_cfg['max_daily_loss_usd']:.0f} "
+                f"• Lote padrão {mt5_cfg['default_lot']:.2f}"
             ),
         },
     ]
@@ -235,11 +232,12 @@ def build_accounts_overview(
                 except sqlite3.OperationalError:
                     pass
 
-    bin_cfg = binance_client.load_binance_config()
+    mt5_cfg = mt5_broker.load_mt5_config()
     readiness = build_live_readiness(symbol, live_champ_meta)
     try:
         pending_approvals_count = LiveOrderApprovalStore(db_path).count_pending()
-    except Exception:
+    except Exception as exc:
+        logger.warning(f"[ACCOUNTS] Falha ao contar aprovações pendentes: {exc}")
         pending_approvals_count = 0
 
     return {
@@ -267,13 +265,13 @@ def build_accounts_overview(
             "bot_pid": bots["live"]["pid"],
             "bot_state": live_state,
             "trading_mode": "live",
-            "has_keys": bin_cfg["has_keys"],
-            "api_key_masked": bin_cfg["api_key_masked"],
+            "has_keys": mt5_cfg["has_credentials"],
+            "broker_server": mt5_cfg["server"],
             "is_production_keys": readiness["is_production_keys"],
-            "trade_amount_usdt": bin_cfg["trade_amount_usdt"],
-            "max_daily_loss_usdt": bin_cfg["max_daily_loss_usdt"],
-            "max_trades_per_day": bin_cfg["max_trades_per_day"],
-            "use_exchange_oco": bin_cfg["use_exchange_oco"],
+            "trade_amount_usdt": mt5_cfg["trade_amount_usd"],
+            "max_daily_loss_usdt": mt5_cfg["max_daily_loss_usd"],
+            "max_trades_per_day": mt5_cfg["max_trades_per_day"],
+            "default_lot": mt5_cfg["default_lot"],
             "trade_stats": live_trades_pair,
             "trade_stats_all": live_trades_all,
             "open_position": live_open_pos,

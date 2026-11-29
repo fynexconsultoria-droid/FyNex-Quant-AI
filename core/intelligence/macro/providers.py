@@ -64,6 +64,34 @@ _RARE_EARTH_MINERALS_RE = _compile_kw_regex((
     "terras raras", "rare earth", "lítio", "lithium", "cobre", "copper", "ouro", "gold",
     "prata", "silver", "minério", "mineral", "mining", "urânio", "uranium", "níquel", "cobalto",
 ))
+_TRADE_TARIFF_POLICY_RE = _compile_kw_regex((
+    "tarifa", "tarifas", "tariff", "tariffs", "guerra comercial", "trade war", "embargo",
+    "export ban", "protecionismo", "imposto de importação", "sanção comercial", "trade deal",
+    "acordo comercial", "trégua comercial", "china trade", "omc", "wto",
+))
+_FISCAL_POLITICS_RE = _compile_kw_regex((
+    "eleição", "eleições", "election", "trump", "biden", "casa branca", "white house",
+    "congresso", "congress", "senado", "senate", "governo", "política fiscal", "fiscal",
+    "teto da dívida", "debt ceiling", "shutdown", "déficit", "deficit", "reforma tributária",
+    "tax cut", "tax hike", "corte de impostos", "aumento de impostos", "arcabouço fiscal",
+    "lula", "haddad", "orçamento", "budget", "impeachment", "crise política",
+))
+_REGULATORY_ANTITRUST_RE = _compile_kw_regex((
+    "antitruste", "antitrust", "sec", "doj", "cftc", "regulação", "regulacao", "regulation",
+    "multa", "fine", "banimento", "proibição", "ai regulation", "regulação ia", "desregulamentação",
+    "deregulation", "etf aprovado", "etf approval", "processo judicial", "lawsuit",
+))
+_POLICY_PRO_MARKET_RE = _compile_kw_regex((
+    "acordo", "deal", "trégua", "truce", "corte de impostos", "tax cut", "desregulamentação",
+    "deregulation", "aprovação", "approved", "estímulo", "stimulus", "responsabilidade fiscal",
+    "superávit", "surplus", "alívio", "isenção", "parceria", "flexibilização",
+))
+_POLICY_ANTI_MARKET_RE = _compile_kw_regex((
+    "tarifa", "tariff", "sanção", "sanctions", "embargo", "banimento", "ban", "shutdown",
+    "crise fiscal", "déficit", "deficit", "aumento de impostos", "tax hike", "antitruste",
+    "antitrust", "multa", "fine", "investigação", "probe", "retaliação", "retaliation",
+    "tensão política", "instabilidade", "impeachment", "bloqueio", "calote", "default",
+))
 
 
 def clear_macro_cache() -> None:
@@ -103,7 +131,11 @@ def _fetch_fear_and_greed(timeout: float = 4.0) -> Tuple[Optional[int], str]:
 
 
 def analyze_news_and_inflation(items: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Calcula sentimento geral das notícias, viés de Inflação/Fed e radar de Guerras, Clima e Minérios/Terras Raras."""
+    """
+    Calcula sentimento geral das notícias, viés de Inflação/Fed, radar de Guerras, Clima,
+    Minérios/Terras Raras e **Radar Político** (Política Comercial/Tarifas, Política Fiscal/Eleições
+    e Regulação/Antitruste com viés direcional pró vs. anti-mercado).
+    """
     if not items:
         return {
             "news_total": 0,
@@ -115,6 +147,13 @@ def analyze_news_and_inflation(items: List[Dict[str, Any]]) -> Dict[str, Any]:
             "war_geopolitics_mentions": 0,
             "climate_energy_mentions": 0,
             "rare_earth_minerals_mentions": 0,
+            "trade_policy_mentions": 0,
+            "trade_policy_bias": 0.0,
+            "fiscal_politics_mentions": 0,
+            "fiscal_politics_bias": 0.0,
+            "regulatory_policy_mentions": 0,
+            "regulatory_policy_bias": 0.0,
+            "political_risk_score": 0.0,
         }
 
     pos = sum(1 for i in items if i.get("sentiment") == "positivo")
@@ -128,9 +167,21 @@ def analyze_news_and_inflation(items: List[Dict[str, Any]]) -> Dict[str, Any]:
     war_mentions = 0
     climate_mentions = 0
     minerals_mentions = 0
+    trade_mentions = 0
+    trade_pro = 0
+    trade_anti = 0
+    fiscal_mentions = 0
+    fiscal_pro = 0
+    fiscal_anti = 0
+    reg_mentions = 0
+    reg_pro = 0
+    reg_anti = 0
 
     for i in items:
         blob = f"{i.get('title', '')} {i.get('summary', '')}".lower()
+        is_pro = bool(_POLICY_PRO_MARKET_RE.search(blob))
+        is_anti = bool(_POLICY_ANTI_MARKET_RE.search(blob))
+
         if _INFLATION_FED_RE.search(blob):
             inf_mentions += 1
             if _DOVISH_RE.search(blob):
@@ -143,8 +194,39 @@ def analyze_news_and_inflation(items: List[Dict[str, Any]]) -> Dict[str, Any]:
             climate_mentions += 1
         if _RARE_EARTH_MINERALS_RE.search(blob):
             minerals_mentions += 1
+        if _TRADE_TARIFF_POLICY_RE.search(blob):
+            trade_mentions += 1
+            if is_pro:
+                trade_pro += 1
+            if is_anti:
+                trade_anti += 1
+        if _FISCAL_POLITICS_RE.search(blob):
+            fiscal_mentions += 1
+            if is_pro:
+                fiscal_pro += 1
+            if is_anti:
+                fiscal_anti += 1
+        if _REGULATORY_ANTITRUST_RE.search(blob):
+            reg_mentions += 1
+            if is_pro:
+                reg_pro += 1
+            if is_anti:
+                reg_anti += 1
 
     inf_bias = (dovish - hawkish) / max(1, inf_mentions) if inf_mentions > 0 else 0.0
+    trade_bias = (trade_pro - trade_anti) / max(1, trade_mentions) if trade_mentions > 0 else 0.0
+    fiscal_bias = (fiscal_pro - fiscal_anti) / max(1, fiscal_mentions) if fiscal_mentions > 0 else 0.0
+    reg_bias = (reg_pro - reg_anti) / max(1, reg_mentions) if reg_mentions > 0 else 0.0
+
+    # Score consolidado de risco/suporte político (-100 = crise/tarifas/sanções severas, +100 = pró-mercado)
+    pol_raw = (
+        trade_bias * min(1.0, trade_mentions / 3.0) * 35.0
+        + fiscal_bias * min(1.0, fiscal_mentions / 3.0) * 35.0
+        + reg_bias * min(1.0, reg_mentions / 3.0) * 20.0
+        - min(30.0, war_mentions * 6.0)
+    )
+    political_risk_score = round(max(-100.0, min(100.0, pol_raw)), 1)
+
     return {
         "news_total": total,
         "news_positive": pos,
@@ -155,6 +237,13 @@ def analyze_news_and_inflation(items: List[Dict[str, Any]]) -> Dict[str, Any]:
         "war_geopolitics_mentions": war_mentions,
         "climate_energy_mentions": climate_mentions,
         "rare_earth_minerals_mentions": minerals_mentions,
+        "trade_policy_mentions": trade_mentions,
+        "trade_policy_bias": round(float(trade_bias), 3),
+        "fiscal_politics_mentions": fiscal_mentions,
+        "fiscal_politics_bias": round(float(fiscal_bias), 3),
+        "regulatory_policy_mentions": reg_mentions,
+        "regulatory_policy_bias": round(float(reg_bias), 3),
+        "political_risk_score": political_risk_score,
     }
 
 
@@ -200,6 +289,13 @@ def fetch_macro_snapshot(ttl_seconds: float = 300.0) -> Dict[str, Any]:
         "war_geopolitics_mentions": 0,
         "climate_energy_mentions": 0,
         "rare_earth_minerals_mentions": 0,
+        "trade_policy_mentions": 0,
+        "trade_policy_bias": 0.0,
+        "fiscal_politics_mentions": 0,
+        "fiscal_politics_bias": 0.0,
+        "regulatory_policy_mentions": 0,
+        "regulatory_policy_bias": 0.0,
+        "political_risk_score": 0.0,
         "top_headlines": [],
     }
     for _, price_key, chg_key in _YAHOO_MACRO_FIELDS.values():

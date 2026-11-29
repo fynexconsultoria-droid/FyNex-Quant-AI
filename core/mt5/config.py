@@ -24,7 +24,7 @@ _SERVER_RE = re.compile(r"^[A-Za-z0-9._\-\s]{2,80}$")
 _SUFFIX_RE = re.compile(r"^[A-Za-z0-9._\-]{0,16}$")
 
 MT5_POPULAR_BROKERS: Tuple[Dict[str, str], ...] = (
-    {"name": "Exness (Demo Grátis)", "server_hint": "Exness-MT5Trial", "note": "Forex + Cripto 24/7 + Ouro + Índices"},
+    {"name": "Exness (Demo Grátis)", "server_hint": "Exness-MT5Trial", "note": "Ações EUA + Forex + Cripto 24/7 + Ouro + Índices"},
     {"name": "IC Markets (Demo Grátis)", "server_hint": "ICMarketsSC-Demo", "note": "Spreads raw + Forex + Cripto + Índices"},
     {"name": "Pepperstone (Demo Grátis)", "server_hint": "Pepperstone-Demo", "note": "Forex + Cripto + Commodities + Índices"},
     {"name": "XM Global (Demo Grátis)", "server_hint": "XMGlobal-MT5", "note": "Conta Demo ilimitada multi-ativos"},
@@ -62,6 +62,23 @@ MT5_SYMBOL_ALIASES: Dict[str, Tuple[str, ...]] = {
     "US30/USD": ("US30", "DJ30", "WS30", "US30m", "US30.cash"),
     "DE40/USD": ("DE40", "GER40", "DAX40", "DE30", "DE40m"),
     "JP225/USD": ("JP225", "JPN225", "NIKKEI225", "JP225m"),
+    # Ações EUA (CFDs Exness MT5)
+    "AAPL/USD": ("AAPL", "AAPLm", "AAPL.a", "AAPL.US"),
+    "NVDA/USD": ("NVDA", "NVDAm", "NVDA.a", "NVDA.US"),
+    "MSFT/USD": ("MSFT", "MSFTm", "MSFT.a", "MSFT.US"),
+    "AMZN/USD": ("AMZN", "AMZNm", "AMZN.a", "AMZN.US"),
+    "GOOGL/USD": ("GOOGL", "GOOGLm", "GOOGL.a", "GOOGL.US"),
+    "META/USD": ("META", "METAm", "META.a", "META.US"),
+    "TSLA/USD": ("TSLA", "TSLAm", "TSLA.a", "TSLA.US"),
+    "NFLX/USD": ("NFLX", "NFLXm", "NFLX.a", "NFLX.US"),
+    "AMD/USD": ("AMD", "AMDm", "AMD.a", "AMD.US"),
+    "JPM/USD": ("JPM", "JPMm", "JPM.a", "JPM.US"),
+    "MA/USD": ("MA", "MAm", "MA.a", "MA.US"),
+    "DIS/USD": ("DIS", "DISm", "DIS.a", "DIS.US"),
+    "KO/USD": ("KO", "KOm", "KO.a", "KO.US"),
+    "BA/USD": ("BA", "BAm", "BA.a", "BA.US"),
+    "PYPL/USD": ("PYPL", "PYPLm", "PYPL.a", "PYPL.US"),
+    "INTC/USD": ("INTC", "INTCm", "INTC.a", "INTC.US"),
 }
 
 
@@ -105,15 +122,40 @@ def resolve_mt5_symbol(
         if found:
             return found
 
-    # 2. Match por prefixo + sufixo curto de corretora (ex.: EURUSDm, EURUSD.pro, BTCUSD#)
+    # 2. Match por prefixo + sufixo estrito de corretora (ex.: EURUSDm, AAPL.a, US500.cash)
+    # Bloqueia colisões perigosas em tickers curtos de ações (ex.: MA -> MARA, BA -> BABA, KO -> KODK)
     for cand in candidates[:4]:
         cu = cand.upper()
+        suf_pat = re.compile(rf"^{re.escape(cu)}(?:[._#-][A-Za-z0-9]{{1,5}}|[mcMC]|pro|PRO|raw|RAW|std|STD|cash|CASH)$")
         for sym in avail_list:
-            su = sym.upper()
-            if su.startswith(cu) and 0 < (len(su) - len(cu)) <= 6:
+            if suf_pat.match(sym):
                 return sym
 
     return candidates[0] if candidates else compact
+
+
+_ALLOWED_MT5_EXES = frozenset({"terminal64.exe", "terminal.exe"})
+
+
+def validate_mt5_terminal_path(path: str) -> str:
+    """
+    Valida o caminho opcional do executável MetaTrader 5 contra execução arbitrária de binários:
+    - Rejeita caminhos UNC (\\host\\share), path traversal (..) e symlinks
+    - Exige caminho absoluto local cujo arquivo final seja `terminal64.exe` ou `terminal.exe`.
+    """
+    clean = _validate_no_newlines((path or "").strip(), "Caminho do Terminal MT5")
+    if not clean:
+        return ""
+    if clean.startswith("\\\\") or clean.startswith("//") or ".." in clean:
+        raise ValueError("Caminho do Terminal MT5 inválido: caminhos de rede (UNC) ou '..' não são permitidos.")
+    if not os.path.isabs(clean):
+        raise ValueError("Caminho do Terminal MT5 deve ser um caminho absoluto local (ex.: C:\\Program Files\\MetaTrader 5\\terminal64.exe).")
+    base = os.path.basename(clean).lower()
+    if base not in _ALLOWED_MT5_EXES:
+        raise ValueError("Caminho do Terminal MT5 inválido: o executável deve ser 'terminal64.exe' ou 'terminal.exe'.")
+    if os.path.islink(clean):
+        raise ValueError("Caminho do Terminal MT5 inválido: symlinks não são permitidos.")
+    return clean
 
 
 def _validate_no_newlines(val: str, label: str) -> str:
@@ -210,7 +252,7 @@ def save_mt5_config(
     else:
         final_server = current["server"]
 
-    term_clean = _validate_no_newlines((terminal_path or "").strip(), "Caminho do Terminal MT5")
+    term_clean = validate_mt5_terminal_path(terminal_path or "")
     suf_clean = _validate_no_newlines((symbol_suffix or "").strip(), "Sufixo de símbolo")
     if not _SUFFIX_RE.match(suf_clean):
         raise ValueError("Sufixo de símbolo inválido.")

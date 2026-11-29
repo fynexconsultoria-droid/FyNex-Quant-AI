@@ -20,14 +20,15 @@ import math
 import os
 import re
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import alerts
-import binance_client
 from core import macro_intelligence
 from core.database import TradingDatabase
+from core.infra.env_store import scrub_secrets
 from core.infra.sqlite import SCHEMA_REGISTRY, ensure_wal_mode, sqlite_connection
 from core.infra.utils import parse_utc_str, utc_now_str
 from core.notifications.telegram import (
@@ -454,7 +455,7 @@ class LiveOrderApprovalStore:
         # 1. Pré-checagem de segurança (mantém a proposta PENDING se a trava ainda estiver bloqueada)
         from core import mt5 as mt5_broker
 
-        bin_cfg = binance_client.load_binance_config()
+        mt5_cfg = mt5_broker.load_mt5_config()
         use_mt5_live, _ = mt5_broker.should_route_to_mt5(account_mode="live")
         if exchange_override is None:
             if not getattr(trading_bot, "LIVE_TRADING_ENABLED", False):
@@ -462,10 +463,9 @@ class LiveOrderApprovalStore:
                     "Trava de segurança ativa (LIVE_TRADING_ENABLED = False em trading_bot.py). "
                     "A ordem permanece pendente até você liberar ordens reais."
                 )
-            if not use_mt5_live and (not bin_cfg["has_keys"] or bin_cfg["testnet"]):
+            if not use_mt5_live:
                 raise PermissionError(
-                    "Credenciais de PRODUÇÃO não configuradas (configure sua Conta Real no MetaTrader 5 ou Binance Spot) "
-                    "antes de aprovar a execução."
+                    "Credenciais de PRODUÇÃO da Exness MT5 não configuradas antes de aprovar a execução."
                 )
 
         now_iso = utc_now_str()
@@ -475,6 +475,8 @@ class LiveOrderApprovalStore:
                 raise KeyError(f"Ordem #{order_id} não encontrada.")
             if row["status"] != "PENDING":
                 raise ValueError(f"Ordem #{order_id} já foi processada (status atual: {row['status']}).")
+            if str(row["side"] or "BUY").upper() != "BUY":
+                raise ValueError(f"Direção '{row['side']}' não suportada na fila de aprovação automática (use BUY).")
             exp_dt = parse_utc_str(row["expires_at"])
             if exp_dt is not None and exp_dt <= datetime.now(timezone.utc):
                 conn.execute(
@@ -492,25 +494,14 @@ class LiveOrderApprovalStore:
             )
             proposal = dict(row)
 
-        # 2. Execução real na Corretora MT5 Real ou Binance Spot via PositionManager(mode="live")
+        # 2. Execução real na Corretora Exness MT5 via PositionManager(mode="live")
         db = TradingDatabase(db_path=self.db_path)
         try:
-            exchange = exchange_override or (
-                None
-                if use_mt5_live
-                else binance_client.get_binance_exchange(
-                    api_key=bin_cfg["api_key"],
-                    api_secret=bin_cfg["api_secret"],
-                    testnet=False,
-                )
-            )
+            exchange = exchange_override
             exec_price = float(proposal["entry_price"])
             if exchange_override is None:
                 try:
-                    if use_mt5_live:
-                        tick = mt5_broker.fetch_mt5_ticker(symbol=proposal["symbol"]) or {}
-                    else:
-                        tick = binance_client.fetch_live_ticker(symbol=proposal["symbol"], testnet=False)
+                    tick = mt5_broker.fetch_mt5_ticker(symbol=proposal["symbol"]) or {}
                     live_p = float(tick.get("ask") or tick.get("price") or 0.0)
                     if math.isfinite(live_p) and live_p > 0:
                         exec_price = live_p
@@ -521,9 +512,9 @@ class LiveOrderApprovalStore:
             risk = RiskManager(
                 db,
                 mode="live",
-                max_daily_loss_usdt=bin_cfg["max_daily_loss_usdt"],
-                max_trades_per_day=bin_cfg["max_trades_per_day"],
-                max_trade_amount_usdt=bin_cfg["max_trade_amount_usdt"],
+                max_daily_loss_usdt=mt5_cfg["max_daily_loss_usd"],
+                max_trades_per_day=mt5_cfg["max_trades_per_day"],
+                max_trade_amount_usdt=max(200.0, mt5_cfg["trade_amount_usd"] * 4.0),
             )
             pm = PositionManager(
                 db,
@@ -534,7 +525,7 @@ class LiveOrderApprovalStore:
                 stop_loss_pct=float(proposal["sl_pct"]),
                 take_profit_pct=float(proposal["tp_pct"]),
                 trade_amount_usdt=float(proposal["amount_usdt"]),
-                use_exchange_oco=bin_cfg["use_exchange_oco"],
+                use_exchange_oco=False,
                 risk=risk,
                 horizon_candles=profile.horizon_candles,
             )
@@ -560,7 +551,7 @@ class LiveOrderApprovalStore:
             )
             if not opened or pm.position is None:
                 raise RuntimeError(
-                    "Ordem aprovada não pôde ser aberta na Binance (verifique saldo USDT, limites diários ou logs)."
+                    "Ordem aprovada não pôde ser aberta na Exness MT5 (verifique margem, limites diários ou logs)."
                 )
 
             with self._connect(write_immediate=True) as conn:
@@ -577,9 +568,9 @@ class LiveOrderApprovalStore:
             res_dict = dict(updated)
             alerts.send_alert(
                 (
-                    f"✅ ORDEM REAL #{order_id} APROVADA E EXECUTADA!\n"
+                    f"✅ ORDEM REAL #{order_id} APROVADA E EXECUTADA (EXNESS MT5)!\n"
                     f"Ativo: {proposal['symbol']} ({proposal['timeframe']})\n"
-                    f"Preço Executado: ${pm.position.entry_price:,.4f} | Qtd: {pm.position.quantity:.6f}\n"
+                    f"Preço Executado: ${pm.position.entry_price:,.4f} | Lotes: {pm.position.quantity:.4f}\n"
                     f"TP: ${pm.position.tp_price:,.4f} | SL: ${pm.position.sl_price:,.4f}\n"
                     f"Order ID: {pm.position.order_id or 'N/A'}"
                 ),
@@ -588,7 +579,7 @@ class LiveOrderApprovalStore:
             return res_dict
 
         except Exception as exc:
-            err_msg = str(exc)[:300]
+            err_msg = scrub_secrets(str(exc), (mt5_cfg.get("password") or "",))[:300]
             with self._connect(write_immediate=True) as conn:
                 conn.execute(
                     "UPDATE live_order_approvals SET status = 'FAILED', execution_error = ? WHERE id = ?",

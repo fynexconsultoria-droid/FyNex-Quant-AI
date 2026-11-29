@@ -8,6 +8,7 @@ com failover query1/query2 e cache TTL unificado (`core.infra.cache.TTLCache`).
 from __future__ import annotations
 
 import json
+import logging
 import sys
 import time
 import urllib.parse
@@ -15,9 +16,10 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Tuple
 
-import binance_client
 from core.infra.cache import TTLCache
 from core.markets.catalog import MARKET_INSTRUMENTS, NON_CRYPTO_CATEGORIES, is_forex_symbol, list_instruments
+
+logger = logging.getLogger("QuantTradingBot")
 
 FOREX_QUOTE_CACHE: TTLCache[str, Dict[str, Any]] = TTLCache(max_size=64, default_ttl=15.0)
 FOREX_CANDLES_CACHE: TTLCache[Tuple[str, str, str], List[Dict[str, Any]]] = TTLCache(max_size=64, default_ttl=10.0)
@@ -30,6 +32,8 @@ _YAHOO_TF_MAP: Dict[str, Tuple[str, str]] = {
     "15m": ("15m", "5d"),
     "30m": ("30m", "5d"),
     "1h": ("60m", "1mo"),
+    "4h": ("60m", "3mo"),
+    "1d": ("1d", "1y"),
 }
 
 _YAHOO_HISTORY_MAP: Dict[str, Tuple[str, str, int]] = {
@@ -39,6 +43,7 @@ _YAHOO_HISTORY_MAP: Dict[str, Tuple[str, str, int]] = {
     "15m": ("15m", "60d", 900),
     "30m": ("30m", "60d", 1800),
     "1h": ("60m", "2y", 3600),
+    "4h": ("60m", "2y", 3600),
     "1d": ("1d", "5y", 86400),
 }
 
@@ -91,11 +96,11 @@ def _fetch_yahoo_chart(yahoo_ticker: str, interval: str = "1m", range_str: str =
 
 
 def fetch_forex_quote(symbol: str, ttl_seconds: float = 15.0) -> Dict[str, Any]:
-    """Retorna cotação ao vivo de um ativo Forex/Commodity/Índice com Bid/Ask e estatísticas 24h."""
+    """Retorna cotação ao vivo de qualquer ativo do catálogo (Ações, Forex, Metais, Índices ou Cripto) via Yahoo Finance."""
     sym = symbol.upper()
     info = MARKET_INSTRUMENTS.get(sym)
-    if not info or info.get("category") not in NON_CRYPTO_CATEGORIES:
-        raise ValueError(f"Instrumento de mercado global não suportado: {symbol}")
+    if not info or not info.get("yahoo"):
+        raise ValueError(f"Instrumento de mercado não suportado: {symbol}")
 
     hit, cached = FOREX_QUOTE_CACHE.get(sym, ttl_seconds=ttl_seconds)
     if hit and cached is not None:
@@ -167,8 +172,8 @@ def fetch_forex_candles(
     """Retorna candles OHLCV de Forex/Commodities/Índices formatados para o TradingView."""
     sym = symbol.upper()
     info = MARKET_INSTRUMENTS.get(sym)
-    if not info or info.get("category") not in NON_CRYPTO_CATEGORIES:
-        raise ValueError(f"Instrumento de mercado global não suportado: {symbol}")
+    if not info or not info.get("yahoo"):
+        raise ValueError(f"Instrumento de mercado não suportado: {symbol}")
 
     safe_limit = max(1, min(int(limit), 1000))
     interval, range_str = _YAHOO_TF_MAP.get(timeframe, ("5m", "5d"))
@@ -216,6 +221,26 @@ def fetch_forex_candles(
         })
 
     candles.sort(key=lambda x: x["time"])
+    if timeframe == "4h" and candles:
+        buckets: Dict[int, Dict[str, Any]] = {}
+        for c in candles:
+            b_ts = (int(c["time"]) // 14400) * 14400
+            cur = buckets.get(b_ts)
+            if cur is None:
+                buckets[b_ts] = {
+                    "time": b_ts,
+                    "open": c["open"],
+                    "high": c["high"],
+                    "low": c["low"],
+                    "close": c["close"],
+                    "volume": c["volume"],
+                }
+            else:
+                cur["high"] = max(cur["high"], c["high"])
+                cur["low"] = min(cur["low"], c["low"])
+                cur["close"] = c["close"]
+                cur["volume"] += c["volume"]
+        candles = [buckets[k] for k in sorted(buckets)]
     FOREX_CANDLES_CACHE.set(cache_key, candles)
     return candles[-safe_limit:]
 
@@ -233,8 +258,8 @@ def fetch_forex_history(
 
     sym = symbol.upper()
     info = MARKET_INSTRUMENTS.get(sym)
-    if not info or info.get("category") not in NON_CRYPTO_CATEGORIES:
-        raise ValueError(f"Instrumento de mercado global não suportado: {symbol}")
+    if not info or not info.get("yahoo"):
+        raise ValueError(f"Instrumento de mercado não suportado: {symbol}")
 
     interval, range_str, tf_sec = _YAHOO_HISTORY_MAP.get(timeframe, ("60m", "2y", 3600))
     chart = _fm_fn("_fetch_yahoo_chart", _fetch_yahoo_chart)(info["yahoo"], interval=interval, range_str=range_str)
@@ -282,26 +307,29 @@ def fetch_forex_history(
     df = pd.DataFrame(rows)
     df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms")
     df = df.sort_values("timestamp").drop_duplicates(subset=["timestamp"], keep="last").reset_index(drop=True)
+    if timeframe == "4h" and not df.empty:
+        df = (
+            df.set_index("timestamp")
+            .resample("4h")
+            .agg({"open": "first", "high": "max", "low": "min", "close": "last", "volume": "sum"})
+            .dropna(subset=["open", "high", "low", "close"])
+            .reset_index()
+        )
+        # Garante que o último bucket 4h ainda em formação não seja salvo no histórico de treino
+        df = df[(df["timestamp"] + pd.Timedelta(hours=4)) <= pd.Timestamp(now_sec, unit="s")].reset_index(drop=True)
     if target_candles > 0 and len(df) > target_candles:
         df = df.iloc[-int(target_candles):].reset_index(drop=True)
     return df
 
 
 def fetch_any_quote(symbol: str) -> Dict[str, Any]:
-    """Busca cotação ao vivo tanto para Cripto (Binance) quanto para Forex (Yahoo feed)."""
-    if is_forex_symbol(symbol):
-        return _fm_fn("fetch_forex_quote", fetch_forex_quote)(symbol)
-    ticker = dict(binance_client.fetch_live_ticker(symbol=symbol, testnet=False))
-    info = MARKET_INSTRUMENTS.get(symbol.upper(), {})
-    ticker["category"] = "crypto"
-    ticker["badge"] = info.get("badge", "CRIPTO")
-    ticker["name"] = info.get("name", symbol)
-    return ticker
+    """Busca cotação ao vivo unificada para qualquer ativo do catálogo (Ações, Forex, Metais, Índices e Cripto)."""
+    return _fm_fn("fetch_forex_quote", fetch_forex_quote)(symbol)
 
 
 def fetch_watchlist(category: str = "all", ttl_seconds: float = 15.0) -> List[Dict[str, Any]]:
     """Retorna cotações resumidas para a Watchlist multi-ativos em paralelo com cache curto."""
-    cat_key = category if category in ("crypto", "forex", "commodities", "indices") else "all"
+    cat_key = category if category in ("crypto", "forex", "commodities", "indices", "stocks") else "all"
     hit, cached = WATCHLIST_CACHE.get(cat_key, ttl_seconds=ttl_seconds)
     if hit and cached is not None:
         return cached
@@ -327,7 +355,8 @@ def fetch_watchlist(category: str = "all", ttl_seconds: float = 15.0) -> List[Di
                 "spread_pct": q.get("spread_pct", 0.0),
                 "ok": True,
             }
-        except Exception:
+        except Exception as exc:
+            logger.debug(f"[WATCHLIST] Falha ao carregar cotação de {sym}: {exc}")
             return sym, {
                 "symbol": sym,
                 "name": inst["name"],

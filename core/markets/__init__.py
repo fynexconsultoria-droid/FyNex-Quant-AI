@@ -4,6 +4,7 @@ from core.markets.catalog import (
     MARKET_INSTRUMENTS,
     NON_CRYPTO_CATEGORIES,
     is_forex_symbol,
+    is_stock_symbol,
     list_instruments,
 )
 from core.markets.xtb_desk import DEFAULT_XTB_CAPITAL_USD, XTBDeskStore
@@ -29,6 +30,7 @@ __all__ = [
     "FOREX_CANDLES_CACHE",
     "WATCHLIST_CACHE",
     "is_forex_symbol",
+    "is_stock_symbol",
     "list_instruments",
     "clear_forex_caches",
     "fetch_forex_quote",

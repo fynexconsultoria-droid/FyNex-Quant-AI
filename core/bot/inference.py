@@ -122,7 +122,18 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
     except Exception:
         pass
 
-    effective_confidence = min(0.88, max(0.55, runner.active_confidence + macro_adj + learned["confidence_penalty"]))
+    from core.intelligence.intermarket import evaluate_intermarket_and_policy
+
+    im_eval = evaluate_intermarket_and_policy(runner.symbol, runner.last_macro)
+    im_conf_adj = float(im_eval.get("confidence_adj", 0.0) or 0.0)
+    effective_macro_adj = max(macro_adj, im_conf_adj) if (macro_adj >= 0 and im_conf_adj >= 0) else (macro_adj + im_conf_adj) * 0.5
+    effective_confidence = min(0.88, max(0.55, runner.active_confidence + effective_macro_adj + learned["confidence_penalty"]))
+    if im_eval.get("drivers"):
+        logger.info(
+            f"   🌐 [INTERMERCADOS & POLÍTICA | {runner.symbol}] {im_eval['regime']} "
+            f"(Mercados: {im_eval['intermarket_score']:+.0f} | Política: {im_eval['policy_score']:+.0f}) • "
+            f"{', '.join(im_eval['drivers'][:3])}"
+        )
 
     if not runner.positions.in_position and pred == 1 and prob_up >= effective_confidence:
         last_trade = None
@@ -299,3 +310,19 @@ def process_closed_candle(runner: Any, closed_candle: pd.Series, current_price: 
 
         runner._forex_cycle_in_progress = True
         threading_mod.Thread(target=_run_forex_bg, daemon=True).start()
+
+    if runner.account != "live" and not getattr(runner, "_stock_cycle_in_progress", False):
+        stock_trader = getattr(runner, "stock_trader", None)
+        if stock_trader is not None:
+            macro_copy_stocks = dict(runner.last_macro) if runner.last_macro else None
+
+            def _run_stocks_bg() -> None:
+                try:
+                    stock_trader.run_cycle(macro_snapshot=macro_copy_stocks)
+                except Exception as e:
+                    logger.warning(f"   ⚠️ [AÇÕES IA] Erro no ciclo de ações Exness: {e}")
+                finally:
+                    runner._stock_cycle_in_progress = False
+
+            runner._stock_cycle_in_progress = True
+            threading_mod.Thread(target=_run_stocks_bg, daemon=True).start()

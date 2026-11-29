@@ -28,6 +28,7 @@ import alerts
 from core import forex_market, xtb_copilot
 from core.database import TradingDatabase
 from core.infra.utils import parse_utc_str
+from core.intelligence.intermarket import evaluate_intermarket_and_policy
 from core.logging_setup import DEFAULT_MODELS_DIR
 from core.ml import ModelPersistence, build_features, predict_prob_up
 from core.trading.risk import KILL_SWITCH_PATH
@@ -142,7 +143,8 @@ def evaluate_forex_opportunity(
     sma_ratio = _safe_float(row.get("sma_ratio"), 0.0) or 0.0
     adx = _safe_float(row.get("adx_14"), 0.0) or 0.0
     bb_pos = _safe_float(row.get("bb_pos"))
-    bb_width = _safe_float(row.get("bb_width"), 0.01) or 0.01
+    bb_width_raw = _safe_float(row.get("bb_width"))
+    bb_width = 0.01 if bb_width_raw is None else bb_width_raw
     atr_pct = _safe_float(row.get("atr_pct"))
     ret_3 = _safe_float(row.get("return_3"), 0.0) or 0.0
     close_price = _safe_float(row.get("close"), 0.0) or 0.0
@@ -218,26 +220,17 @@ def evaluate_forex_opportunity(
             sell_pts += 15.0
             sell_reasons.append(f"ADX {adx*100:.0f}")
 
-    # 4. Influência do Dólar (DXY) e Juros EUA (até 15 pts)
-    base, _, quote = symbol.upper().partition("/")
+    # 4. Inteligência Intermercados (DXY, Juros 10Y, Bolsas Globais, Commodities, VIX)
+    #    + Política (Fed, Fiscal, Tarifas/Comércio, Geopolítica/Guerras)
+    im_info = evaluate_intermarket_and_policy(symbol, macro_snapshot)
     if macro_snapshot:
-        dxy_chg = _safe_float(macro_snapshot.get("dxy_change_pct"), 0.0) or 0.0
-        if quote == "USD":
-            # DXY caindo favorece EUR/USD, GBP/USD, AUD/USD, XAU/USD
-            if dxy_chg <= -0.15:
-                buy_pts += 15.0
-                buy_reasons.append(f"DXY {dxy_chg:+.2f}%")
-            elif dxy_chg >= 0.15:
-                sell_pts += 15.0
-                sell_reasons.append(f"DXY {dxy_chg:+.2f}%")
-        elif base == "USD":
-            # DXY subindo favorece USD/JPY, USD/BRL, USD/CHF
-            if dxy_chg >= 0.15:
-                buy_pts += 15.0
-                buy_reasons.append(f"DXY {dxy_chg:+.2f}%")
-            elif dxy_chg <= -0.15:
-                sell_pts += 15.0
-                sell_reasons.append(f"DXY {dxy_chg:+.2f}%")
+        buy_pts += float(im_info["buy_pts_delta"])
+        sell_pts += float(im_info["sell_pts_delta"])
+        if im_info["drivers"]:
+            if im_info["combined_score"] >= 8.0:
+                buy_reasons.extend(im_info["drivers"][:2])
+            elif im_info["combined_score"] <= -8.0:
+                sell_reasons.extend(im_info["drivers"][:2])
 
     # 5. Confluência com modelo Machine Learning treinado no histórico real do par (quando disponível)
     # Limiares calibrados para probabilidades naturais não-infladas (base-rate Triple Barrier ~25–35%):
@@ -257,9 +250,9 @@ def evaluate_forex_opportunity(
                         sell_pts -= 12.0
                         buy_reasons.append(f"ML BUY {p_up*100:.0f}%")
                     elif p_up <= 0.18:
-                        sell_pts += 10.0
-                        buy_pts -= 12.0
-                        sell_reasons.append(f"ML SELL {p_down*100:.0f}%")
+                        # Target=0 inclui timeout lateral; usar apenas como veto forte de compra (não gatilho artificial de SELL)
+                        buy_pts -= 22.0
+                        sell_reasons.append(f"ML Veto BUY ({p_up*100:.0f}%)")
         except Exception as ml_err:
             logger.debug(f"[FOREX IA ML] Inferência ignorada para {symbol}: {ml_err}")
 
@@ -295,6 +288,10 @@ def evaluate_forex_opportunity(
         "adx_14": round(adx * 100.0, 1),
         "ml_prob_up": ml_prob_up,
         "ml_active": ml_prob_up is not None,
+        "intermarket_score": im_info["intermarket_score"],
+        "policy_score": im_info["policy_score"],
+        "intermarket_regime": im_info["regime"],
+        "intermarket_drivers": im_info["drivers"],
         "reason": ", ".join(reasons) or "Confluência técnica",
     }
 
@@ -406,9 +403,9 @@ class ForexAITrader:
             logger.info(f"💱 [FOREX IA] {status_msg}")
             return self.last_scan_report
 
-        # 1. Atualiza posições existentes (dispara SL/TP automaticamente mesmo com kill-switch ativo)
+        # 1. Atualiza posições existentes (separa Forex/Metais/Índices de Ações Exness e Cripto)
         snap = self.store.get_account_snapshot()
-        open_forex = [p for p in snap.get("open_positions", []) if p.get("category") != "crypto"]
+        open_forex = [p for p in snap.get("open_positions", []) if p.get("category") not in ("crypto", "stocks")]
         open_syms = {p["symbol"] for p in open_forex}
 
         # Respeita o kill-switch global STOP e o limite diário de perda na mesa XTB
@@ -427,12 +424,11 @@ class ForexAITrader:
         if now_dt_check.tzinfo is None:
             now_dt_check = now_dt_check.replace(tzinfo=timezone.utc)
         today_prefix = now_dt_check.strftime("%Y-%m-%d")
-        today_xtb_pnl = sum(
-            float(t.get("pnl_usd") or 0.0)
-            for t in (snap.get("recent_trades") or [])
-            if str(t.get("closed_at") or "").startswith(today_prefix)
+        today_xtb_pnl = self.store.get_today_realized_pnl_usd(
+            exclude_categories=("crypto", "stocks"), date_prefix=today_prefix
         )
-        effective_xtb_pnl = today_xtb_pnl + min(0.0, float(snap.get("floating_pnl_usd") or 0.0))
+        forex_floating = sum(float(p.get("pnl_usd") or 0.0) for p in open_forex)
+        effective_xtb_pnl = today_xtb_pnl + min(0.0, forex_floating)
         if self.max_daily_loss_usd > 0 and effective_xtb_pnl <= -self.max_daily_loss_usd:
             self.last_scan_report = {
                 "market_open": True,

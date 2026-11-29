@@ -15,7 +15,6 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from core.exchange.connection import TICKER_CACHE
 from core.infra.sqlite import sqlite_readonly_optional, table_exists
 from core.infra.utils import parse_utc_str, to_float as _safe_float
 from core.markets.catalog import MARKET_INSTRUMENTS
@@ -32,6 +31,7 @@ PERIOD_DAYS: Dict[str, Optional[float]] = {
 }
 
 CATEGORY_LABELS: Dict[str, str] = {
+    "stocks": "Ações EUA (Exness)",
     "forex": "Forex (Moedas)",
     "commodities": "Metais & Commodities",
     "indices": "Índices Globais",
@@ -213,17 +213,11 @@ def compute_open_positions_metrics(
                 used_margin += margin
 
                 cur_price = entry
-                q = FOREX_QUOTE_CACHE.peek(sym)
-                if isinstance(q, dict):
+                hit, q = FOREX_QUOTE_CACHE.peek(sym)
+                if hit and isinstance(q, dict):
                     cand = _safe_float(q.get("bid") if side == "BUY" else q.get("ask"), 0.0) or _safe_float(q.get("price"), 0.0)
                     if cand > 0:
                         cur_price = cand
-                else:
-                    tq = TICKER_CACHE.peek(f"ticker:0:{sym}") or TICKER_CACHE.peek(f"ticker:1:{sym}")
-                    if isinstance(tq, dict):
-                        cand = _safe_float(tq.get("bid") if side == "BUY" else tq.get("ask"), 0.0) or _safe_float(tq.get("last"), 0.0)
-                        if cand > 0:
-                            cur_price = cand
 
                 pnl = XTBDeskStore.calculate_pnl_usd(sym, side, lots, csize, entry, cur_price)
                 floating_pnl += pnl
@@ -259,9 +253,9 @@ def compute_open_positions_metrics(
                 cost = qty * entry
                 used_margin += cost
                 cur_price = entry
-                tq = TICKER_CACHE.peek(f"ticker:0:{sym}") or TICKER_CACHE.peek(f"ticker:1:{sym}")
-                if isinstance(tq, dict):
-                    cand = _safe_float(tq.get("bid"), 0.0) or _safe_float(tq.get("last"), 0.0)
+                hit, tq = FOREX_QUOTE_CACHE.peek(sym)
+                if hit and isinstance(tq, dict):
+                    cand = _safe_float(tq.get("bid"), 0.0) or _safe_float(tq.get("price"), 0.0)
                     if cand > 0:
                         cur_price = cand
                 pnl = (cur_price - entry) * qty

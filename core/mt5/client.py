@@ -83,7 +83,13 @@ def _ensure_initialized(
 ) -> tuple[bool, str]:
     kwargs: Dict[str, Any] = {}
     if terminal_path:
-        kwargs["path"] = terminal_path
+        from core.mt5.config import validate_mt5_terminal_path
+        try:
+            safe_term = validate_mt5_terminal_path(terminal_path)
+        except ValueError as e:
+            return False, str(e)
+        if safe_term:
+            kwargs["path"] = safe_term
     if login and password and server:
         kwargs["login"] = int(login)
         kwargs["password"] = str(password)
@@ -395,11 +401,23 @@ def execute_mt5_market_order(
         vol_min = float(getattr(sym_info, "volume_min", 0.01) or 0.01)
         vol_max = float(getattr(sym_info, "volume_max", 100.0) or 100.0)
         vol_step = float(getattr(sym_info, "volume_step", 0.01) or 0.01)
-        vol = max(vol_min, min(vol_max, float(volume_lots)))
-        vol = round(round(vol / vol_step) * vol_step, 4)
+        try:
+            raw_vol = float(volume_lots)
+        except (TypeError, ValueError):
+            return {"success": False, "message": "Volume de lotes inválido."}
+        if not (raw_vol == raw_vol and raw_vol > 0 and raw_vol < float("inf")):
+            return {"success": False, "message": "Volume de lotes deve ser um número finito positivo."}
+        if raw_vol < vol_min or raw_vol > vol_max:
+            return {
+                "success": False,
+                "message": f"Volume {raw_vol} fora dos limites da corretora ({vol_min}..{vol_max}).",
+            }
+        vol = round(round(raw_vol / vol_step) * vol_step, 4)
 
         order_type = getattr(mt5, "ORDER_TYPE_BUY", 0) if side_u == "BUY" else getattr(mt5, "ORDER_TYPE_SELL", 1)
         price = float(getattr(tick, "ask", 0.0) if side_u == "BUY" else getattr(tick, "bid", 0.0))
+        if not (price == price and price > 0 and price < float("inf")):
+            return {"success": False, "message": f"Cotação inválida (price={price}) para '{mt5_sym}' — mercado possivelmente fechado."}
         digits = int(getattr(sym_info, "digits", 5) or 5)
 
         request: Dict[str, Any] = {
@@ -414,34 +432,47 @@ def execute_mt5_market_order(
             "type_time": getattr(mt5, "ORDER_TIME_GTC", 0),
             "type_filling": _pick_filling_mode(mt5, sym_info),
         }
-        if sl_price is not None and float(sl_price) > 0:
-            request["sl"] = round(float(sl_price), digits)
-        if tp_price is not None and float(tp_price) > 0:
-            request["tp"] = round(float(tp_price), digits)
+        if sl_price is not None:
+            sl_f = float(sl_price)
+            if not (sl_f == sl_f and sl_f > 0 and sl_f < float("inf")):
+                return {"success": False, "message": "Stop Loss inválido."}
+            if (side_u == "BUY" and sl_f >= price) or (side_u == "SELL" and sl_f <= price):
+                return {"success": False, "message": f"Stop Loss ({sl_f}) incompatível com direção {side_u} @ {price}."}
+            request["sl"] = round(sl_f, digits)
+        if tp_price is not None:
+            tp_f = float(tp_price)
+            if not (tp_f == tp_f and tp_f > 0 and tp_f < float("inf")):
+                return {"success": False, "message": "Take Profit inválido."}
+            if (side_u == "BUY" and tp_f <= price) or (side_u == "SELL" and tp_f >= price):
+                return {"success": False, "message": f"Take Profit ({tp_f}) incompatível com direção {side_u} @ {price}."}
+            request["tp"] = round(tp_f, digits)
 
         result = mt5.order_send(request)
         done_code = getattr(mt5, "TRADE_RETCODE_DONE", 10009)
+        partial_code = getattr(mt5, "TRADE_RETCODE_DONE_PARTIAL", 10010)
         if result is None:
             return {"success": False, "message": f"Falha ao enviar ordem MT5: {mt5.last_error()}"}
         retcode = getattr(result, "retcode", -1)
-        if retcode != done_code:
+        if retcode not in (done_code, partial_code):
             return {
                 "success": False,
                 "retcode": retcode,
                 "message": f"Ordem recusada pela corretora MT5 (retcode={retcode}): {getattr(result, 'comment', '')}",
             }
+        filled_vol = float(getattr(result, "volume", vol) or vol)
         return {
             "success": True,
+            "partial": bool(retcode == partial_code),
             "order_id": str(getattr(result, "order", "")),
             "deal_id": str(getattr(result, "deal", "")),
             "symbol": symbol,
             "mt5_symbol": mt5_sym,
             "side": side_u,
-            "lots": vol,
+            "lots": filled_vol,
             "price": float(getattr(result, "price", price) or price),
             "sl_price": request.get("sl"),
             "tp_price": request.get("tp"),
-            "message": f"Ordem {side_u} {vol} lotes em {mt5_sym} executada @ {getattr(result, 'price', price)}",
+            "message": f"Ordem {side_u} {filled_vol} lotes em {mt5_sym} executada @ {getattr(result, 'price', price)}",
         }
 
 
@@ -466,6 +497,8 @@ def close_mt5_position(ticket: int, env_path: Optional[str] = None) -> Dict[str,
         if sym_info is None or tick is None:
             return {"success": False, "message": f"Sem cotação para fechar posição #{ticket} ({mt5_sym})."}
         price = float(getattr(tick, "bid", 0.0) if is_buy else getattr(tick, "ask", 0.0))
+        if not (price == price and price > 0 and price < float("inf")):
+            return {"success": False, "message": f"Cotação inválida para fechar posição #{ticket} ({mt5_sym})."}
         digits = int(getattr(sym_info, "digits", 5) or 5)
 
         request = {
@@ -483,11 +516,13 @@ def close_mt5_position(ticket: int, env_path: Optional[str] = None) -> Dict[str,
         }
         result = mt5.order_send(request)
         done_code = getattr(mt5, "TRADE_RETCODE_DONE", 10009)
-        if result is None or getattr(result, "retcode", -1) != done_code:
-            code = getattr(result, "retcode", -1) if result is not None else -1
-            return {"success": False, "retcode": code, "message": f"Falha ao fechar posição #{ticket} (retcode={code})."}
+        partial_code = getattr(mt5, "TRADE_RETCODE_DONE_PARTIAL", 10010)
+        retcode = getattr(result, "retcode", -1) if result is not None else -1
+        if result is None or retcode not in (done_code, partial_code):
+            return {"success": False, "retcode": retcode, "message": f"Falha ao fechar posição #{ticket} (retcode={retcode})."}
         return {
             "success": True,
+            "partial": bool(retcode == partial_code),
             "ticket": int(ticket),
             "symbol": mt5_sym,
             "close_price": float(getattr(result, "price", price) or price),

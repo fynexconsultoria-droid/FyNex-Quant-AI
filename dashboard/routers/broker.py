@@ -77,8 +77,8 @@ def save_broker_config(payload: BrokerConfigPayload):
         }
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Erro ao salvar configurações MT5: {str(e)}")
+    except Exception:
+        raise HTTPException(status_code=500, detail="Erro interno ao salvar configurações MT5.")
 
 
 @router.post("/api/broker/test", dependencies=[Depends(require_csrf)])

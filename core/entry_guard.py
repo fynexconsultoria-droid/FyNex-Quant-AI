@@ -305,25 +305,23 @@ def evaluate_live_high_potential(
     conf_pts = max(0.0, min(42.0, ((prob_f - 0.50) / 0.35) * 42.0))
     # B) Risco/Retorno TP/SL (até 20 pts)
     rr_pts = max(0.0, min(20.0, ((rr - 1.0) / 1.2) * 20.0))
-    # C) Tendência & Momentum técnico (até 18 pts)
-    trend_pts = 9.0
+    # C) Tendência & Momentum técnico (até 18 pts — dado ausente recebe 0 pts em Conta Real)
+    trend_pts = 0.0
     if ema_ratio is not None:
-        trend_pts = 11.0 if ema_ratio >= 0.002 else (9.0 if ema_ratio >= 0.0 else 2.0)
+        trend_pts += 11.0 if ema_ratio >= 0.002 else (9.0 if ema_ratio >= 0.0 else 2.0)
     if adx is not None:
         trend_pts += 7.0 if adx >= 0.22 else (5.0 if adx >= 0.16 else 1.0)
-    else:
-        trend_pts += 5.0
     trend_pts = max(0.0, min(18.0, trend_pts))
     # D) Contexto Macro & Bolsas (até 12 pts)
     macro_pts = max(0.0, min(12.0, 7.5 + (macro_score / 40.0) * 4.5))
     if vix_val >= 26.0:
         macro_pts = min(macro_pts, 3.0)
-    # E) Qualidade do Modelo Campeão (até 8 pts)
+    # E) Qualidade do Modelo Campeão (até 8 pts — métricas ausentes recebem 0 pts)
     champ_prec = _finite_float((champion_metrics or {}).get("precision_buy"))
     if champ_prec is None:
         champ_prec = _finite_float((champion_metrics or {}).get("accuracy"))
     if champ_prec is None:
-        champ_pts = 6.0
+        champ_pts = 0.0
     else:
         champ_pts = max(0.0, min(8.0, ((champ_prec - 0.50) / 0.30) * 8.0))
 

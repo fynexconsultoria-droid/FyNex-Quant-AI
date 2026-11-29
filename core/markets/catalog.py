@@ -9,33 +9,33 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-NON_CRYPTO_CATEGORIES = ("forex", "commodities", "indices")
+NON_CRYPTO_CATEGORIES = ("forex", "commodities", "indices", "stocks")
 
 MARKET_INSTRUMENTS: Dict[str, Dict[str, Any]] = {
-    # --- Cripto (Binance Spot) ---
+    # --- Cripto 24/7 (Exness MT5 / Yahoo Finance) ---
     "BTC/USDT": {
-        "symbol": "BTC/USDT", "name": "Bitcoin / Tether", "category": "crypto", "badge": "CRIPTO",
-        "decimals": 2, "pip_size": 1.0, "contract_size": 1.0,
+        "symbol": "BTC/USDT", "name": "Bitcoin / USD", "category": "crypto", "badge": "CRIPTO",
+        "yahoo": "BTC-USD", "decimals": 2, "pip_size": 1.0, "contract_size": 1.0,
         "default_lot": 0.01, "min_lot": 0.001, "max_leverage": 10, "typical_spread_pips": 1.0,
     },
     "ETH/USDT": {
-        "symbol": "ETH/USDT", "name": "Ethereum / Tether", "category": "crypto", "badge": "CRIPTO",
-        "decimals": 2, "pip_size": 0.1, "contract_size": 1.0,
+        "symbol": "ETH/USDT", "name": "Ethereum / USD", "category": "crypto", "badge": "CRIPTO",
+        "yahoo": "ETH-USD", "decimals": 2, "pip_size": 0.1, "contract_size": 1.0,
         "default_lot": 0.1, "min_lot": 0.01, "max_leverage": 10, "typical_spread_pips": 0.5,
     },
     "SOL/USDT": {
-        "symbol": "SOL/USDT", "name": "Solana / Tether", "category": "crypto", "badge": "CRIPTO",
-        "decimals": 2, "pip_size": 0.01, "contract_size": 1.0,
+        "symbol": "SOL/USDT", "name": "Solana / USD", "category": "crypto", "badge": "CRIPTO",
+        "yahoo": "SOL-USD", "decimals": 2, "pip_size": 0.01, "contract_size": 1.0,
         "default_lot": 1.0, "min_lot": 0.1, "max_leverage": 10, "typical_spread_pips": 2.0,
     },
     "BNB/USDT": {
-        "symbol": "BNB/USDT", "name": "BNB / Tether", "category": "crypto", "badge": "CRIPTO",
-        "decimals": 2, "pip_size": 0.01, "contract_size": 1.0,
+        "symbol": "BNB/USDT", "name": "BNB / USD", "category": "crypto", "badge": "CRIPTO",
+        "yahoo": "BNB-USD", "decimals": 2, "pip_size": 0.01, "contract_size": 1.0,
         "default_lot": 0.5, "min_lot": 0.05, "max_leverage": 10, "typical_spread_pips": 2.0,
     },
     "XRP/USDT": {
-        "symbol": "XRP/USDT", "name": "Ripple / Tether", "category": "crypto", "badge": "CRIPTO",
-        "decimals": 4, "pip_size": 0.0001, "contract_size": 1.0,
+        "symbol": "XRP/USDT", "name": "Ripple / USD", "category": "crypto", "badge": "CRIPTO",
+        "yahoo": "XRP-USD", "decimals": 4, "pip_size": 0.0001, "contract_size": 1.0,
         "default_lot": 100.0, "min_lot": 10.0, "max_leverage": 10, "typical_spread_pips": 1.5,
     },
     # --- Forex ---
@@ -151,17 +151,104 @@ MARKET_INSTRUMENTS: Dict[str, Dict[str, Any]] = {
         "yahoo": "^VIX", "decimals": 2, "pip_size": 0.01, "contract_size": 1.0,
         "default_lot": 1.0, "min_lot": 0.1, "max_leverage": 5, "typical_spread_pips": 5.0,
     },
+    # --- Ações EUA (CFDs oferecidos pela Exness MT5 — 1 lote = 100 ações, alavancagem até 1:20) ---
+    "AAPL/USD": {
+        "symbol": "AAPL/USD", "name": "Apple Inc. (NASDAQ)", "category": "stocks", "badge": "AÇÃO",
+        "sector": "tech", "yahoo": "AAPL", "decimals": 2, "pip_size": 0.01, "contract_size": 100.0,
+        "default_lot": 0.05, "min_lot": 0.01, "max_leverage": 20, "typical_spread_pips": 8.0, "broker_exness": True,
+    },
+    "NVDA/USD": {
+        "symbol": "NVDA/USD", "name": "NVIDIA Corp. (NASDAQ)", "category": "stocks", "badge": "AÇÃO",
+        "sector": "semiconductors", "yahoo": "NVDA", "decimals": 2, "pip_size": 0.01, "contract_size": 100.0,
+        "default_lot": 0.05, "min_lot": 0.01, "max_leverage": 20, "typical_spread_pips": 10.0, "broker_exness": True,
+    },
+    "MSFT/USD": {
+        "symbol": "MSFT/USD", "name": "Microsoft Corp. (NASDAQ)", "category": "stocks", "badge": "AÇÃO",
+        "sector": "tech", "yahoo": "MSFT", "decimals": 2, "pip_size": 0.01, "contract_size": 100.0,
+        "default_lot": 0.02, "min_lot": 0.01, "max_leverage": 20, "typical_spread_pips": 12.0, "broker_exness": True,
+    },
+    "AMZN/USD": {
+        "symbol": "AMZN/USD", "name": "Amazon.com Inc. (NASDAQ)", "category": "stocks", "badge": "AÇÃO",
+        "sector": "tech", "yahoo": "AMZN", "decimals": 2, "pip_size": 0.01, "contract_size": 100.0,
+        "default_lot": 0.05, "min_lot": 0.01, "max_leverage": 20, "typical_spread_pips": 10.0, "broker_exness": True,
+    },
+    "GOOGL/USD": {
+        "symbol": "GOOGL/USD", "name": "Alphabet Inc. Google (NASDAQ)", "category": "stocks", "badge": "AÇÃO",
+        "sector": "tech", "yahoo": "GOOGL", "decimals": 2, "pip_size": 0.01, "contract_size": 100.0,
+        "default_lot": 0.05, "min_lot": 0.01, "max_leverage": 20, "typical_spread_pips": 10.0, "broker_exness": True,
+    },
+    "META/USD": {
+        "symbol": "META/USD", "name": "Meta Platforms Inc. (NASDAQ)", "category": "stocks", "badge": "AÇÃO",
+        "sector": "tech", "yahoo": "META", "decimals": 2, "pip_size": 0.01, "contract_size": 100.0,
+        "default_lot": 0.02, "min_lot": 0.01, "max_leverage": 20, "typical_spread_pips": 18.0, "broker_exness": True,
+    },
+    "TSLA/USD": {
+        "symbol": "TSLA/USD", "name": "Tesla Inc. (NASDAQ)", "category": "stocks", "badge": "AÇÃO",
+        "sector": "auto_ev", "yahoo": "TSLA", "decimals": 2, "pip_size": 0.01, "contract_size": 100.0,
+        "default_lot": 0.03, "min_lot": 0.01, "max_leverage": 20, "typical_spread_pips": 16.0, "broker_exness": True,
+    },
+    "NFLX/USD": {
+        "symbol": "NFLX/USD", "name": "Netflix Inc. (NASDAQ)", "category": "stocks", "badge": "AÇÃO",
+        "sector": "media", "yahoo": "NFLX", "decimals": 2, "pip_size": 0.01, "contract_size": 100.0,
+        "default_lot": 0.02, "min_lot": 0.01, "max_leverage": 20, "typical_spread_pips": 22.0, "broker_exness": True,
+    },
+    "AMD/USD": {
+        "symbol": "AMD/USD", "name": "Advanced Micro Devices (NASDAQ)", "category": "stocks", "badge": "AÇÃO",
+        "sector": "semiconductors", "yahoo": "AMD", "decimals": 2, "pip_size": 0.01, "contract_size": 100.0,
+        "default_lot": 0.05, "min_lot": 0.01, "max_leverage": 20, "typical_spread_pips": 10.0, "broker_exness": True,
+    },
+    "JPM/USD": {
+        "symbol": "JPM/USD", "name": "JPMorgan Chase & Co. (NYSE)", "category": "stocks", "badge": "AÇÃO",
+        "sector": "financials", "yahoo": "JPM", "decimals": 2, "pip_size": 0.01, "contract_size": 100.0,
+        "default_lot": 0.05, "min_lot": 0.01, "max_leverage": 20, "typical_spread_pips": 10.0, "broker_exness": True,
+    },
+    "MA/USD": {
+        "symbol": "MA/USD", "name": "Mastercard Inc. (NYSE)", "category": "stocks", "badge": "AÇÃO",
+        "sector": "financials", "yahoo": "MA", "decimals": 2, "pip_size": 0.01, "contract_size": 100.0,
+        "default_lot": 0.02, "min_lot": 0.01, "max_leverage": 20, "typical_spread_pips": 18.0, "broker_exness": True,
+    },
+    "DIS/USD": {
+        "symbol": "DIS/USD", "name": "Walt Disney Co. (NYSE)", "category": "stocks", "badge": "AÇÃO",
+        "sector": "media", "yahoo": "DIS", "decimals": 2, "pip_size": 0.01, "contract_size": 100.0,
+        "default_lot": 0.05, "min_lot": 0.01, "max_leverage": 20, "typical_spread_pips": 8.0, "broker_exness": True,
+    },
+    "KO/USD": {
+        "symbol": "KO/USD", "name": "The Coca-Cola Co. (NYSE)", "category": "stocks", "badge": "AÇÃO",
+        "sector": "consumer", "yahoo": "KO", "decimals": 2, "pip_size": 0.01, "contract_size": 100.0,
+        "default_lot": 0.10, "min_lot": 0.01, "max_leverage": 20, "typical_spread_pips": 5.0, "broker_exness": True,
+    },
+    "BA/USD": {
+        "symbol": "BA/USD", "name": "The Boeing Co. (NYSE)", "category": "stocks", "badge": "AÇÃO",
+        "sector": "industrials", "yahoo": "BA", "decimals": 2, "pip_size": 0.01, "contract_size": 100.0,
+        "default_lot": 0.05, "min_lot": 0.01, "max_leverage": 20, "typical_spread_pips": 12.0, "broker_exness": True,
+    },
+    "PYPL/USD": {
+        "symbol": "PYPL/USD", "name": "PayPal Holdings Inc. (NASDAQ)", "category": "stocks", "badge": "AÇÃO",
+        "sector": "fintech", "yahoo": "PYPL", "decimals": 2, "pip_size": 0.01, "contract_size": 100.0,
+        "default_lot": 0.10, "min_lot": 0.01, "max_leverage": 20, "typical_spread_pips": 8.0, "broker_exness": True,
+    },
+    "INTC/USD": {
+        "symbol": "INTC/USD", "name": "Intel Corp. (NASDAQ)", "category": "stocks", "badge": "AÇÃO",
+        "sector": "semiconductors", "yahoo": "INTC", "decimals": 2, "pip_size": 0.01, "contract_size": 100.0,
+        "default_lot": 0.10, "min_lot": 0.01, "max_leverage": 20, "typical_spread_pips": 5.0, "broker_exness": True,
+    },
 }
 
 
 def is_forex_symbol(symbol: str) -> bool:
-    """Retorna True para instrumentos não-cripto (Forex, Metais, Commodities e Índices)."""
+    """Retorna True para instrumentos não-cripto (Forex, Metais, Commodities, Índices e Ações)."""
     info = MARKET_INSTRUMENTS.get((symbol or "").upper())
     return bool(info and info.get("category") in NON_CRYPTO_CATEGORIES)
 
 
+def is_stock_symbol(symbol: str) -> bool:
+    """Retorna True apenas para ações (CFDs de ações EUA oferecidos pela Exness)."""
+    info = MARKET_INSTRUMENTS.get((symbol or "").upper())
+    return bool(info and info.get("category") == "stocks")
+
+
 def list_instruments(category: Optional[str] = None) -> List[Dict[str, Any]]:
     items = list(MARKET_INSTRUMENTS.values())
-    if category and category.lower() in ("crypto", "forex", "commodities", "indices"):
+    if category and category.lower() in ("crypto", "forex", "commodities", "indices", "stocks"):
         items = [i for i in items if i["category"] == category.lower()]
     return items

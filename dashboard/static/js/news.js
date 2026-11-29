@@ -3,7 +3,7 @@
  */
 
 import { state } from "./state.js";
-import { escapeHtml } from "./utils.js";
+import { escapeHtml, safeHref } from "./utils.js";
 
 export function sentimentBadgeHtml(sent) {
   if (sent === "positivo") return '<span class="sent-chip" style="color:#10b981;">🟢 Alta</span>';
@@ -21,7 +21,7 @@ export function renderMiniNews(items) {
   container.innerHTML = items
     .map(
       (n) => `
-      <a class="mini-news-item" href="${escapeHtml(n.link || "#")}" target="_blank" rel="noopener noreferrer">
+      <a class="mini-news-item" href="${escapeHtml(safeHref(n.link))}" target="_blank" rel="noopener noreferrer">
         <span class="mini-news-title">${escapeHtml(n.title)}</span>
         <div class="mini-news-meta">
           <span>${escapeHtml(n.source)} • ${escapeHtml((n.category || "").toUpperCase())}</span>
@@ -60,7 +60,7 @@ export function renderFullNews(items) {
   grid.innerHTML = items
     .map(
       (n) => `
-      <a class="news-card" href="${escapeHtml(n.link || "#")}" target="_blank" rel="noopener noreferrer">
+      <a class="news-card" href="${escapeHtml(safeHref(n.link))}" target="_blank" rel="noopener noreferrer">
         <div class="news-card-top">
           <span class="news-source-tag">${escapeHtml(n.source)} • ${escapeHtml((n.category || "").toUpperCase())}</span>
           ${sentimentBadgeHtml(n.sentiment)}

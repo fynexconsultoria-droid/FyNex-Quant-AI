@@ -13,29 +13,21 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, Optional, Tuple
 
-import binance_client
-from core import entry_guard, macro_intelligence
+from core import entry_guard, macro_intelligence, mt5 as mt5_broker
 from core.logging_setup import logger
 from core.market_data import fetch_live_ohlcv
 from core.ml import build_features, predict_signal
 from strategy_config import is_operational_timeframe, resolve_barriers
 
-LIVE_OPPORTUNITY_CRYPTO_PAIRS = ("BTC/USDT", "ETH/USDT", "SOL/USDT", "BNB/USDT", "XRP/USDT")
+LIVE_OPPORTUNITY_CRYPTO_PAIRS = ("AAPL/USD", "NVDA/USD", "MSFT/USD", "TSLA/USD", "BTC/USDT")
 
 
 def fetch_live_free_usdt() -> Optional[float]:
-    """Consulta saldo USDT livre real na Binance Spot para cálculo de micro-banca/juros compostos."""
+    """Consulta margem livre em USD na conta Exness MT5 para cálculo de micro-banca/juros compostos."""
     try:
-        bin_cfg = binance_client.load_binance_config()
-        if not bin_cfg.get("has_keys") or bin_cfg.get("testnet"):
-            return None
-        bal = binance_client.test_binance_connection(
-            api_key=bin_cfg["api_key"],
-            api_secret=bin_cfg["api_secret"],
-            testnet=False,
-        )
-        if bal and bal.get("success"):
-            return float(bal.get("usdt_free") or 0.0)
+        acct = mt5_broker.get_mt5_account_summary()
+        if acct and acct.get("connected"):
+            return float(acct.get("free_margin") or acct.get("balance") or 0.0)
     except Exception:
         pass
     return None

@@ -9,7 +9,7 @@ Módulos internos:
 - `dashboard.schemas`: modelos Pydantic e padrões de validação
 - `dashboard.bot_controller`: detecção/start/stop do processo do robô
 - `dashboard.training_jobs`: treinamento profundo em background
-- `dashboard.routers.*`: status, market, binance, xtb, ai, alerts e bot
+- `dashboard.routers.*`: status, market, broker, xtb, ai, alerts e bot
 """
 
 from __future__ import annotations
@@ -62,14 +62,6 @@ from dashboard.routers.alerts import (  # noqa: E402
     save_whatsapp_alert_config,
     send_whatsapp_daily_summary_now,
 )
-from dashboard.routers.binance import (  # noqa: E402
-    get_binance_balance,
-    get_binance_config,
-    get_binance_execution_ready,
-    get_binance_health,
-    save_binance_config_endpoint,
-    test_binance_endpoint,
-)
 from dashboard.routers.bot import start_bot, stop_bot  # noqa: E402
 from dashboard.routers.finance import export_finance_csv, get_finance_overview  # noqa: E402
 from dashboard.routers.market import (  # noqa: E402
@@ -102,8 +94,9 @@ from dashboard.schemas import (  # noqa: E402
     SYMBOL_PATTERN,
     TIMEFRAME_PATTERN,
     AiChatPayload,
-    BinanceConfigPayload,
-    BinanceTestPayload,
+    BrokerConfigPayload,
+    BrokerOrderPayload,
+    BrokerTestPayload,
     CopilotStatusPayload,
     TelegramConfigPayload,
     WhatsAppConfigPayload,

@@ -113,6 +113,12 @@ class XTBDeskStore:
             return units * float(price)
         if base == "USD":
             return units
+        # Índices/ativos cotados em moeda local (ex.: IBOV/BRL) ou cross currencies
+        inst = MARKET_INSTRUMENTS.get(sym, {})
+        if inst.get("category") not in ("forex", None):
+            quote_fallbacks = {"BRL": 0.175, "EUR": 1.08, "GBP": 1.27, "JPY": 0.0065}
+            quote_usd = XTBDeskStore._cross_usd_rate(quote, fallback=quote_fallbacks.get(quote, 1.0))
+            return units * float(price) * quote_usd
         base_usd = XTBDeskStore._cross_usd_rate(base, fallback=1.08 if base == "EUR" else 1.0)
         return units * base_usd
 
@@ -135,11 +141,42 @@ class XTBDeskStore:
             return diff * units
         if base == "USD":
             return (diff * units) / float(current_price)
-        quote_usd = XTBDeskStore._cross_usd_rate(quote, fallback=0.0)
+        quote_fallbacks = {"BRL": 0.175, "EUR": 1.08, "GBP": 1.27, "JPY": 0.0065}
+        quote_usd = XTBDeskStore._cross_usd_rate(quote, fallback=quote_fallbacks.get(quote, 0.0))
         if quote_usd > 0:
             return (diff * units) * quote_usd
         base_usd = XTBDeskStore._cross_usd_rate(base, fallback=1.08 if base == "EUR" else 1.0)
         return (diff * units) / max(1e-6, float(current_price) / base_usd)
+
+    def get_today_realized_pnl_usd(
+        self,
+        category: Optional[str] = None,
+        exclude_categories: Optional[tuple] = None,
+        date_prefix: Optional[str] = None,
+    ) -> float:
+        """Retorna PnL realizado do dia inteiro (sem LIMIT 30) para validação de limite diário de perda."""
+        day_str = date_prefix or utc_now_str()[:10]
+        with self._connect() as conn:
+            if category:
+                row = conn.execute(
+                    "SELECT COALESCE(SUM(pnl_usd), 0.0) AS total FROM xtb_trades "
+                    "WHERE category = ? AND substr(closed_at, 1, 10) = ?",
+                    (category, day_str),
+                ).fetchone()
+            elif exclude_categories:
+                placeholders = ",".join("?" for _ in exclude_categories)
+                row = conn.execute(
+                    f"SELECT COALESCE(SUM(pnl_usd), 0.0) AS total FROM xtb_trades "
+                    f"WHERE category NOT IN ({placeholders}) AND substr(closed_at, 1, 10) = ?",
+                    (*exclude_categories, day_str),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT COALESCE(SUM(pnl_usd), 0.0) AS total FROM xtb_trades "
+                    "WHERE substr(closed_at, 1, 10) = ?",
+                    (day_str,),
+                ).fetchone()
+        return float(row["total"] or 0.0) if row else 0.0
 
     def _realized_pnl_usd(self, conn: sqlite3.Connection) -> float:
         row = conn.execute("SELECT COALESCE(SUM(pnl_usd), 0.0) AS total FROM xtb_trades").fetchone()
@@ -150,15 +187,10 @@ class XTBDeskStore:
         return float(row["total"] or 0.0) if row else 0.0
 
     def _cached_floating_pnl_usd(self, conn: sqlite3.Connection) -> float:
-        from core.exchange.connection import TICKER_CACHE
-
         rows = conn.execute("SELECT symbol, category, side, lots, contract_size, entry_price FROM xtb_positions").fetchall()
         total = 0.0
         for r in rows:
-            if r["category"] == "crypto":
-                hit, q = TICKER_CACHE.peek((r["symbol"], False))
-            else:
-                hit, q = FOREX_QUOTE_CACHE.peek(r["symbol"])
+            hit, q = FOREX_QUOTE_CACHE.peek(r["symbol"])
             if not hit or not q:
                 continue
             mark = float((q.get("bid") if r["side"] == "BUY" else q.get("ask")) or q.get("price") or 0.0)

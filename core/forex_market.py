@@ -21,6 +21,7 @@ from core.markets import (
     fetch_forex_quote,
     fetch_watchlist,
     is_forex_symbol,
+    is_stock_symbol,
     list_instruments,
 )
 
@@ -29,6 +30,7 @@ __all__ = [
     "DEFAULT_XTB_CAPITAL_USD",
     "_NON_CRYPTO_CATEGORIES",
     "is_forex_symbol",
+    "is_stock_symbol",
     "list_instruments",
     "clear_forex_caches",
     "fetch_forex_quote",

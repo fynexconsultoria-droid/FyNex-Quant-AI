@@ -1,76 +1,82 @@
 """
-Gestor Único de Posições (Paper / Testnet / Live — FyNex Quant AI)
-==================================================================
-Orquestra abertura, reconciliação de ordens PENDING, proteção OCO na exchange,
-proteção dinâmica de lucro (Breakeven + Trailing via `profit_protection.py`),
-barreira temporal e fechamento com retry seguro.
+Gerenciador de Posições com Persistência, Proteção de Lucro e Execução Exness/MT5 (FyNex Quant AI)
+==================================================================================================
+- Modo `paper`: simulação realista com slippage, taxas e barreiras SL/TP + breakeven/trailing.
+- Modo `live` / `demo` (MT5): envia ordens reais/demo via MetaTrader 5 (Exness) com SL/TP nativos,
+  dimensionamento de lote proporcional ao risco (`contract_size`) e reconciliação real de tickets.
 """
 
 from __future__ import annotations
 
-import logging
-from datetime import datetime, timezone
+import math
 from typing import Any, Dict, Optional
 
 import alerts
-import binance_client
 from core import error_learning
-from core.database import timeframe_to_seconds
 from core.infra.utils import parse_utc_str, utc_now_str
+from core.logging_setup import logger
+from core.markets.catalog import MARKET_INSTRUMENTS
+from core.markets.xtb_desk import XTBDeskStore
 from core.trading.models import Position
 from core.trading.profit_protection import compute_profit_protection_stop
 from core.trading.risk import RiskManager
 from core.trading.store import PositionStore
 from strategy_config import PAPER_FEE_PCT, PAPER_SLIPPAGE_PCT
 
-logger = logging.getLogger("QuantTradingBot")
+STOP_FALLBACK_EXTRA_PCT = 0.002
 
-# Se o preço cair este percentual ABAIXO do stop e a OCO ainda não executou
-# (ex.: gap que pulou o stop-limit), o robô cancela a OCO e vende a mercado.
-STOP_FALLBACK_EXTRA_PCT = 0.005
+
+def _contract_size_for(symbol: str) -> float:
+    inst = MARKET_INSTRUMENTS.get((symbol or "").upper(), {})
+    cs = float(inst.get("contract_size", 1.0) or 1.0)
+    return cs if (math.isfinite(cs) and cs > 0) else 1.0
 
 
 class PositionManager:
+    """
+    Gerencia posição aberta (Paper ou Exness MT5), aplica gestão de risco,
+    proteção de lucro (breakeven/trailing) e reconciliação real de tickets MT5.
+    """
+
     def __init__(
         self,
         db,
-        exchange,
-        mode: str,
-        symbol: str,
-        timeframe: str,
-        stop_loss_pct: float,
-        take_profit_pct: float,
-        trade_amount_usdt: float,
-        use_exchange_oco: bool = True,
+        exchange: Optional[Any] = None,
+        mode: str = "paper",
+        symbol: str = "AAPL/USD",
+        timeframe: str = "1h",
+        stop_loss_pct: float = 0.015,
+        take_profit_pct: float = 0.025,
+        trade_amount_usdt: float = 50.0,
+        use_exchange_oco: bool = False,
         risk: Optional[RiskManager] = None,
-        horizon_candles: Optional[int] = None,
+        horizon_candles: int = 0,
     ):
         self.db = db
         self.exchange = exchange
         self.mode = mode
+        self.is_real = mode in ("live", "mt5_live")
         self.symbol = symbol
         self.timeframe = timeframe
         self.stop_loss_pct = stop_loss_pct
         self.take_profit_pct = take_profit_pct
         self.trade_amount_usdt = trade_amount_usdt
-        self.use_exchange_oco = use_exchange_oco and mode in ("live", "testnet")
-        self.risk = risk
-        self.horizon_candles = horizon_candles
+        self.use_exchange_oco = False  # SL/TP nativos na corretora MT5
+        self.risk = risk or RiskManager(
+            db,
+            mode=mode,
+            max_daily_loss_usdt=200.0,
+            max_trades_per_day=20,
+            max_trade_amount_usdt=max(200.0, float(trade_amount_usdt) * 4.0),
+        )
+        self.horizon_candles = max(0, int(horizon_candles))
         self.store = PositionStore(db)
         self.position: Optional[Position] = None
         self.consecutive_sell_failures = 0
 
     @property
-    def is_real(self) -> bool:
-        return self.mode in ("live", "testnet")
-
-    @property
     def in_position(self) -> bool:
-        return self.position is not None
-
-    def _persist(self) -> None:
-        if self.position:
-            self.store.save(self.position)
+        return self.position is not None and self.position.status == "OPEN"
 
     def _clear(self) -> None:
         self.store.delete(self.symbol, self.timeframe, self.mode)
@@ -85,10 +91,20 @@ class PositionManager:
             except Exception:
                 pass
 
+    def _is_mt5_position(self, pos: Optional[Position] = None) -> bool:
+        p = pos or self.position
+        return bool(p is not None and str(p.order_id or "").startswith("MT5_"))
+
     def unrealized_pnl_usd(self, current_price: float) -> float:
         if not self.position or current_price <= 0:
             return 0.0
-        return (current_price - self.position.entry_price) * self.position.quantity
+        pos = self.position
+        if self._is_mt5_position(pos):
+            cs = _contract_size_for(self.symbol)
+            return XTBDeskStore.calculate_pnl_usd(
+                self.symbol, "BUY", pos.quantity, cs, pos.entry_price, current_price
+            )
+        return (current_price - pos.entry_price) * pos.quantity
 
     def _record_exit(
         self,
@@ -98,10 +114,14 @@ class PositionManager:
         quantity: Optional[float] = None,
         fee_usd: float = 0.0,
         clear_position: bool = True,
+        pnl_usd_override: Optional[float] = None,
     ) -> Dict[str, Any]:
         pos = self.position
         assert pos is not None
         qty = quantity if quantity is not None else pos.quantity
+        is_mt5 = self._is_mt5_position(pos)
+        cs = _contract_size_for(self.symbol) if is_mt5 else 1.0
+
         if not self.is_real:
             effective_entry = pos.entry_price * (1.0 + PAPER_SLIPPAGE_PCT)
             effective_exit = exit_price * (1.0 - PAPER_SLIPPAGE_PCT)
@@ -111,6 +131,16 @@ class PositionManager:
             pnl_usd = (gross_exit_proceeds - gross_entry_cost) - total_fees
             pnl_pct = (pnl_usd / gross_entry_cost) * 100.0 if gross_entry_cost > 0 else 0.0
             recorded_exit_price = effective_exit
+        elif is_mt5:
+            notional = XTBDeskStore.calculate_notional_usd(self.symbol, qty, pos.entry_price, cs)
+            if pnl_usd_override is not None and math.isfinite(float(pnl_usd_override)):
+                pnl_usd = float(pnl_usd_override)
+            else:
+                pnl_usd = XTBDeskStore.calculate_pnl_usd(
+                    self.symbol, "BUY", qty, cs, pos.entry_price, exit_price
+                ) - max(0.0, float(fee_usd or 0.0))
+            pnl_pct = (pnl_usd / notional) * 100.0 if notional > 0 else 0.0
+            recorded_exit_price = exit_price
         else:
             gross_entry_cost = pos.entry_price * qty
             pnl_usd = (exit_price - pos.entry_price) * qty - max(0.0, float(fee_usd or 0.0))
@@ -119,7 +149,6 @@ class PositionManager:
 
         exit_time_str = utc_now_str()
         final_order_id = exit_order_id or pos.order_id
-        # Transação atômica: grava trade e remove/atualiza posição aberta ANTES de alertas/rede externa
         if clear_position and hasattr(self.db, "_get_connection"):
             with self.db._get_connection() as conn:
                 conn.execute(
@@ -130,9 +159,19 @@ class PositionManager:
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
-                        self.symbol, self.timeframe, pos.model_version, pos.entry_time, pos.entry_price,
-                        exit_time_str, recorded_exit_price, reason, pnl_pct, pnl_usd,
-                        self.mode, final_order_id, qty,
+                        self.symbol,
+                        self.timeframe,
+                        pos.model_version,
+                        pos.entry_time,
+                        float(pos.entry_price),
+                        exit_time_str,
+                        float(recorded_exit_price),
+                        reason,
+                        float(pnl_pct),
+                        float(pnl_usd),
+                        self.mode,
+                        final_order_id,
+                        float(qty),
                     ),
                 )
                 conn.execute(
@@ -144,16 +183,16 @@ class PositionManager:
             self.consecutive_sell_failures = 0
         else:
             self.db.record_trade(
-                self.symbol,
-                self.timeframe,
-                pos.model_version,
-                pos.entry_time,
-                pos.entry_price,
-                exit_time_str,
-                recorded_exit_price,
-                reason,
-                pnl_pct,
-                pnl_usd,
+                symbol=self.symbol,
+                timeframe=self.timeframe,
+                model_version=pos.model_version,
+                entry_time=pos.entry_time,
+                entry_price=pos.entry_price,
+                exit_time=exit_time_str,
+                exit_price=recorded_exit_price,
+                reason=reason,
+                pnl_pct=pnl_pct,
+                pnl_usd=pnl_usd,
                 mode=self.mode,
                 order_id=final_order_id,
                 quantity=qty,
@@ -161,185 +200,96 @@ class PositionManager:
             if clear_position:
                 self._clear()
 
-        lesson_suffix = ""
         if pnl_usd < 0 and getattr(self.db, "db_path", None):
             try:
-                el_store = error_learning.ErrorLearningStore(self.db.db_path)
-                snap = el_store.get_snapshot(self.symbol, self.timeframe, order_id=pos.order_id)
-                params = dict(snap["parameters"]) if snap else {}
-                if pos.entry_price > 0:
-                    actual_sl = max(0.0, (pos.entry_price - pos.sl_price) / pos.entry_price)
-                    actual_tp = max(0.0, (pos.tp_price - pos.entry_price) / pos.entry_price)
-                    params.setdefault("sl_pct", round(actual_sl if actual_sl > 0 else self.stop_loss_pct, 6))
-                    params.setdefault("tp_pct", round(actual_tp if actual_tp > 0 else self.take_profit_pct, 6))
-                else:
-                    params.setdefault("sl_pct", round(self.stop_loss_pct, 6))
-                    params.setdefault("tp_pct", round(self.take_profit_pct, 6))
-                pm_res = el_store.record_error_postmortem(
-                    source="TRADE_LOSS",
+                error_learning.ErrorLearningStore(self.db.db_path).record_trade_postmortem(
                     symbol=self.symbol,
                     timeframe=self.timeframe,
-                    params=params,
-                    outcome_reason=reason,
-                    candle_timestamp=snap.get("candle_timestamp") if snap else None,
-                    model_version=pos.model_version,
-                    prob_up=float(snap.get("prob_up") or 0.0) if snap else 0.0,
-                    pnl_usd=pnl_usd,
+                    mode=self.mode,
+                    entry_time=pos.entry_time,
+                    exit_time=exit_time_str,
+                    entry_price=pos.entry_price,
+                    exit_price=recorded_exit_price,
+                    reason=reason,
                     pnl_pct=pnl_pct,
+                    pnl_usd=pnl_usd,
+                    order_id=final_order_id,
                 )
-                logger.warning(
-                    f"🔬 [AUTO-ANÁLISE DE ERRO #{pm_res['id']}] Causa principal: {pm_res['primary_label']} | "
-                    f"{pm_res['lesson_text']}"
-                )
-                lesson_suffix = f"\n🔍 Auto-análise: {pm_res['lesson_text']}"
-            except Exception as el_err:
-                logger.debug(f"Falha ao registrar auto-análise de erro: {el_err}")
+            except Exception as err:
+                logger.debug(f"[ERROR_LEARNING] Post-mortem ignorado: {err}")
 
-        icon = "✅" if pnl_usd > 0 else ("❌" if pnl_usd < 0 else "⚪")
-        verdict = "DEU RESULTADO (LUCRO)" if pnl_usd > 0 else ("PREJUÍZO" if pnl_usd < 0 else "EMPATE (0x0)")
-        msg = (
-            f"{icon} [{reason} ({self.mode.upper()})] {self.symbol} — {verdict}\n"
-            f"Entrada: ${pos.entry_price:,.2f} | Saída: ${recorded_exit_price:,.2f}\n"
-            f"PnL Líquido: {pnl_pct:+.2f}% (${pnl_usd:+.2f}) | Ordem: {exit_order_id or '-'}"
-            f"{lesson_suffix}"
+        emoji = "🟢" if pnl_usd >= 0 else "🔴"
+        logger.info(
+            f"   {emoji} [SAÍDA {self.mode.upper()} | {reason}] {self.symbol} @ ${recorded_exit_price:,.4f} | "
+            f"PnL: {pnl_pct:+.2f}% (${pnl_usd:+.2f})"
         )
-        logger.warning(msg.replace("\n", " | "))
-        alerts.send_alert(msg, level="TRADE_EXIT")
-        return {"pnl_pct": pnl_pct, "pnl_usd": pnl_usd}
+        alerts.send_alert(
+            (
+                f"{emoji} SAÍDA [{self.mode.upper()}] {self.symbol} ({reason})\n"
+                f"Entrada: ${pos.entry_price:,.4f} → Saída: ${recorded_exit_price:,.4f}\n"
+                f"PnL: {pnl_pct:+.2f}% (${pnl_usd:+.2f})"
+            ),
+            level="TRADE_EXIT",
+        )
+        return {"exit_price": recorded_exit_price, "pnl_pct": pnl_pct, "pnl_usd": pnl_usd}
 
     def restore(self) -> None:
-        """Recupera a posição persistida e a reconcilia com a conta real."""
-        pos = self.store.load(self.symbol, self.timeframe, self.mode)
-        if not pos:
+        """Restaura posição aberta do SQLite e reconcilia tickets reais contra a corretora Exness MT5."""
+        saved = self.store.load(self.symbol, self.timeframe, self.mode)
+        if not saved:
             return
-        self.position = pos
-        logger.warning(
-            f"♻️ [POSIÇÃO RESTAURADA] {pos.symbol} {pos.mode.upper()} | Entrada ${pos.entry_price:,.2f} "
-            f"| Qtd {pos.quantity:.6f} | SL ${pos.sl_price:,.2f} | TP ${pos.tp_price:,.2f}"
-        )
+        self.position = saved
+
         if not self.is_real:
-            return
-
-        if pos.status == "PENDING" and pos.order_id and pos.order_id != "PENDING":
-            try:
-                try:
-                    reconciled = binance_client.reconcile_order_by_client_id(
-                        self.exchange, self.symbol, pos.order_id, raise_on_network_error=True
-                    )
-                except TypeError:
-                    reconciled = binance_client.reconcile_order_by_client_id(
-                        self.exchange, self.symbol, pos.order_id
-                    )
-            except Exception as e:
-                logger.warning(
-                    f"   ⚠️ Falha transitória ao reconciliar ordem PENDING [{pos.order_id}]: {e}. "
-                    f"Mantendo registro PENDING para próxima verificação."
-                )
-                return
-            if reconciled and float(reconciled.get("filled") or 0.0) > 0:
-                base = self.symbol.split("/")[0]
-                net_qty = binance_client.net_filled_quantity(reconciled, base, float(reconciled["filled"]))
-                avg_price = float(reconciled.get("average") or pos.entry_price)
-                # Preserva percentuais dinâmicos (ATR + error_learning) gravados na ordem PENDING
-                dyn_sl_pct = (
-                    (pos.entry_price - pos.sl_price) / pos.entry_price
-                    if pos.entry_price > 0 and 0 < pos.sl_price < pos.entry_price
-                    else self.stop_loss_pct
-                )
-                dyn_tp_pct = (
-                    (pos.tp_price - pos.entry_price) / pos.entry_price
-                    if pos.entry_price > 0 and pos.tp_price > pos.entry_price
-                    else self.take_profit_pct
-                )
-                old_cid = pos.order_id
-                pos.order_id = str(reconciled.get("id") or pos.order_id)
-                pos.entry_price = avg_price
-                pos.quantity = net_qty
-                pos.sl_price = avg_price * (1.0 - dyn_sl_pct)
-                pos.tp_price = avg_price * (1.0 + dyn_tp_pct)
-                pos.status = "OPEN"
-                self._persist()
-                if getattr(self.db, "db_path", None):
-                    try:
-                        error_learning.ErrorLearningStore(self.db.db_path).update_snapshot_order_id(
-                            self.symbol, self.timeframe, old_cid, pos.order_id
-                        )
-                    except Exception:
-                        pass
-                logger.warning(
-                    f"   ✅ [RECONCILIAÇÃO PENDING] Compra confirmada na Binance! "
-                    f"Entrada ${avg_price:,.2f} | Qtd {net_qty:.6f}"
-                )
-            elif reconciled is None or str(reconciled.get("status", "")).lower() in (
-                "canceled", "cancelled", "rejected", "expired", "closed"
-            ):
-                logger.warning("   ℹ️ Ordem PENDING não foi executada na Binance. Limpando registro local.")
-                self._clear()
-                return
-            else:
-                logger.warning(
-                    f"   ⏳ Ordem PENDING [{pos.order_id}] ainda em estado '{reconciled.get('status')}' na Binance. "
-                    f"Mantendo registro PENDING."
-                )
-                return
-
-        if pos.oco_list_id:
-            status = binance_client.get_oco_status(self.exchange, self.symbol, pos.oco_list_id)
-            if status.get("success") and status.get("filled"):
-                filled_qty = float(status.get("quantity") or pos.quantity)
-                rem_qty = max(0.0, pos.quantity - filled_qty)
-                is_partial = bool(status.get("partially_filled")) and rem_qty > pos.quantity * 0.02
-                logger.warning("   A OCO de proteção foi executada enquanto o robô estava offline.")
-                self._record_exit(
-                    status["price"],
-                    status["reason"],
-                    status["order_id"],
-                    filled_qty,
-                    fee_usd=float(status.get("fee_usd") or 0.0),
-                    clear_position=not is_partial,
-                )
-                if is_partial:
-                    pos.quantity = rem_qty
-                    pos.oco_list_id = ""
-                    self._persist()
-                else:
-                    return
-            elif status.get("success") and status.get("list_status") != "EXECUTING":
-                pos.oco_list_id = ""
-                self._persist()
-
-        try:
-            balance = self.exchange.fetch_balance()
-            base = self.symbol.split("/")[0]
-            total_base = float(balance.get("total", {}).get(base, 0.0) or 0.0)
-        except Exception as e:
-            logger.error(f"   Não foi possível conferir o saldo para reconciliar a posição: {e}")
-            return
-
-        expected_total_base = pos.base_balance_before + pos.quantity
-        if total_base < expected_total_base * 0.98:
-            logger.error(
-                f"   ⚠️ Saldo de {base} ({total_base:.6f}) menor que o esperado "
-                f"({expected_total_base:.6f} = antes {pos.base_balance_before:.6f} + posição {pos.quantity:.6f}). "
-                f"A posição foi provavelmente encerrada manualmente. Removendo o registro local SEM gravar trade."
+            logger.info(
+                f"♻️ Posição [{self.mode.upper()}] restaurada: {self.symbol} @ ${saved.entry_price:,.4f} "
+                f"(TP=${saved.tp_price:,.4f}, SL=${saved.sl_price:,.4f})"
             )
-            self._clear()
             return
 
-        if self.use_exchange_oco and not pos.oco_list_id:
-            self._place_oco()
+        # Reconciliação real na corretora Exness MT5
+        if self._is_mt5_position(saved):
+            ticket_str = str(saved.order_id).split("_", 1)[1]
+            if ticket_str.isdigit():
+                try:
+                    from core import mt5 as mt5_broker
 
-    def _place_oco(self) -> None:
-        pos = self.position
-        assert pos is not None
-        res = binance_client.place_protective_oco(
-            self.exchange, self.symbol, pos.quantity, pos.tp_price, pos.sl_price
-        )
-        if res.get("success"):
-            pos.oco_list_id = res["order_list_id"]
-            self._persist()
-        else:
-            logger.error("   ⚠️ Sem proteção OCO na exchange: SL/TP serão geridos apenas pelo robô.")
+                    acct = mt5_broker.get_mt5_account_summary()
+                    if acct.get("connected"):
+                        open_tickets = {int(p.get("ticket", 0)) for p in (acct.get("positions") or [])}
+                        if int(ticket_str) not in open_tickets:
+                            logger.info(
+                                f"   ✅ [MT5 RECONCILIAÇÃO] Ticket #{ticket_str} ({self.symbol}) não está mais aberto na corretora "
+                                "(encerrado por SL/TP nativo ou manualmente). Registrando saída..."
+                            )
+                            tick = mt5_broker.fetch_mt5_ticker(self.symbol) or {}
+                            exit_p = float(tick.get("bid") or tick.get("price") or saved.entry_price)
+                            self._record_exit(exit_p, "MT5_NATIVE_EXIT", saved.order_id, saved.quantity)
+                            return
+                except Exception as exc:
+                    logger.warning(f"⚠️ [MT5] Falha ao reconciliar ticket #{ticket_str} na inicialização: {exc}")
+            logger.info(
+                f"♻️ Posição MT5 Real restaurada: {self.symbol} Ticket={saved.order_id} @ ${saved.entry_price:,.4f}"
+            )
+            return
+
+        logger.info(f"♻️ Posição [{self.mode.upper()}] restaurada: {self.symbol} @ ${saved.entry_price:,.4f}")
+
+    def _compute_mt5_lots(self, eff_amount_usdt: float, current_price: float, default_lot: float) -> float:
+        """Calcula lotes MT5 proporcionais a `eff_amount_usdt`, respeitando `contract_size` e `min_lot`."""
+        inst = MARKET_INSTRUMENTS.get(self.symbol.upper(), {})
+        cs = _contract_size_for(self.symbol)
+        min_lot = float(inst.get("min_lot", 0.01) or 0.01)
+        max_lev = float(inst.get("max_leverage", 20) or 20)
+        notional_per_lot = XTBDeskStore.calculate_notional_usd(self.symbol, 1.0, current_price, cs)
+        if notional_per_lot <= 0:
+            return max(min_lot, float(default_lot))
+        # Margem estimada por lote = notional / min(10, max_lev)
+        eff_lev = min(10.0, max_lev)
+        margin_per_lot = notional_per_lot / max(1.0, eff_lev)
+        raw_lots = eff_amount_usdt / max(1e-6, margin_per_lot)
+        stepped = round(raw_lots / min_lot) * min_lot
+        return round(max(min_lot, min(50.0, stepped)), 4)
 
     def try_open(
         self,
@@ -351,45 +301,49 @@ class PositionManager:
         amount_usdt_override: Optional[float] = None,
         entry_context: Optional[Dict[str, Any]] = None,
     ) -> bool:
-        if self.in_position:
+        if self.position is not None:
             return False
 
-        eff_tp_pct = float(tp_pct_override) if tp_pct_override is not None and tp_pct_override > 0 else self.take_profit_pct
-        eff_sl_pct = float(sl_pct_override) if sl_pct_override is not None and sl_pct_override > 0 else self.stop_loss_pct
-        eff_amount_usdt = (
-            float(amount_usdt_override)
-            if amount_usdt_override is not None and amount_usdt_override > 0
-            else self.trade_amount_usdt
-        )
+        eff_tp_pct = float(tp_pct_override) if tp_pct_override is not None else self.take_profit_pct
+        eff_sl_pct = float(sl_pct_override) if sl_pct_override is not None else self.stop_loss_pct
+        eff_amount_usdt = float(amount_usdt_override) if amount_usdt_override is not None else self.trade_amount_usdt
 
-        if self.risk:
-            allowed, reason = self.risk.can_open(
-                eff_amount_usdt,
-                unrealized_pnl_usd=self.unrealized_pnl_usd(current_price),
-            )
-            if not allowed:
-                logger.warning(f"   ⛔ [RISCO] Entrada bloqueada: {reason}")
-                alerts.send_alert(f"Entrada bloqueada pelo RiskManager: {reason}", level="RISK_LIMIT")
-                return False
+        if not (math.isfinite(current_price) and current_price > 0):
+            return False
+        if not (math.isfinite(eff_tp_pct) and eff_tp_pct > 0 and math.isfinite(eff_sl_pct) and eff_sl_pct > 0):
+            return False
+        if not (math.isfinite(eff_amount_usdt) and eff_amount_usdt > 0):
+            return False
 
-        base_before = 0.0
-        cid = ""
-        used_mt5_execution = False
+        allowed, reason = self.risk.can_open(eff_amount_usdt, self.unrealized_pnl_usd(current_price))
+        if not allowed:
+            logger.warning(f"   🛡️ [RISK] Entrada bloqueada: {reason}")
+            return False
+
         from core import mt5 as mt5_broker
 
         route_mt5_live, mt5_live_cfg = (
-            mt5_broker.should_route_to_mt5(account_mode="live") if self.mode == "live" else (False, {})
+            mt5_broker.should_route_to_mt5(account_mode="live") if self.is_real else (False, {})
+        )
+        route_mt5_demo, mt5_demo_cfg = (
+            mt5_broker.should_route_to_mt5(account_mode="demo") if not self.is_real else (False, {})
         )
 
-        if self.is_real and route_mt5_live:
+        if self.is_real:
+            if not route_mt5_live:
+                logger.error("   ❌ Conta Real bloqueada: corretora Exness MT5 não configurada em modo Live.")
+                return False
             sl_target = current_price * (1.0 - eff_sl_pct)
             tp_target = current_price * (1.0 + eff_tp_pct)
+            lots_to_send = self._compute_mt5_lots(
+                eff_amount_usdt, current_price, float(mt5_live_cfg.get("default_lot", 0.01))
+            )
             self._set_order_in_flight(True)
             try:
                 mt5_res = mt5_broker.execute_mt5_market_order(
                     symbol=self.symbol,
                     side="BUY",
-                    volume_lots=float(mt5_live_cfg.get("default_lot", 0.01)),
+                    volume_lots=lots_to_send,
                     sl_price=sl_target,
                     tp_price=tp_target,
                     comment=f"FyNex LIVE v{model_version}",
@@ -397,167 +351,78 @@ class PositionManager:
             finally:
                 self._set_order_in_flight(False)
             if not mt5_res.get("success"):
-                err_txt = f"❌ OPERAÇÃO FALHOU NA CORRETORA MT5 REAL ({self.symbol}): {mt5_res.get('message')}"
+                err_txt = f"❌ OPERAÇÃO FALHOU NA CORRETORA EXNESS MT5 ({self.symbol}): {mt5_res.get('message')}"
                 logger.error("   " + err_txt)
                 alerts.send_alert(err_txt, level="TRADE_FAIL")
                 return False
             entry_price = float(mt5_res.get("price") or current_price)
-            qty = float(mt5_res.get("lots") or mt5_live_cfg.get("default_lot", 0.01))
+            qty = float(mt5_res.get("lots") or lots_to_send)
             order_id = f"MT5_{mt5_res['order_id']}"
-            used_mt5_execution = True
-        elif self.is_real:
-            base = self.symbol.split("/")[0]
-            try:
-                _, _, base_before = binance_client.get_asset_balances(self.exchange, base)
-            except Exception:
-                try:
-                    base_before = binance_client.get_free_balance(self.exchange, base)
-                except Exception:
-                    base_before = 0.0
-
-            cid = binance_client.generate_client_order_id("fynexb")
-            pending_pos = Position(
-                symbol=self.symbol, timeframe=self.timeframe, mode=self.mode,
-                model_version=model_version, entry_time=utc_now_str(),
-                entry_price=current_price, quantity=0.0, order_id=cid,
-                sl_price=current_price * (1.0 - eff_sl_pct),
-                tp_price=current_price * (1.0 + eff_tp_pct),
-                base_balance_before=base_before, status="PENDING",
+        elif route_mt5_demo:
+            sl_target = current_price * (1.0 - eff_sl_pct)
+            tp_target = current_price * (1.0 + eff_tp_pct)
+            mt5_res = mt5_broker.execute_mt5_market_order(
+                symbol=self.symbol,
+                side="BUY",
+                volume_lots=float(mt5_demo_cfg.get("default_lot", 0.01)),
+                sl_price=sl_target,
+                tp_price=tp_target,
+                comment=f"FyNex DEMO v{model_version}",
             )
-            self.store.save(pending_pos)
-            if getattr(self.db, "db_path", None):
-                try:
-                    ctx_pre = entry_context if isinstance(entry_context, dict) else {}
-                    error_learning.ErrorLearningStore(self.db.db_path).save_decision_snapshot(
-                        symbol=self.symbol,
-                        timeframe=self.timeframe,
-                        features_row=ctx_pre.get("features"),
-                        macro_snapshot=ctx_pre.get("macro"),
-                        candle_timestamp=ctx_pre.get("candle_timestamp"),
-                        prediction_id=ctx_pre.get("prediction_id"),
-                        order_id=cid,
-                        model_version=model_version,
-                        prob_up=confidence,
-                        extra={
-                            "tp_pct": eff_tp_pct,
-                            "sl_pct": eff_sl_pct,
-                            "amount_usdt": eff_amount_usdt,
-                            "entry_price": current_price,
-                            "mode": self.mode,
-                        },
-                    )
-                except Exception:
-                    pass
-            self._set_order_in_flight(True)
-            try:
-                buy = binance_client.execute_spot_buy(
-                    self.exchange, self.symbol, eff_amount_usdt, client_order_id=cid
-                )
-            finally:
-                self._set_order_in_flight(False)
-
-            if not buy.get("success"):
-                if buy.get("ambiguous_network"):
-                    err_txt = (
-                        f"⚠️ TIMEOUT AMBÍGUO NA COMPRA ({self.symbol} / {self.mode.upper()})\n"
-                        f"Ordem {cid} mantida como PENDING para reconciliação segura.\n"
-                        f"Motivo: {buy.get('message')}"
-                    )
-                    logger.critical("   " + err_txt.replace("\n", " | "))
-                    self.position = pending_pos
-                    alerts.send_alert(err_txt, level="TRADE_FAIL")
-                else:
-                    self.store.delete(self.symbol, self.timeframe, self.mode)
-                    err_txt = (
-                        f"❌ OPERAÇÃO FALHOU NA BINANCE ({self.symbol} / {self.mode.upper()})\n"
-                        f"Motivo: {buy.get('message')}"
-                    )
-                    logger.error("   " + err_txt.replace("\n", " | "))
-                    alerts.send_alert(err_txt, level="TRADE_FAIL")
-                return False
-            entry_price, qty, order_id = buy["price"], buy["quantity"], buy["order_id"]
+            if mt5_res.get("success"):
+                entry_price = float(mt5_res.get("price") or current_price)
+                qty = float(mt5_res.get("lots") or mt5_demo_cfg.get("default_lot", 0.01))
+                order_id = f"MT5_{mt5_res['order_id']}"
+            else:
+                entry_price = current_price
+                qty = eff_amount_usdt / current_price
+                order_id = f"PAPER_{int(parse_utc_str(utc_now_str()).timestamp()) if parse_utc_str(utc_now_str()) else 0}"
         else:
-            if current_price <= 0:
-                return False
             entry_price = current_price
             qty = eff_amount_usdt / current_price
-            order_id = "SIMULATED_" + datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
-            route_mt5_demo, mt5_demo_cfg = mt5_broker.should_route_to_mt5(account_mode="demo")
-            if route_mt5_demo:
-                sl_target = current_price * (1.0 - eff_sl_pct)
-                tp_target = current_price * (1.0 + eff_tp_pct)
-                mt5_res = mt5_broker.execute_mt5_market_order(
-                    symbol=self.symbol,
-                    side="BUY",
-                    volume_lots=float(mt5_demo_cfg.get("default_lot", 0.01)),
-                    sl_price=sl_target,
-                    tp_price=tp_target,
-                    comment=f"FyNex DEMO v{model_version}",
-                )
-                if mt5_res.get("success"):
-                    entry_price = float(mt5_res.get("price") or current_price)
-                    order_id = f"MT5_{mt5_res['order_id']}"
-                    used_mt5_execution = True
-                    logger.info(
-                        f"   🌐 [MT5 DEMO EXECUTADA] Ticket #{mt5_res['order_id']} ({mt5_res.get('mt5_symbol')}) "
-                        f"| Lote {mt5_res.get('lots')} @ {entry_price:,.4f} | SL/TP nativos na corretora"
-                    )
-                else:
-                    logger.warning(f"   ⚠️ [MT5 DEMO] Espelhamento ignorado (seguindo simulado local): {mt5_res.get('message')}")
+            order_id = f"PAPER_{int(parse_utc_str(utc_now_str()).timestamp()) if parse_utc_str(utc_now_str()) else 0}"
 
         self.position = Position(
-            symbol=self.symbol, timeframe=self.timeframe, mode=self.mode,
-            model_version=model_version, entry_time=utc_now_str(),
-            entry_price=entry_price, quantity=qty, order_id=order_id,
+            symbol=self.symbol,
+            timeframe=self.timeframe,
+            mode=self.mode,
+            model_version=model_version,
+            entry_time=utc_now_str(),
+            entry_price=entry_price,
+            quantity=qty,
+            order_id=order_id,
             sl_price=entry_price * (1.0 - eff_sl_pct),
             tp_price=entry_price * (1.0 + eff_tp_pct),
-            base_balance_before=base_before, status="OPEN",
+            oco_list_id="",
+            base_balance_before=0.0,
+            status="OPEN",
         )
-        self._persist()
+        self.store.save(self.position)
 
-        if self.use_exchange_oco and not used_mt5_execution:
-            self._place_oco()
-
-        if getattr(self.db, "db_path", None):
+        if getattr(self.db, "db_path", None) and isinstance(entry_context, dict):
             try:
-                ctx = entry_context if isinstance(entry_context, dict) else {}
-                el_store = error_learning.ErrorLearningStore(self.db.db_path)
-                if self.is_real:
-                    el_store.update_snapshot_order_id(self.symbol, self.timeframe, cid, order_id)
-                else:
-                    el_store.save_decision_snapshot(
-                        symbol=self.symbol,
-                        timeframe=self.timeframe,
-                        features_row=ctx.get("features"),
-                        macro_snapshot=ctx.get("macro"),
-                        candle_timestamp=ctx.get("candle_timestamp"),
-                        prediction_id=ctx.get("prediction_id"),
-                        order_id=order_id,
-                        model_version=model_version,
-                        prob_up=confidence,
-                        extra={
-                            "tp_pct": eff_tp_pct,
-                            "sl_pct": eff_sl_pct,
-                            "amount_usdt": eff_amount_usdt,
-                            "entry_price": entry_price,
-                            "mode": self.mode,
-                        },
-                    )
+                error_learning.ErrorLearningStore(self.db.db_path).save_decision_snapshot(
+                    symbol=self.symbol,
+                    timeframe=self.timeframe,
+                    mode=self.mode,
+                    order_id=order_id,
+                    entry_time=self.position.entry_time,
+                    candle_timestamp=entry_context.get("candle_timestamp"),
+                    params=entry_context,
+                )
             except Exception:
                 pass
 
-        logger.info("   ==================================================")
-        logger.info(f"   🚀 [COMPRA EXECUTADA ({self.mode.upper()})] Ordem {order_id}")
-        logger.info(f"      Entrada: ${entry_price:,.2f} | Qtd líquida: {qty:.6f} | Confiança: {confidence:.1%}")
-        logger.info(f"      Stop Loss: ${self.position.sl_price:,.2f} | Take Profit: ${self.position.tp_price:,.2f}")
-        logger.info("   ==================================================")
-
+        logger.info(
+            f"   🟢 [ENTRADA {self.mode.upper()}] {self.symbol} @ ${entry_price:,.4f} | "
+            f"Qtd={qty:.4f} | TP=${self.position.tp_price:,.4f} | SL=${self.position.sl_price:,.4f}"
+        )
         alerts.send_alert(
             (
-                f"🚀 COMPRA {self.symbol} ({self.mode.upper()})\n"
-                f"Entrada: ${entry_price:,.2f} | Valor: ${eff_amount_usdt:,.2f}\n"
-                f"Take Profit: ${self.position.tp_price:,.2f} (+{eff_tp_pct * 100:.2f}%)\n"
-                f"Stop Loss: ${self.position.sl_price:,.2f} (-{eff_sl_pct * 100:.2f}%)\n"
+                f"🚀 ENTRADA [{self.mode.upper()}] {self.symbol}\n"
+                f"Preço: ${entry_price:,.4f} | Alocação: ${eff_amount_usdt:,.2f}\n"
+                f"Take Profit: ${self.position.tp_price:,.4f} (+{eff_tp_pct * 100:.2f}%)\n"
+                f"Stop Loss: ${self.position.sl_price:,.4f} (-{eff_sl_pct * 100:.2f}%)\n"
                 f"Confiança IA: {confidence:.1%} | Ordem: {order_id}"
             ),
             level="TRADE_ENTRY",
@@ -570,7 +435,56 @@ class PositionManager:
         pos = self.position
         assert pos is not None
 
-        if str(pos.order_id or "").startswith("MT5_"):
+        if self._is_mt5_position(pos) and self.is_real:
+            ticket_str = str(pos.order_id).split("_", 1)[1]
+            if not ticket_str.isdigit():
+                logger.critical(f"   🆘 [MT5] Ticket inválido '{pos.order_id}' — mantendo posição para auditoria manual.")
+                return False
+            self._set_order_in_flight(True)
+            try:
+                from core import mt5 as mt5_broker
+
+                close_res = mt5_broker.close_mt5_position(int(ticket_str))
+            except Exception as mt5_close_err:
+                close_res = {"success": False, "message": str(mt5_close_err)}
+            finally:
+                self._set_order_in_flight(False)
+
+            if close_res.get("success"):
+                final_p = float(close_res.get("close_price") or current_price)
+                self._record_exit(final_p, reason, pos.order_id, pos.quantity)
+                return True
+
+            # Falhou ao fechar: verifica se o ticket ainda existe aberto na corretora antes de apagar localmente
+            still_open = True
+            try:
+                from core import mt5 as mt5_broker
+
+                acct = mt5_broker.get_mt5_account_summary()
+                if acct.get("connected"):
+                    open_tickets = {int(p.get("ticket", 0)) for p in (acct.get("positions") or [])}
+                    still_open = int(ticket_str) in open_tickets
+            except Exception:
+                still_open = True
+
+            if not still_open:
+                logger.info(f"   ✅ [MT5] Ticket #{ticket_str} já encerrado na corretora — sincronizando saída local.")
+                self._record_exit(current_price, f"{reason}_MT5_SYNC", pos.order_id, pos.quantity)
+                return True
+
+            self.consecutive_sell_failures += 1
+            err_msg = close_res.get("message", "Erro desconhecido")
+            logger.critical(
+                f"   🆘 [MT5] Falha ao fechar ticket #{ticket_str} ({self.symbol}): {err_msg}. "
+                "Posição MANTIDA aberta no SQLite para nova tentativa."
+            )
+            alerts.send_alert(
+                f"🆘 FALHA AO FECHAR POSIÇÃO REAL MT5 #{ticket_str} ({self.symbol}): {err_msg}",
+                level="CRITICAL",
+            )
+            return False
+
+        if self._is_mt5_position(pos) and not self.is_real:
             ticket_str = str(pos.order_id).split("_", 1)[1]
             if ticket_str.isdigit():
                 try:
@@ -579,221 +493,73 @@ class PositionManager:
                     close_res = mt5_broker.close_mt5_position(int(ticket_str))
                     if close_res.get("success") and close_res.get("close_price"):
                         current_price = float(close_res["close_price"])
-                except Exception as mt5_close_err:
-                    logger.warning(f"   ⚠️ [MT5] Falha ao fechar ticket #{ticket_str}: {mt5_close_err}")
-            if self.is_real:
-                self._record_exit(current_price, reason, pos.order_id, pos.quantity)
-                return True
-
-        if not self.is_real:
+                except Exception as exc:
+                    logger.warning(f"   ⚠️ [MT5 DEMO] Falha ao fechar ticket #{ticket_str}: {exc}")
             self._record_exit(current_price, reason)
             return True
 
-        had_oco = bool(pos.oco_list_id)
-        self._set_order_in_flight(True)
-        try:
-            if pos.oco_list_id:
-                cancel = binance_client.cancel_oco(self.exchange, self.symbol, pos.oco_list_id)
-                if not cancel.get("success"):
-                    status = binance_client.get_oco_status(self.exchange, self.symbol, pos.oco_list_id)
-                    if status.get("success") and status.get("filled"):
-                        self._record_exit(status["price"], status["reason"], status["order_id"], status["quantity"])
-                        return True
-                    if not (status.get("success") and status.get("list_status") != "EXECUTING"):
-                        logger.critical("   🆘 Não foi possível cancelar a OCO; a venda será tentada no próximo ciclo.")
-                        return False
-                pos.oco_list_id = ""
-                self._persist()
+        self._record_exit(current_price, reason)
+        return True
 
-            sell = binance_client.execute_spot_sell_with_retry(self.exchange, self.symbol, pos.quantity)
-            if not sell.get("success"):
-                self.consecutive_sell_failures += 1
-                err_msg = (
-                    f"🆘 [VENDA FALHOU] {sell.get('message')} | A posição CONTINUA ABERTA e será tentada "
-                    f"novamente (falhas consecutivas: {self.consecutive_sell_failures}). Verifique a conta Binance!"
-                )
-                logger.critical("   " + err_msg)
-                if had_oco and self.use_exchange_oco:
-                    logger.warning("   🛡️ Recolocando OCO de proteção após falha na venda...")
-                    self._place_oco()
-                alerts.send_alert(err_msg, level="CRITICAL")
-                return False
-
-            sell_fee_usd = 0.0
-            raw_sell = sell.get("raw_order")
-            if isinstance(raw_sell, dict):
-                quote = self.symbol.split("/")[1] if "/" in self.symbol else "USDT"
-                sell_fee_usd = binance_client.quote_fee_from_order(raw_sell, quote)
-            self._record_exit(sell["price"], reason, sell["order_id"], sell["quantity"], fee_usd=sell_fee_usd)
-            return True
-        finally:
-            self._set_order_in_flight(False)
-
-    @staticmethod
-    def _timeframe_seconds(timeframe: str) -> int:
-        return timeframe_to_seconds(timeframe)
-
-    def _is_time_barrier_expired(self, pos: Position, now_utc: Optional[datetime] = None) -> bool:
-        if not self.horizon_candles or self.horizon_candles <= 0:
-            return False
-        entry_dt = parse_utc_str(pos.entry_time)
-        if entry_dt is None:
-            return False
-        now_dt = now_utc or datetime.now(timezone.utc)
-        max_seconds = self.horizon_candles * self._timeframe_seconds(self.timeframe)
-        return (now_dt - entry_dt).total_seconds() >= max_seconds
-
-    def _apply_profit_protection(self, high_check: float, current_price: float) -> bool:
+    def _apply_profit_protection(self, current_price: float) -> None:
         pos = self.position
-        if not pos:
-            return False
-
-        is_real_oco = bool(self.is_real and pos.oco_list_id)
-        decision = compute_profit_protection_stop(
+        if pos is None or current_price <= 0:
+            return
+        new_sl, stage = compute_profit_protection_stop(
             entry_price=pos.entry_price,
-            tp_price=pos.tp_price,
-            current_sl=pos.sl_price,
-            high_check=high_check,
             current_price=current_price,
-            is_real_with_oco=is_real_oco,
+            current_sl=pos.sl_price,
+            tp_price=pos.tp_price,
         )
-        if not decision.should_update:
-            return False
+        if new_sl is None or stage is None:
+            return
+        pos.sl_price = new_sl
+        self.store.save(pos)
+        logger.info(f"   🛡️ [PROTEÇÃO {stage}] {self.symbol} SL elevado para ${new_sl:,.4f} (preço atual ${current_price:,.4f})")
 
-        if is_real_oco:
-            self._set_order_in_flight(True)
-            try:
-                cancel = binance_client.cancel_oco(self.exchange, self.symbol, pos.oco_list_id)
-                if not cancel.get("success"):
-                    st = binance_client.get_oco_status(self.exchange, self.symbol, pos.oco_list_id)
-                    if st.get("success") and st.get("filled"):
-                        self._record_exit(st["price"], st["reason"], st["order_id"], st["quantity"])
-                        return True
-                    return False
-                pos.oco_list_id = ""
-                pos.sl_price = decision.new_sl
-                self._persist()
-                logger.info(
-                    f"   🛡️ [PROTEÇÃO DE LUCRO REAL] OCO atualizada: novo Stop ${pos.sl_price:,.2f} "
-                    f"(progresso {decision.progress * 100:.0f}% até o TP ${pos.tp_price:,.2f})."
-                )
-                self._place_oco()
-            finally:
-                self._set_order_in_flight(False)
-            return False
+    def check_exits(self, current_price: float, tf_seconds: int = 0) -> Optional[str]:
+        if not self.in_position:
+            return None
+        pos = self.position
+        assert pos is not None
 
-        pos.sl_price = decision.new_sl
-        self._persist()
-        if str(pos.order_id or "").startswith("MT5_"):
+        if self._is_mt5_position(pos) and self.is_real:
+            # Verifica se SL/TP nativo já encerrou a posição na corretora
             ticket_str = str(pos.order_id).split("_", 1)[1]
             if ticket_str.isdigit():
                 try:
                     from core import mt5 as mt5_broker
 
-                    mt5_broker.modify_mt5_position_sl_tp(int(ticket_str), sl_price=pos.sl_price, tp_price=pos.tp_price)
+                    acct = mt5_broker.get_mt5_account_summary()
+                    if acct.get("connected"):
+                        open_tickets = {int(p.get("ticket", 0)) for p in (acct.get("positions") or [])}
+                        if int(ticket_str) not in open_tickets:
+                            self._record_exit(current_price, "MT5_SL_TP", pos.order_id, pos.quantity)
+                            return "MT5_SL_TP"
                 except Exception:
                     pass
-        logger.info(
-            f"   🛡️ [PROTEÇÃO DE LUCRO] Stop ajustado para ${pos.sl_price:,.2f} "
-            f"(progresso {decision.progress * 100:.0f}% até o TP ${pos.tp_price:,.2f})."
-        )
-        return False
 
-    def check_exits(
-        self,
-        current_price: float,
-        candle_high: Optional[float] = None,
-        candle_low: Optional[float] = None,
-        now_utc: Optional[datetime] = None,
-        candle_open_ts_ms: Optional[int] = None,
-    ) -> None:
-        if not self.in_position:
-            return
-        pos = self.position
-        assert pos is not None
-
-        if self.is_real and pos.status == "PENDING":
-            self.restore()
-            if not self.in_position or (self.position and self.position.status == "PENDING"):
-                return
-            pos = self.position
-            assert pos is not None
-
-        use_hl = True
-        if candle_open_ts_ms is not None and pos.entry_time:
-            entry_dt = parse_utc_str(pos.entry_time)
-            if entry_dt is not None and candle_open_ts_ms < int(entry_dt.timestamp() * 1000):
-                use_hl = False
-
-        low_check = min(current_price, candle_low) if (use_hl and candle_low is not None) else current_price
-        high_check = max(current_price, candle_high) if (use_hl and candle_high is not None) else current_price
-
-        if self.is_real and pos.oco_list_id:
-            status = binance_client.get_oco_status(self.exchange, self.symbol, pos.oco_list_id)
-            if status.get("success"):
-                if status.get("filled"):
-                    filled_qty = float(status.get("quantity") or pos.quantity)
-                    rem_qty = max(0.0, pos.quantity - filled_qty)
-                    is_partial = bool(status.get("partially_filled")) and rem_qty > pos.quantity * 0.02
-                    self._record_exit(
-                        status["price"],
-                        status["reason"],
-                        status["order_id"],
-                        filled_qty,
-                        fee_usd=float(status.get("fee_usd") or 0.0),
-                        clear_position=not is_partial,
-                    )
-                    if is_partial:
-                        pos.quantity = rem_qty
-                        pos.oco_list_id = ""
-                        self._persist()
-                        if self.use_exchange_oco:
-                            self._place_oco()
-                    return
-                if status.get("list_status") != "EXECUTING":
-                    logger.warning(
-                        f"   OCO {pos.oco_list_id} não está mais ativa ({status.get('list_status')}). "
-                        f"Assumindo gestão de SL/TP pelo robô."
-                    )
-                    pos.oco_list_id = ""
-                    self._persist()
-                elif current_price <= pos.sl_price * (1.0 - STOP_FALLBACK_EXTRA_PCT):
-                    logger.warning("   O preço ultrapassou o stop-limit sem execução. Saída a mercado (fallback).")
-                    self.close("STOP_LOSS_FALLBACK", current_price)
-                    return
-                elif self._is_time_barrier_expired(pos, now_utc=now_utc):
-                    logger.info(
-                        f"   ⏱️ Barreira de tempo atingida ({self.horizon_candles} candles). Cancelando OCO e encerrando."
-                    )
-                    self.close("TIME_BARRIER", current_price)
-                    return
-                else:
-                    self._apply_profit_protection(high_check, current_price)
-                    return
-            else:
-                logger.warning(f"   Falha ao consultar OCO: {status.get('message')}")
-                return
-
-        # Avalia SL/TP com o stop vigente ANTES de subir o stop (evita look-ahead intra-candle com pavio passado)
-        if low_check <= pos.sl_price:
-            exit_reason = "TRAILING_PROFIT" if pos.sl_price > pos.entry_price else "STOP_LOSS"
-            self.close(exit_reason, min(current_price, pos.sl_price))
-            return
-        if high_check >= pos.tp_price:
-            self.close("TAKE_PROFIT", pos.tp_price)
-            return
-
-        if self._apply_profit_protection(high_check, current_price):
-            return
+        self._apply_profit_protection(current_price)
 
         if current_price <= pos.sl_price:
-            exit_reason = "TRAILING_PROFIT" if pos.sl_price > pos.entry_price else "STOP_LOSS"
-            self.close(exit_reason, min(current_price, pos.sl_price))
-        elif self._is_time_barrier_expired(pos, now_utc=now_utc):
-            self.close("TIME_BARRIER", current_price)
+            reason = "TRAILING_STOP" if pos.sl_price > pos.entry_price * 1.0005 else (
+                "BREAKEVEN" if pos.sl_price >= pos.entry_price else "STOP_LOSS"
+            )
+            if self.close(reason, current_price):
+                return reason
+            return None
 
-    def status_label(self) -> str:
-        if not self.position:
-            return "FORA (Aguardando)"
-        oco_tag = " [OCO]" if self.position.oco_list_id else ""
-        return f"COMPRADO @ ${self.position.entry_price:,.2f} ({self.mode.upper()}){oco_tag}"
+        if current_price >= pos.tp_price:
+            if self.close("TAKE_PROFIT", current_price):
+                return "TAKE_PROFIT"
+            return None
+
+        if self.horizon_candles > 0 and tf_seconds > 0:
+            entry_dt = parse_utc_str(pos.entry_time)
+            now_dt = parse_utc_str(utc_now_str())
+            if entry_dt is not None and now_dt is not None:
+                elapsed_sec = (now_dt - entry_dt).total_seconds()
+                if elapsed_sec >= (self.horizon_candles * tf_seconds):
+                    if self.close("TIME_BARRIER", current_price):
+                        return "TIME_BARRIER"
+        return None
