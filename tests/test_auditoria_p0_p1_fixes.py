@@ -15,7 +15,7 @@ from core.markets.xtb_desk import XTBDeskStore
 from core.mt5 import client as mt5_client
 from core.trading.position_manager import PositionManager
 from core.trading.risk import RiskManager
-from core.trading.store import Position, PositionStore
+from core.trading.store import Position
 from train_ai import _resolve_transaction_costs
 
 

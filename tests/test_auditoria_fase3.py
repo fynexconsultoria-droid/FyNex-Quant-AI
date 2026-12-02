@@ -4,7 +4,6 @@ Testes da Auditoria - Fase 3 (Versionamento de modelos: A3).
 
 import os
 import sys
-import json
 from sklearn.ensemble import RandomForestClassifier
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))

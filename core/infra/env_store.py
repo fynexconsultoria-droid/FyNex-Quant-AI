@@ -2,7 +2,7 @@
 Gerenciamento Atômico de `.env` e Higienização de Segredos (FyNex Quant AI)
 ===========================================================================
 Centraliza leitura, escrita atômica (.tmp + fsync + os.replace) sob lock global
-e mascaramento/scrubbing de credenciais (Binance, Telegram e CallMeBot),
+e mascaramento/scrubbing de credenciais (Exness MT5, Telegram e CallMeBot),
 evitando corridas entre módulos que atualizam o `.env`.
 """
 

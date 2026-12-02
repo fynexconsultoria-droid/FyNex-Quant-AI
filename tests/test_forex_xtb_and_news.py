@@ -257,7 +257,6 @@ def test_dashboard_xtb_forex_and_news_endpoints(tmp_path, monkeypatch):
 # ----------------------------------------- 5. Operador Autônomo de Forex (Horário + Melhores Oportunidades)
 def test_forex_market_hours_and_autonomous_trader(tmp_path, monkeypatch):
     from datetime import datetime, timezone
-    import numpy as np
     from core import forex_ai_trader
 
     # Sábado -> fechado | Domingo 15h UTC -> fechado | Quarta 14h UTC -> aberto | Sexta 22h UTC -> fechado

@@ -11,8 +11,6 @@ from __future__ import annotations
 import html
 import logging
 import re
-import threading
-import time
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET

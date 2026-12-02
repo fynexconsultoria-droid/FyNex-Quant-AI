@@ -9,7 +9,7 @@ explícita do administrador:
    comandos `/aprovar <id>` / `/rejeitar <id>`) e/ou WhatsApp CallMeBot.
 4. Enquanto aguarda aprovação, a IA NÃO trava e continua buscando novas oportunidades.
 5. Ao aprovar (pelo painel `/live` ou pelo Telegram autorizado do administrador),
-   executa a ordem real na Binance Spot com proteção OCO de forma atômica e idempotente.
+   executa a ordem real na corretora Exness MT5 com SL/TP nativos de forma atômica e idempotente.
 """
 
 from __future__ import annotations
@@ -17,10 +17,8 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
 import re
 import sqlite3
-import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List, Optional, Tuple

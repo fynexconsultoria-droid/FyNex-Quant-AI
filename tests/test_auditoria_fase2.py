@@ -16,7 +16,6 @@ sys.path.insert(0, ROOT)
 import trading_bot as tb  # noqa: E402
 import position_manager as pm  # noqa: E402
 from strategy_config import get_strategy_profile, resolve_barriers  # noqa: E402
-from backtest import run_walk_forward_backtest  # noqa: E402
 
 
 def test_strategy_profile_and_atr_barriers():

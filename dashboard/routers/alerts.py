@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import sys
 
 from fastapi import APIRouter, Depends, HTTPException
 
 import alerts
-from core.logging_setup import DEFAULT_DB_PATH
 from dashboard.schemas import WhatsAppConfigPayload
 from dashboard.security import require_csrf
 from dashboard.services.runtime import get_db_path as _db_path

@@ -1,7 +1,7 @@
 """
 Catálogo Unificado de Instrumentos Financeiros (FyNex Quant AI)
 ===============================================================
-Define metadados de Cripto Spot (Binance), Forex, Metais/Commodities e Índices
+Define metadados de Cripto, Ações EUA (Exness), Forex, Metais/Commodities e Índices
 usados tanto pelo feed de cotações quanto pela mesa XTB e dashboard.
 """
 

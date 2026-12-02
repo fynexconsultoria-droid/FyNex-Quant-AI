@@ -1,7 +1,7 @@
 /* FyNex Quant AI — Modular Stylesheet Manifest (9 consolidated layers) */
 @import url("/static/css/tokens.css");
 @import url("/static/css/base.css");
-@import url("/static/css/modal_binance.css");
+@import url("/static/css/modal_broker.css");
 @import url("/static/css/view_terminal.css");
 @import url("/static/css/view_ai.css");
 @import url("/static/css/components.css");

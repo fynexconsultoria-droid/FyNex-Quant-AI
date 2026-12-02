@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import sys
 import threading
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 import alerts
 from core import forex_ai_trader, forex_market, macro_intelligence, stock_ai_trader, xtb_copilot
-from core.logging_setup import DEFAULT_DB_PATH
 from dashboard.schemas import CopilotStatusPayload, TelegramConfigPayload, XTBOrderPayload
 from dashboard.security import require_csrf
 from dashboard.services.runtime import get_db_path as _db_path

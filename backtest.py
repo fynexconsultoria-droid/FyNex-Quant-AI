@@ -5,7 +5,7 @@ Simula a estratégia quantitativa do robô sobre o histórico de candles com rig
 - Sem look-ahead bias: treina apenas com dados passados com purge entre treino e teste.
 - Usa máxima (high) e mínima (low) de cada candle para disparar Stop Loss e Take Profit.
 - Em caso de toque simultâneo no mesmo candle, assume conservadoramente Stop Loss primeiro.
-- Inclui taxa Spot da Binance (0.1%/lado) e slippage (0.02%/lado).
+- Inclui taxa/spread configurável (0.1%/lado cripto ou spread real por classe) e slippage (0.02%/lado).
 - Calcula métricas institucionais: retorno líquido, Win Rate, Profit Factor, Max Drawdown e Sharpe.
 """
 
@@ -22,11 +22,9 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from core.database import TradingDatabase, timeframe_to_seconds  # noqa: E402
-from core.market_data import get_latest_contiguous_segment  # noqa: E402
 from core.ml import (  # noqa: E402
     InsufficientLabelsError,
     build_features,
-    create_target,
     predict_signal,
     train_model,
 )

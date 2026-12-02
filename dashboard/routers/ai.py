@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import re
-import sys
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from core import ai_chat, error_learning, macro_intelligence
-from core.logging_setup import DEFAULT_DB_PATH
 from dashboard.schemas import (
     OPERATIONAL_TIMEFRAME_PATTERN,
     SYMBOL_PATTERN,

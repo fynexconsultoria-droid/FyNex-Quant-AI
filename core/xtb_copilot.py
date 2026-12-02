@@ -8,7 +8,6 @@ no formato da xStation 5, reutilizando `core.notifications.telegram` e `core.inf
 from __future__ import annotations
 
 import logging
-import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone

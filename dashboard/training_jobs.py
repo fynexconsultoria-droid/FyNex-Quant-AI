@@ -275,8 +275,7 @@ def _run_ai_training_job(
     try:
         db = TradingDatabase(db_path=db_path)
         if not offline:
-            from core import forex_market
-            src_label = "Yahoo Finance (Forex/XTB)" if forex_market.is_forex_symbol(symbol) else "Binance"
+            src_label = "Yahoo Finance / Exness MT5"
             _set_train_state(
                 stage=f"[{trigger_tag}] Baixando histórico de {symbol} via {src_label} para o SQLite...",
                 progress_pct=15,

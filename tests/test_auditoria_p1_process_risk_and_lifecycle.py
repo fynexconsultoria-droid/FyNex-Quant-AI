@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import os
 from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
-import pytest
 
 import reiniciar_sistema
 from core import entry_guard

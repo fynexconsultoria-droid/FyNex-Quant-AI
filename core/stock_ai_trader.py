@@ -426,6 +426,13 @@ class StockAITrader:
             meta = self.model_storage.load_metadata(symbol, timeframe)
             if not meta:
                 return None, None
+            val = meta.get("validation") if isinstance(meta.get("validation"), dict) else None
+            if val:
+                buy_sig = int(val.get("buy_signals", 0) or 0)
+                sim_pnl = float(val.get("sim_pnl_pct", 0.0) or 0.0)
+                pf = float(val.get("profit_factor", 0.0) or 0.0)
+                if buy_sig >= 10 and sim_pnl < -5.0 and pf < 0.90:
+                    return None, None
             disk_ver = int(meta.get("version", 0) or 0)
             cache_key = (symbol, timeframe)
             with self._ml_cache_lock:

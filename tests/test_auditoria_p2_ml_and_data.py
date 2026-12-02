@@ -160,3 +160,46 @@ def test_m10_scrub_secrets_redacts_passwords():
     cleaned = scrub_secrets(raw)
     assert "MySuperSecret99" not in cleaned
     assert "TopSecret123" not in cleaned
+
+
+def test_high_potential_forex_sniper_filter_and_priority(tmp_path):
+    from core import forex_ai_trader
+
+    # No perfil padrão (>= 75), Forex exige score sniper >= 90 e ADX >= 22,
+    # enquanto Commodities/Índices mantêm min_score (78) e ganham prioridade no ranking.
+    trader_default = forex_ai_trader.ForexAITrader(db_path=str(tmp_path / "hp.db"))
+    assert trader_default.min_score == 78.0
+    assert trader_default.forex_min_score >= 90.0
+    assert trader_default.forex_min_adx >= 22.0
+    assert "XAU/USD" in forex_ai_trader.FOREX_AI_PAIRS[:6]
+    assert "US100/USD" in forex_ai_trader.FOREX_AI_PAIRS[:6]
+
+    # Com min_score explícito baixo (< 75), respeita o parâmetro do chamador.
+    trader_custom = forex_ai_trader.ForexAITrader(db_path=str(tmp_path / "hp2.db"), min_score=65.0)
+    assert trader_custom.forex_min_score == 65.0
+
+
+def test_live_opportunity_scanner_runs_without_ccxt_exchange(monkeypatch):
+    from core.bot import live_proposal_pipeline
+
+    assert "XAU/USD" in live_proposal_pipeline.LIVE_OPPORTUNITY_CRYPTO_PAIRS
+    assert "US500/USD" in live_proposal_pipeline.LIVE_OPPORTUNITY_CRYPTO_PAIRS
+
+    checked = []
+
+    class _DummyStorage:
+        def load_live_champion_model(self, sym, tf, allow_fallback_to_latest=False):
+            checked.append((sym, tf))
+            return None
+
+    class _DummyRunner:
+        symbol = "BTC/USDT"
+        timeframe = "1h"
+        exchange = None
+        positions = object()
+        model_storage = _DummyStorage()
+
+    live_proposal_pipeline.scan_additional_live_opportunities(_DummyRunner())
+    # Mesmo com exchange=None (modo Exness MT5 / Yahoo Finance), deve varrer o universo multi-ativos
+    assert len(checked) >= 5
+    assert ("XAU/USD", "1h") in checked

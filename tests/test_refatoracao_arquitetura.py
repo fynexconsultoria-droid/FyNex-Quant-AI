@@ -11,7 +11,6 @@ from __future__ import annotations
 import math
 import os
 import re
-import time
 
 import pytest
 
@@ -233,7 +232,7 @@ def test_forex_anti_correlation_sl_cooldown_and_xtb_breakeven(tmp_path):
 
     # 3. Proteção automática de Breakeven na mesa XTB em >= 60% do alvo TP
     store = forex_market.XTBDeskStore(db_path=str(tmp_path / "xtb_be.db"))
-    pos = store.open_position(
+    store.open_position(
         symbol="EUR/USD", side="BUY", lots=0.10, leverage=20,
         sl_price=1.0900, tp_price=1.1100,
         quote_override={"price": 1.1000, "bid": 1.0999, "ask": 1.1000},

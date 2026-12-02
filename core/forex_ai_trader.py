@@ -17,7 +17,6 @@ import logging
 import math
 import os
 import threading
-import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -37,20 +36,24 @@ logger = logging.getLogger("QuantTradingBot")
 _FOREX_CYCLE_LOCK = threading.Lock()
 
 FOREX_AI_PAIRS: Tuple[str, ...] = (
-    # Moedas (Forex)
+    # Prioridade 1 — Metais Preciosos, Energia & Índices (maior potencial direcional)
+    "XAU/USD",
+    "XAG/USD",
+    "OIL/USD",
+    "COPPER/USD",
+    "US500/USD",
+    "US100/USD",
+    # Prioridade 2 — Moedas (Forex — filtro sniper endurecido para evitar ruído lateral)
     "EUR/USD",
     "GBP/USD",
     "USD/JPY",
     "USD/BRL",
     "AUD/USD",
     "USD/CHF",
-    # Metais Preciosos, Energia, Terras Raras & Índices
-    "XAU/USD",
-    "XAG/USD",
-    "OIL/USD",
-    "COPPER/USD",
-    "US500/USD",
 )
+
+HIGH_POTENTIAL_MACRO_CATEGORIES: Tuple[str, ...] = ("commodities", "indices")
+STRICT_FOREX_CATEGORY: str = "forex"
 
 
 def _us_eastern_dt(dt_utc: datetime) -> datetime:
@@ -244,7 +247,6 @@ def evaluate_forex_opportunity(
                 p_up = float(predict_prob_up(ml_model, X_last))
                 if math.isfinite(p_up):
                     ml_prob_up = round(p_up, 4)
-                    p_down = 1.0 - p_up
                     if p_up >= 0.50:
                         buy_pts += 12.0
                         sell_pts -= 12.0
@@ -278,10 +280,30 @@ def evaluate_forex_opportunity(
         score = round(max(0.0, min(100.0, sell_pts)), 1)
         reasons = sell_reasons
 
+    inst_meta = forex_market.MARKET_INSTRUMENTS.get((symbol or "").upper(), {})
+    asset_category = str(inst_meta.get("category", "forex") or "forex").lower()
+    # Ranking de potencial ajustado por qualidade: prioriza ativos com tendência limpa (ADX),
+    # confluência ML alinhada e melhor relação retorno/ruído (Commodities/Índices > Forex lateral).
+    potential_score = float(score)
+    if asset_category in HIGH_POTENTIAL_MACRO_CATEGORIES:
+        potential_score += 5.0
+    if adx >= 0.25:
+        potential_score += 4.0
+    if ml_prob_up is not None:
+        if side == "BUY" and ml_prob_up >= 0.55:
+            potential_score += 6.0
+        elif side == "BUY" and ml_prob_up <= 0.30:
+            potential_score -= 8.0
+    if 0.0025 <= atr_pct <= 0.0120:
+        potential_score += 3.0
+    potential_score = round(max(0.0, min(115.0, potential_score)), 1)
+
     return {
         "symbol": symbol,
+        "category": asset_category,
         "side": side,
         "score": score,
+        "potential_score": potential_score,
         "close": close_price,
         "atr_pct": atr_pct,
         "rsi_14": round(rsi, 1),
@@ -308,6 +330,8 @@ class ForexAITrader:
         db_path: str,
         pairs: Tuple[str, ...] = FOREX_AI_PAIRS,
         min_score: float = 78.0,
+        forex_min_score: Optional[float] = None,
+        forex_min_adx: float = 22.0,
         max_open_forex_positions: int = 2,
         leverage: int = 20,
         sl_cooldown_hours: float = 4.0,
@@ -318,7 +342,17 @@ class ForexAITrader:
     ):
         self.db_path = db_path
         self.pairs = pairs
-        self.min_score = min_score
+        self.min_score = float(min_score)
+        # Pares Forex (moedas) historicamente geram mais ruído lateral em 1h;
+        # no perfil padrão (>= 75), exige convicção sniper (>= 90) e ADX >= 22,
+        # liberando o foco de capital para Commodities e Índices de maior potencial.
+        if forex_min_score is not None:
+            self.forex_min_score = float(forex_min_score)
+        elif self.min_score >= 75.0:
+            self.forex_min_score = max(self.min_score + 12.0, 90.0)
+        else:
+            self.forex_min_score = self.min_score
+        self.forex_min_adx = float(forex_min_adx) if self.min_score >= 75.0 else 0.0
         self.max_open_forex_positions = max_open_forex_positions
         self.leverage = leverage
         self.sl_cooldown_hours = max(0.0, float(sl_cooldown_hours))
@@ -345,6 +379,13 @@ class ForexAITrader:
             meta = self.model_storage.load_metadata(symbol, "1h")
             if not meta:
                 return None, None
+            val = meta.get("validation") if isinstance(meta.get("validation"), dict) else None
+            if val:
+                buy_sig = int(val.get("buy_signals", 0) or 0)
+                sim_pnl = float(val.get("sim_pnl_pct", 0.0) or 0.0)
+                pf = float(val.get("profit_factor", 0.0) or 0.0)
+                if buy_sig >= 10 and sim_pnl < -5.0 and pf < 0.90:
+                    return None, None
             disk_ver = int(meta.get("version", 0) or 0)
             with self._ml_cache_lock:
                 cached = self._ml_cache.get(symbol)
@@ -497,7 +538,10 @@ class ForexAITrader:
                     if opp is not None:
                         opportunities.append(opp)
 
-        opportunities.sort(key=lambda x: x.get("score", 0.0), reverse=True)
+        opportunities.sort(
+            key=lambda x: (x.get("potential_score", x.get("score", 0.0)), x.get("score", 0.0)),
+            reverse=True,
+        )
         last_action = None
         open_forex_count = len(open_forex)
 
@@ -522,10 +566,19 @@ class ForexAITrader:
             for best in opportunities:
                 if best["side"] not in ("BUY", "SELL"):
                     continue
-                if best["score"] < self.min_score:
-                    break
-
                 sym = best["symbol"]
+                inst = forex_market.MARKET_INSTRUMENTS.get(sym, {})
+                cat = str(best.get("category") or inst.get("category") or "forex").lower()
+                required_score = self.forex_min_score if cat == STRICT_FOREX_CATEGORY else self.min_score
+                if float(best.get("score", 0.0)) < required_score:
+                    continue
+                if cat == STRICT_FOREX_CATEGORY and self.forex_min_adx > 0.0:
+                    if float(best.get("adx_14") or 0.0) < self.forex_min_adx:
+                        logger.info(
+                            f"🛡️ [FOREX SNIPER] {sym} ignorado: ADX {best.get('adx_14', 0):.1f} < {self.forex_min_adx:.0f} "
+                            f"(priorizando ativos com tendência forte)."
+                        )
+                        continue
                 if self._is_symbol_in_sl_cooldown(sym, recent_xtb_trades, now_dt_utc):
                     logger.info(f"🛡️ [FOREX IA COOLDOWN] {sym} em resfriamento pós-Stop Loss ({self.sl_cooldown_hours:.0f}h) — entrada ignorada.")
                     continue
@@ -534,7 +587,6 @@ class ForexAITrader:
                     logger.info(f"🛡️ [FOREX IA ANTI-CORRELAÇÃO] {sym} ({best['side']} -> {cand_usd_bias}) bloqueado: já há exposição ativa nessa direção do USD.")
                     continue
 
-                inst = forex_market.MARKET_INSTRUMENTS.get(sym, {})
                 decimals = int(inst.get("decimals", 5))
                 atr_pct = _safe_float(best.get("atr_pct"), 0.003) or 0.003
                 # TP/SL calibrados com folga contra ruído de 1h (R:R 1.5:1)
@@ -559,9 +611,8 @@ class ForexAITrader:
                     eff_lev = min(self.leverage, int(inst.get("max_leverage", 30)))
 
                     # Sempre registra sinal pronto no Copiloto XTB (notificação unificada feita abaixo via alerts.send_alert)
-                    copilot_sig: Optional[Dict[str, Any]] = None
                     try:
-                        copilot_sig = self.copilot.record_signal(
+                        self.copilot.record_signal(
                             symbol=sym,
                             side=best["side"],
                             score=best["score"],

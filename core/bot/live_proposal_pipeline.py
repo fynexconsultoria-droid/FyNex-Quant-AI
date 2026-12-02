@@ -21,7 +21,21 @@ from core.market_data import fetch_live_ohlcv
 from core.ml import build_features, predict_signal
 from strategy_config import is_operational_timeframe, resolve_barriers
 
-LIVE_OPPORTUNITY_CRYPTO_PAIRS = ("AAPL/USD", "NVDA/USD", "MSFT/USD", "TSLA/USD", "BTC/USDT")
+LIVE_OPPORTUNITY_CRYPTO_PAIRS = (
+    "MA/USD",
+    "GOOGL/USD",
+    "TSLA/USD",
+    "XAU/USD",
+    "US500/USD",
+    "US100/USD",
+    "OIL/USD",
+    "AAPL/USD",
+    "NVDA/USD",
+    "MSFT/USD",
+    "AMZN/USD",
+    "META/USD",
+    "BTC/USDT",
+)
 
 
 def is_live_auto_execute_enabled(env_path: Optional[str] = None) -> bool:
@@ -216,9 +230,13 @@ def submit_live_proposal(
 
 
 def scan_additional_live_opportunities(runner: Any) -> None:
-    """Busca continuamente oportunidades em outros pares cripto (>= 1h) na Conta Real."""
-    if not is_operational_timeframe(runner.timeframe) or runner.exchange is None or runner.positions is None:
+    """
+    Busca continuamente as melhores oportunidades de maior potencial multi-ativo (>= 1h)
+    na Conta Real, ranqueando candidatos com modelo Campeão validado por expectativa de retorno.
+    """
+    if not is_operational_timeframe(runner.timeframe) or runner.positions is None:
         return
+    ranked_candidates = []
     for cand_sym in LIVE_OPPORTUNITY_CRYPTO_PAIRS:
         if cand_sym == runner.symbol:
             continue
@@ -253,6 +271,18 @@ def scan_additional_live_opportunities(runner: Any) -> None:
             cur_atr = feat_dict.get("atr_pct")
             dyn_tp, dyn_sl = resolve_barriers(runner.profile, atr_pct=float(cur_atr) if cur_atr is not None else None)
             cand_metrics = getattr(cand_model, "validation_metrics_", None)
+            rr_ratio = dyn_tp / max(dyn_sl, 1e-6)
+            pf_bonus = min(2.0, float((cand_metrics or {}).get("profit_factor", 1.0) or 1.0))
+            expected_score = prob_up * rr_ratio * (0.7 + 0.3 * pf_bonus)
+            ranked_candidates.append(
+                (expected_score, cand_sym, cand_ver, prob_up, cur_p, dyn_tp, dyn_sl, feat_dict, cand_metrics)
+            )
+        except Exception as err:
+            logger.debug(f"[SCANNER CONTA REAL] {cand_sym} ignorado: {err}")
+
+    ranked_candidates.sort(key=lambda item: item[0], reverse=True)
+    for _score, cand_sym, cand_ver, prob_up, cur_p, dyn_tp, dyn_sl, feat_dict, cand_metrics in ranked_candidates:
+        try:
             submit_live_proposal(
                 runner,
                 symbol=cand_sym,
@@ -266,9 +296,9 @@ def scan_additional_live_opportunities(runner: Any) -> None:
                 fallback_base_amount=runner.positions.trade_amount_usdt,
                 champion_metrics=cand_metrics if isinstance(cand_metrics, dict) else None,
                 reason_builder=lambda pot_p, mic_s, v=cand_ver, p=prob_up: (
-                    f"{pot_p}Scanner contínuo Conta Real • Campeão v{v} ({p:.1%}){mic_s}"
+                    f"{pot_p}Scanner Multi-Ativos Alto Potencial • Campeão v{v} ({p:.1%}){mic_s}"
                 ),
                 log_events=False,
             )
         except Exception as err:
-            logger.debug(f"[SCANNER CONTA REAL] {cand_sym} ignorado: {err}")
+            logger.debug(f"[SCANNER CONTA REAL] Falha ao submeter {cand_sym}: {err}")

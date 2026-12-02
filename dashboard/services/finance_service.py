@@ -544,7 +544,7 @@ def _build_calendar_35d(all_trades: List[Dict[str, Any]], now: datetime) -> List
             "date": (d := today_utc - timedelta(days=offset)).strftime("%Y-%m-%d"),
             "day_label": d.strftime("%d/%m"),
             "weekday": d.weekday(),
-            **(info := daily_cal.get(d.strftime("%Y-%m-%d"), {"pnl_usd": 0.0, "trades": 0, "wins": 0})),
+            **daily_cal.get(d.strftime("%Y-%m-%d"), {"pnl_usd": 0.0, "trades": 0, "wins": 0}),
         }
         for offset in range(34, -1, -1)
     ]

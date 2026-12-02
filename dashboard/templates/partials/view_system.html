@@ -1,8 +1,8 @@
         <section class="view-section" id="view-system">
           <div class="view-header">
             <div>
-              <h2>Console do Robô & Diagnóstico de Conexões</h2>
-              <p class="view-subtitle">Telemetria da API Binance (latência, failover de mirrors, sincronismo de relógio) e logs em tempo real</p>
+              <h2>Console do Robô &amp; Diagnóstico de Conexões</h2>
+              <p class="view-subtitle">Telemetria da corretora Exness MT5 &amp; feed de cotações (latência, status do terminal, sincronismo) e logs em tempo real</p>
             </div>
             <div style="display: flex; gap: 0.6rem; flex-wrap: wrap;">
               <button type="button" class="btn btn-binance" id="btnOpenBrokerFromSystem">⚙️ Trocar / Configurar Conta MT5</button>
@@ -13,7 +13,7 @@
           <section class="kpi-grid">
             <div class="card kpi-card">
               <div class="kpi-header">
-                <span class="kpi-title">Status & Latência Binance</span>
+                <span class="kpi-title">Status &amp; Latência Corretora</span>
                 <span class="kpi-icon">📡</span>
               </div>
               <div class="kpi-value" id="sysHealthLatency">-- ms</div>
@@ -26,15 +26,15 @@
                 <span class="kpi-icon">⏱️</span>
               </div>
               <div class="kpi-value" id="sysClockDrift">-- ms</div>
-              <div class="kpi-subtext"><span class="subtext-muted" id="sysClockNote">Tolerância Binance: ±5000 ms</span></div>
+              <div class="kpi-subtext"><span class="subtext-muted" id="sysClockNote">Tolerância de sincronismo: ±5000 ms</span></div>
             </div>
 
             <div class="card kpi-card">
               <div class="kpi-header">
-                <span class="kpi-title">Mirror Ativo</span>
+                <span class="kpi-title">Servidor / Feed Ativo</span>
                 <span class="kpi-icon">🌐</span>
               </div>
-              <div class="kpi-value" style="font-size: 1.15rem;" id="sysActiveMirror">api.binance.com</div>
+              <div class="kpi-value" style="font-size: 1.15rem;" id="sysActiveMirror">Exness MT5</div>
               <div class="kpi-subtext"><span class="subtext-muted" id="sysMirrorSwitches">Failovers: 0</span></div>
             </div>
 

@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.infra.cache import TTLCache
-from core.markets.catalog import MARKET_INSTRUMENTS, NON_CRYPTO_CATEGORIES, is_forex_symbol, list_instruments
+from core.markets.catalog import MARKET_INSTRUMENTS, list_instruments
 
 logger = logging.getLogger("QuantTradingBot")
 

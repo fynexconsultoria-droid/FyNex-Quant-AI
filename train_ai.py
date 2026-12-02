@@ -1,7 +1,7 @@
 """
 Treinamento Histórico Profundo da IA (FyNex Quant AI)
 =====================================================
-Baixa histórico longo de candles contíguos da Binance (ex.: 5.000 a 20.000 candles),
+Baixa histórico longo de candles contíguos via Yahoo Finance / Exness MT5 (ex.: 3.000 a 5.000 candles),
 salva no SQLite, compara arquiteturas (`rf`, `hgb`, `ensemble`) via validação
 walk-forward com purge (Triple Barrier) e promove o melhor modelo para `models/`.
 
@@ -12,20 +12,18 @@ Uso:
 """
 
 import argparse
-import time
 from typing import Any, Dict, List, Optional, Tuple
 
 import pandas as pd
 
 from core import error_learning, forex_market
-from core.database import TradingDatabase, timeframe_to_ms
+from core.database import TradingDatabase
 from core.logging_setup import DEFAULT_DB_PATH, DEFAULT_MODELS_DIR, setup_logging
 from core.market_data import prepare_training_history
 from core.ml import (
     InsufficientLabelsError,
     ModelPersistence,
     build_features,
-    create_target,
     train_model,
 )
 from strategy_config import DEFAULT_TIMEFRAME, PAPER_FEE_PCT, PAPER_SLIPPAGE_PCT, StrategyProfile, get_strategy_profile
@@ -413,6 +411,101 @@ def train_all_stock_models(
     return summaries
 
 
+def train_all_opportunity_models(
+    db_path: str = DEFAULT_DB_PATH,
+    timeframe: str = "1h",
+    target_candles: int = 3000,
+    models_dir: str = DEFAULT_MODELS_DIR,
+    offline: bool = False,
+    include_stocks_daily: bool = True,
+    include_forex: bool = False,
+) -> List[Dict[str, Any]]:
+    """
+    Treina modelos ML focados nos ativos de maior potencial (Commodities, Índices,
+    Ações EUA Exness e Cripto líder) e retorna ranking ordenado por qualidade OOS.
+    """
+    from core import forex_ai_trader, stock_ai_trader
+
+    macro_priority: Tuple[str, ...] = tuple(
+        sym for sym in forex_ai_trader.FOREX_AI_PAIRS
+        if include_forex or str(forex_market.MARKET_INSTRUMENTS.get(sym, {}).get("category", "")).lower() != "forex"
+    )
+    all_results: List[Dict[str, Any]] = []
+    macro_res = train_all_forex_models(
+        db_path=db_path,
+        timeframe=timeframe,
+        target_candles=target_candles,
+        models_dir=models_dir,
+        offline=offline,
+        pairs=macro_priority,
+    )
+    for item in macro_res:
+        item.setdefault("timeframe", timeframe)
+        all_results.append(item)
+
+    stock_tfs: Tuple[str, ...] = ("1h", "1d") if include_stocks_daily else (timeframe,)
+    stock_res = train_all_stock_models(
+        db_path=db_path,
+        timeframes=stock_tfs,
+        target_candles=target_candles,
+        models_dir=models_dir,
+        offline=offline,
+        symbols=stock_ai_trader.EXNESS_STOCK_SYMBOLS,
+    )
+    all_results.extend(stock_res)
+
+    db = TradingDatabase(db_path=db_path)
+    for crypto_sym in ("BTC/USDT",):
+        try:
+            saved_c = 0
+            if not offline:
+                saved_c = download_deep_history(db, symbol=crypto_sym, timeframe=timeframe, target_candles=target_candles)
+            df = db.get_recent_candles(crypto_sym, timeframe, limit=max(target_candles, 2000))
+            if df.empty or len(df) < 120:
+                all_results.append({
+                    "symbol": crypto_sym,
+                    "timeframe": timeframe,
+                    "status": "skipped",
+                    "candles": len(df),
+                    "error": "Histórico < 120 candles",
+                })
+                continue
+            summary = train_and_select_best_model(
+                df,
+                symbol=crypto_sym,
+                timeframe=timeframe,
+                models_dir=models_dir,
+                save_winner=True,
+                db_path=db_path,
+            )
+            all_results.append({
+                "symbol": crypto_sym,
+                "timeframe": timeframe,
+                "status": "trained",
+                "saved_candles": saved_c,
+                "candles_used": summary["candles_used"],
+                "model_version": summary["model_version"],
+                "winner": summary.get("winner") or {},
+                "saved_path": summary["saved_path"],
+            })
+        except Exception as exc:
+            all_results.append({"symbol": crypto_sym, "timeframe": timeframe, "status": "error", "error": str(exc)})
+
+    def _rank_key(item: Dict[str, Any]) -> Tuple[int, float, float, float]:
+        if item.get("status") != "trained":
+            return (-1, -1e9, -1e9, -1e9)
+        w = item.get("winner") or {}
+        pnl = float(w.get("sim_pnl_pct", 0.0) or 0.0)
+        pf = float(w.get("profit_factor", 0.0) or 0.0)
+        auc = float(w.get("roc_auc", 0.5) or 0.5)
+        sig = int(w.get("buy_signals", 0) or 0)
+        validated = 1 if (sig >= 5 and pnl > 0.0 and pf >= 1.15 and auc >= 0.52) else 0
+        return (validated, pnl, pf, auc)
+
+    all_results.sort(key=_rank_key, reverse=True)
+    return all_results
+
+
 def main() -> None:
     setup_logging(console=True)
 
@@ -420,6 +513,8 @@ def main() -> None:
     parser.add_argument("--symbol", type=str, default="BTC/USDT", help="Par negociado (ex: BTC/USDT, AAPL/USD, NVDA/USD, EUR/USD)")
     parser.add_argument("--all-forex", action="store_true", help="Baixa histórico e treina ML para todos os pares Forex/Commodities/Índices")
     parser.add_argument("--all-stocks", action="store_true", help="Baixa histórico e treina ML para todas as Ações EUA (Exness) em 1h e 1d")
+    parser.add_argument("--all-opportunities", action="store_true", help="Treina e ranqueia todos os ativos de maior potencial (Commodities, Índices, Ações EUA e BTC)")
+    parser.add_argument("--include-forex", action="store_true", help="Inclui pares Forex no modo --all-opportunities")
     parser.add_argument(
         "--timeframe",
         type=str,
@@ -431,6 +526,37 @@ def main() -> None:
     parser.add_argument("--offline", action="store_true", help="Usa apenas os candles já salvos no SQLite (sem baixar da rede)")
     parser.add_argument("--db-path", type=str, default=DEFAULT_DB_PATH, help="Caminho do banco SQLite")
     args = parser.parse_args()
+
+    if args.all_opportunities:
+        print("=" * 84)
+        print(f"  FyNex Quant AI - Treinamento Multi-Ativos Foco em Maior Potencial ({args.timeframe})")
+        print("=" * 84)
+        res = train_all_opportunity_models(
+            db_path=args.db_path,
+            timeframe=args.timeframe,
+            target_candles=args.candles,
+            offline=args.offline,
+            include_forex=args.include_forex,
+        )
+        for item in res:
+            if item["status"] == "trained":
+                w = item["winner"]
+                valid = (
+                    int(w.get("buy_signals", 0)) >= 5
+                    and float(w.get("sim_pnl_pct", 0.0)) > 0.0
+                    and float(w.get("profit_factor", 0.0)) >= 1.15
+                    and float(w.get("roc_auc", 0.5)) >= 0.52
+                )
+                badge = "🏆" if valid else "✅"
+                print(
+                    f"  {badge} {item['symbol']:<11s} [{item.get('timeframe', args.timeframe)}] | v{item['model_version']} {w['model_type'].upper():<8s} | "
+                    f"Candles: {item['candles_used']:4d} | Prec: {w['precision_buy']*100:5.1f}% ({w['buy_signals']:2d}) | "
+                    f"PF: {w['profit_factor']:.2f} | AUC: {w['roc_auc']:.3f} | PnL: {w['sim_pnl_pct']:+6.2f}%"
+                )
+            else:
+                print(f"  ⚠️ {item['symbol']:<11s} [{item.get('timeframe', args.timeframe)}] | {item['status']}: {item.get('error', '')}")
+        print("=" * 84)
+        return
 
     if args.all_stocks:
         tfs = (args.timeframe,) if args.timeframe in ("4h", "1d") else ("1h", "1d")
@@ -486,7 +612,7 @@ def main() -> None:
     print("=" * 72)
 
     if not args.offline:
-        src = "Yahoo Finance (Forex/XTB)" if forex_market.is_forex_symbol(args.symbol) else "Binance"
+        src = "Yahoo Finance (Exness / Multi-Ativos)"
         print(f"[1/2] Baixando até {args.candles} candles de {src}...")
         saved = download_deep_history(db, symbol=args.symbol, timeframe=args.timeframe, target_candles=args.candles)
         print(f"      {saved} candles gravados/atualizados no banco.")

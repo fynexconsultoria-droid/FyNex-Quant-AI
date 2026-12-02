@@ -22,15 +22,12 @@ from core.logging_setup import (
 from dashboard.schemas import ACCOUNT_PATTERN, SYMBOL_PATTERN, TIMEFRAME_PATTERN
 from dashboard.services.db_queries import (
     account_mode_clause,
-    fetch_bot_state as _fetch_bot_state,
-    fetch_open_position as _fetch_open_position,
 )
 from dashboard.services.runtime import resolve_server_attr as _srv_attr
 from dashboard.services.status_service import (
     build_bot_status,
-    build_calibration_status as _build_calibration_status,
     load_crypto_candles,
-    query_status_metrics as _query_status_metrics,
+    query_status_metrics as _query_status_metrics,  # noqa: F401 (compatibilidade testes)
 )
 
 router = APIRouter(tags=["status"])

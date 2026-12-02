@@ -4,7 +4,6 @@ Testes da Auditoria - Fase 4 (Operação, configuração e logs: M1, M2, M3, M4,
 
 import os
 import sys
-import logging
 from logging.handlers import RotatingFileHandler
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))

@@ -12,12 +12,10 @@ Valida todas as correções críticas e altas aplicadas nas Fases 0, 1 e 2:
 - Alinhamento validação/produção do ML (PlattCalibratedModel), save_candles(len=1) e supervisor exit_code=2
 """
 
-import math
 import os
 import sys
 from datetime import datetime, timedelta, timezone
 
-import numpy as np
 import pandas as pd
 import pytest
 from starlette.requests import Request

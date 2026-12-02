@@ -58,10 +58,6 @@ def set_demo_manual_pause(paused: bool) -> None:
     _DEMO_MANUAL_PAUSE = bool(paused)
 
 
-def is_demo_manual_paused() -> bool:
-    return bool(_DEMO_MANUAL_PAUSE)
-
-
 def ensure_demo_training_bot_running(*, force: bool = False) -> Dict[str, Any]:
     """
     Garante que o robô da Conta Demo (Treinamento IA) permaneça ativo acompanhando o mercado

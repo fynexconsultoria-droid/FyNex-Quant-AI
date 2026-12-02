@@ -35,96 +35,59 @@ from core.logging_setup import (  # noqa: E402
     DEFAULT_DB_PATH,
     DEFAULT_LOG_PATH,
     DEFAULT_MODELS_DIR,
-    PID_FILE_PATH,
-    STOP_SIGNAL_PATH,
 )
 from dashboard.bot_controller import (  # noqa: E402
     _LAST_REFRESH_TS,
-    BOT_SCRIPT,
-    SUPERVISOR_SCRIPT,
     allow_forced_refresh as _allow_forced_refresh,
-    invalidate_bot_status_cache as _invalidate_bot_status_cache,
     is_bot_running,
-    is_order_in_flight as _is_order_in_flight,
 )
 from dashboard.routers import ALL_ROUTERS  # noqa: E402
-from dashboard.routers.ai import (  # noqa: E402
-    get_ai_error_lessons,
-    get_ai_evolution,
-    get_ai_learning_history,
-    get_ai_performance,
-    get_ai_train_status,
-    post_ai_chat,
-    start_ai_training,
-)
+from dashboard.routers.ai import get_ai_error_lessons  # noqa: E402
 from dashboard.routers.alerts import (  # noqa: E402
     get_whatsapp_alert_config,
     save_whatsapp_alert_config,
     send_whatsapp_daily_summary_now,
 )
-from dashboard.routers.bot import start_bot, stop_bot  # noqa: E402
-from dashboard.routers.finance import export_finance_csv, get_finance_overview  # noqa: E402
-from dashboard.routers.market import (  # noqa: E402
-    get_forex_ai_status,
-    get_live_macro_intelligence,
-    get_live_market_depth,
-    get_live_market_ticker,
-    get_live_news,
-    get_market_instruments,
-    get_market_watchlist,
-)
-from dashboard.routers.status import (  # noqa: E402
-    get_bot_status,
-    get_candles,
-    get_predictions,
-    get_recent_logs,
-    get_trades,
-)
-from dashboard.routers.xtb import (  # noqa: E402
-    close_xtb_order,
-    get_xtb_account,
-    get_xtb_copilot_signals,
-    get_xtb_copilot_telegram,
-    open_xtb_order,
-    save_xtb_copilot_telegram,
-    trigger_xtb_copilot_scan,
-    update_xtb_copilot_signal_status,
-)
-from dashboard.schemas import (  # noqa: E402
-    SYMBOL_PATTERN,
-    TIMEFRAME_PATTERN,
-    AiChatPayload,
-    BrokerConfigPayload,
-    BrokerOrderPayload,
-    BrokerTestPayload,
-    CopilotStatusPayload,
-    TelegramConfigPayload,
-    WhatsAppConfigPayload,
-    XTBOrderPayload,
-)
+from dashboard.schemas import WhatsAppConfigPayload  # noqa: E402
 from dashboard.security import (  # noqa: E402
     ALLOWED_HOSTS,
-    ALLOWED_ORIGIN_TUPLES,
-    CSP_HEADER,
     CSRF_TOKEN,
     ENV_PATH,
     _PUBLIC_HOSTS_REGISTERED,
-    _apply_security_headers,
-    _check_basic_auth,
-    _get_auth_env,
-    _is_loopback_host,
     _parse_host_header,
-    _register_cloud_hosts,
     is_allowed_origin,
-    require_csrf,
     security_middleware,
 )
 from dashboard.training_jobs import (  # noqa: E402
-    _AI_TRAIN_LOCK,
-    _AI_TRAIN_STATE,
     start_auto_train_scheduler,
     stop_auto_train_scheduler,
 )
+
+__all__ = [
+    "ALLOWED_HOSTS",
+    "CSRF_TOKEN",
+    "DB_PATH",
+    "ENV_PATH",
+    "LEGACY_LOG_PATH",
+    "LOG_PATH",
+    "MODELS_DIR",
+    "WhatsAppConfigPayload",
+    "_LAST_REFRESH_TS",
+    "_PUBLIC_HOSTS_REGISTERED",
+    "_allow_forced_refresh",
+    "_parse_host_header",
+    "_tail_lines",
+    "app",
+    "assemble_index_html",
+    "get_ai_error_lessons",
+    "get_whatsapp_alert_config",
+    "is_allowed_origin",
+    "is_bot_running",
+    "save_whatsapp_alert_config",
+    "security_middleware",
+    "send_whatsapp_daily_summary_now",
+    "time",
+]
 
 DB_PATH = DEFAULT_DB_PATH
 MODELS_DIR = DEFAULT_MODELS_DIR

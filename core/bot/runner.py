@@ -34,8 +34,6 @@ from core.database import TradingDatabase, timeframe_to_ms, timeframe_to_seconds
 from core.logging_setup import (
     DEFAULT_DB_PATH,
     DEFAULT_MODELS_DIR,
-    PID_FILE_PATH,
-    STOP_SIGNAL_PATH,
     get_account_pid_path,
     get_account_stop_path,
     logger,

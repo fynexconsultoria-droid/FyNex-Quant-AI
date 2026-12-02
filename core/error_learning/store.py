@@ -8,7 +8,6 @@ de travas/penalidades adaptativas para o `entry_guard` e Dashboard.
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -17,7 +16,6 @@ from typing import Any, Dict, Iterator, List, Optional
 from core.error_learning.detectors import (
     CAUSE_CATALOG,
     clean_params_dict,
-    detect_risk_factors,
     diagnose_error_parameters,
 )
 from core.error_learning.profile import (

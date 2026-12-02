@@ -7,7 +7,6 @@ Gerencia posições abertas e histórico de operações manuais estilo XTB
 
 from __future__ import annotations
 
-import os
 import sqlite3
 import sys
 from contextlib import contextmanager
