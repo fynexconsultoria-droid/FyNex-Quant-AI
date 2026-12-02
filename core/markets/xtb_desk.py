@@ -16,6 +16,7 @@ from typing import Any, Dict, Iterator, List, Optional
 import alerts
 from core.infra.sqlite import SCHEMA_REGISTRY, ensure_wal_mode, sqlite_connection
 from core.infra.utils import finite_float, utc_now_str
+from core.logging_setup import logger
 from core.markets.catalog import MARKET_INSTRUMENTS
 from core.markets.yahoo_feed import FOREX_QUOTE_CACHE, fetch_any_quote
 
@@ -67,9 +68,13 @@ class XTBDeskStore:
                     margin_usd REAL NOT NULL,
                     sl_price REAL,
                     tp_price REAL,
-                    opened_at TEXT NOT NULL
+                    opened_at TEXT NOT NULL,
+                    mt5_ticket INTEGER DEFAULT 0
                 );
             """)
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(xtb_positions)").fetchall()}
+            if "mt5_ticket" not in cols:
+                conn.execute("ALTER TABLE xtb_positions ADD COLUMN mt5_ticket INTEGER DEFAULT 0")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS xtb_trades (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -209,6 +214,7 @@ class XTBDeskStore:
         sl_price: Optional[float] = None,
         tp_price: Optional[float] = None,
         quote_override: Optional[Dict[str, Any]] = None,
+        allow_mt5_live: bool = False,
     ) -> Dict[str, Any]:
         sym = symbol.upper()
         inst = MARKET_INSTRUMENTS.get(sym)
@@ -263,22 +269,83 @@ class XTBDeskStore:
         notional = self.calculate_notional_usd(sym, lots_f, entry_price, contract_size)
         margin_usd = max(0.01, round(notional / lev, 2))
 
+        # Pré-validação de margem local ANTES de rotear qualquer ordem à corretora MT5
+        # (evita posição órfã aberta na Exness caso a margem local seja insuficiente).
+        with self._connect() as conn:
+            pre_balance = DEFAULT_XTB_CAPITAL_USD + self._realized_pnl_usd(conn)
+            pre_floating = min(0.0, self._cached_floating_pnl_usd(conn))
+            pre_free_margin = (pre_balance + pre_floating) - self._used_margin_usd(conn)
+            if margin_usd > pre_free_margin:
+                raise ValueError(
+                    f"Margem livre insuficiente: necessária ${margin_usd:,.2f}, disponível ${max(0.0, pre_free_margin):,.2f}."
+                )
+
+        mt5_ticket = 0
+        mt5_exec_note = ""
+        if quote_override is None:
+            try:
+                from core import mt5 as mt5_broker
+
+                route_demo, _ = mt5_broker.should_route_to_mt5(account_mode="demo")
+                route_live = False
+                if not route_demo and allow_mt5_live:
+                    try:
+                        import trading_bot
+                        if getattr(trading_bot, "LIVE_TRADING_ENABLED", False):
+                            route_live, _ = mt5_broker.should_route_to_mt5(account_mode="live")
+                    except Exception:
+                        route_live = False
+                if route_demo or route_live:
+                    mt5_res = mt5_broker.execute_mt5_market_order(
+                        symbol=sym,
+                        side=side_u,
+                        volume_lots=lots_f,
+                        sl_price=sl_price,
+                        tp_price=tp_price,
+                        comment="FyNex Desk AI",
+                    )
+                    if mt5_res.get("success"):
+                        raw_tid = str(mt5_res.get("order_id") or "0")
+                        mt5_ticket = int(raw_tid) if raw_tid.isdigit() else 0
+                        if _is_finite_pos(mt5_res.get("price")):
+                            entry_price = float(mt5_res["price"])
+                        if _is_finite_pos(mt5_res.get("lots")):
+                            lots_f = float(mt5_res["lots"])
+                        notional = self.calculate_notional_usd(sym, lots_f, entry_price, contract_size)
+                        margin_usd = max(0.01, round(notional / lev, 2))
+                        mt5_exec_note = f"MT5 #{mt5_ticket}"
+                        logger.info(
+                            f"✅ [EXNESS MT5 DESK] Ordem {side_u} {lots_f} lote(s) em {sym} aberta @ {entry_price} (Ticket #{mt5_ticket})"
+                        )
+                    else:
+                        mt5_exec_note = str(mt5_res.get("message") or "Falha MT5")
+                        logger.warning(f"⚠️ [EXNESS MT5 DESK] Ordem em {sym} não executada no MT5: {mt5_exec_note}")
+            except Exception as mt5_err:
+                logger.warning(f"⚠️ [EXNESS MT5 DESK] Erro ao rotear {sym} para Exness MT5: {mt5_err}")
+
         with self._connect(write_immediate=True) as conn:
             balance = DEFAULT_XTB_CAPITAL_USD + self._realized_pnl_usd(conn)
             floating = min(0.0, self._cached_floating_pnl_usd(conn))
             free_margin = (balance + floating) - self._used_margin_usd(conn)
             if margin_usd > free_margin:
-                raise ValueError(
-                    f"Margem livre insuficiente: necessária ${margin_usd:,.2f}, disponível ${max(0.0, free_margin):,.2f}."
-                )
+                if mt5_ticket > 0:
+                    # A ordem já foi preenchida no MT5: persiste para não deixá-la órfã e registra aviso.
+                    logger.warning(
+                        f"⚠️ [EXNESS MT5 DESK] Ticket #{mt5_ticket} ({sym}) preenchido com margem local apertada "
+                        f"(necessária ${margin_usd:,.2f}, livre ${max(0.0, free_margin):,.2f}); persistindo para rastreamento."
+                    )
+                else:
+                    raise ValueError(
+                        f"Margem livre insuficiente: necessária ${margin_usd:,.2f}, disponível ${max(0.0, free_margin):,.2f}."
+                    )
             opened_at = utc_now_str()
             cur = conn.execute(
                 """
                 INSERT INTO xtb_positions
-                    (symbol, category, side, lots, contract_size, leverage, entry_price, margin_usd, sl_price, tp_price, opened_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    (symbol, category, side, lots, contract_size, leverage, entry_price, margin_usd, sl_price, tp_price, opened_at, mt5_ticket)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (sym, inst["category"], side_u, lots_f, contract_size, lev, entry_price, margin_usd, sl_price, tp_price, opened_at),
+                (sym, inst["category"], side_u, lots_f, contract_size, lev, entry_price, margin_usd, sl_price, tp_price, opened_at, mt5_ticket),
             )
             pos_id = cur.lastrowid
 
@@ -294,13 +361,28 @@ class XTBDeskStore:
             "sl_price": sl_price,
             "tp_price": tp_price,
             "opened_at": opened_at,
+            "mt5_ticket": mt5_ticket,
+            "mt5_status": mt5_exec_note,
         }
+
+    def attach_mt5_ticket(self, position_id: int, mt5_ticket: int) -> bool:
+        """Associa um ticket real/demo do MT5 a uma posição já aberta na tabela xtb_positions."""
+        tid = int(mt5_ticket or 0)
+        if tid <= 0:
+            return False
+        with self._connect(write_immediate=True) as conn:
+            cur = conn.execute(
+                "UPDATE xtb_positions SET mt5_ticket = ? WHERE id = ?",
+                (tid, int(position_id)),
+            )
+            return cur.rowcount == 1
 
     def close_position(
         self,
         position_id: int,
         reason: str = "MANUAL",
         quote_override: Optional[Dict[str, Any]] = None,
+        sync_mt5: bool = True,
     ) -> Dict[str, Any]:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM xtb_positions WHERE id = ?", (int(position_id),)).fetchone()
@@ -323,6 +405,18 @@ class XTBDeskStore:
         )
         pnl_pct = round((pnl_usd / pos["margin_usd"] * 100.0), 2) if pos["margin_usd"] > 0 else 0.0
         closed_at = utc_now_str()
+
+        if sync_mt5 and int(pos.get("mt5_ticket") or 0) > 0:
+            try:
+                from core import mt5 as mt5_broker
+
+                c_res = mt5_broker.close_mt5_position(int(pos["mt5_ticket"]))
+                if c_res.get("success"):
+                    logger.info(f"✅ [EXNESS MT5 DESK] Posição #{pos['mt5_ticket']} ({pos['symbol']}) encerrada na Exness MT5 ({reason}).")
+                else:
+                    logger.warning(f"⚠️ [EXNESS MT5 DESK] Aviso ao encerrar ticket #{pos['mt5_ticket']}: {c_res.get('message')}")
+            except Exception as mt5_err:
+                logger.warning(f"⚠️ [EXNESS MT5 DESK] Erro ao fechar ticket #{pos['mt5_ticket']} na Exness MT5: {mt5_err}")
 
         with self._connect(write_immediate=True) as conn:
             del_cur = conn.execute("DELETE FROM xtb_positions WHERE id = ?", (pos["id"],))
@@ -434,8 +528,11 @@ class XTBDeskStore:
                                 conn.execute("UPDATE xtb_positions SET sl_price = ? WHERE id = ?", (be_sl, pos["id"]))
                             sl = be_sl
                             pos["sl_price"] = be_sl
-                        except Exception:
-                            pass
+                            if int(pos.get("mt5_ticket") or 0) > 0:
+                                from core import mt5 as mt5_broker
+                                mt5_broker.modify_mt5_position_sl_tp(int(pos["mt5_ticket"]), sl_price=be_sl, tp_price=tp)
+                        except Exception as be_err:
+                            logger.warning(f"⚠️ [EXNESS MT5 DESK] Falha ao sincronizar Breakeven BUY #{pos.get('mt5_ticket')}: {be_err}")
                 elif pos["side"] == "SELL" and tp < entry:
                     prog = (entry - mark) / (entry - tp)
                     be_sl = round(entry * 0.9995, inst_dec)
@@ -445,8 +542,11 @@ class XTBDeskStore:
                                 conn.execute("UPDATE xtb_positions SET sl_price = ? WHERE id = ?", (be_sl, pos["id"]))
                             sl = be_sl
                             pos["sl_price"] = be_sl
-                        except Exception:
-                            pass
+                            if int(pos.get("mt5_ticket") or 0) > 0:
+                                from core import mt5 as mt5_broker
+                                mt5_broker.modify_mt5_position_sl_tp(int(pos["mt5_ticket"]), sl_price=be_sl, tp_price=tp)
+                        except Exception as be_err:
+                            logger.warning(f"⚠️ [EXNESS MT5 DESK] Falha ao sincronizar Breakeven SELL #{pos.get('mt5_ticket')}: {be_err}")
 
             auto_reason = None
             if sl is not None:

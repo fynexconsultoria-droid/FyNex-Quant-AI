@@ -426,18 +426,23 @@ def should_promote_challenger(
     champion_metrics: Optional[Dict[str, float]],
     min_precision_buy: float = 0.50,
     min_buy_signals: int = 20,
+    min_profit_factor: float = 1.15,
 ) -> bool:
     """
     Decide se o modelo desafiante deve substituir o campeão atual usando comparação
-    normalizada por trade (expectativa/trade + profit_factor), evitando lock-in por
-    diferença de tamanho de janela histórica.
+    normalizada por trade (expectativa/trade + profit_factor), com travas anti-overfitting
+    e anti-degeneração (evita promover modelos com amostra insuficiente ou PF fraco).
     """
     chal_prec = float(challenger_metrics.get("precision_buy", 0.0))
+    chal_acc = float(challenger_metrics.get("accuracy", 0.5))
 
     if "sim_pnl_pct" in challenger_metrics:
         chal_pnl = float(challenger_metrics["sim_pnl_pct"])
         chal_buys = int(challenger_metrics.get("buy_signals", 0))
+        chal_pf = float(challenger_metrics.get("profit_factor", 0.0) or 0.0)
         if chal_buys < min_buy_signals or chal_prec < min_precision_buy or chal_pnl <= 0.0:
+            return False
+        if "profit_factor" in challenger_metrics and chal_pf < min_profit_factor:
             return False
         if not champion_metrics or "sim_pnl_pct" not in champion_metrics:
             return True
@@ -449,10 +454,11 @@ def should_promote_challenger(
         champ_exp = champ_pnl / champ_buys
         return chal_exp > max(0.0, champ_exp) and chal_prec >= (champ_prec - 0.01)
 
+    if chal_acc <= 0.05:
+        return False
     if not champion_metrics:
         return True
     champ_prec = float(champion_metrics.get("precision_buy", 0.0))
-    chal_acc = float(challenger_metrics.get("accuracy", 0.5))
     champ_acc = float(champion_metrics.get("accuracy", 0.5))
     chal_score = 0.6 * chal_prec + 0.4 * chal_acc
     champ_score = 0.6 * champ_prec + 0.4 * champ_acc

@@ -25,6 +25,7 @@ import {
   startAiTraining,
 } from "./ai_center.js";
 import { fetchAiPerformanceAndWelcome, sendAiChatMessage, toggleAiChatDrawer } from "./ai_chat.js";
+import { initBrokerModal, openBrokerModal } from "./broker_modal.js";
 import {
   clearPositionPriceLines,
   fitChartContent,
@@ -239,8 +240,9 @@ function bindUIEvents() {
   on("timeframeSelect", "change", (e) => onTimeframeChange(e.target.value));
   on("btnToggleEma", "click", toggleEmaOverlay);
   on("btnFitChart", "click", fitChartContent);
-  on("btnOpenBinance", "click", () => switchView("system"));
-  on("binanceWalletCard", "click", () => switchView("system"));
+  on("btnOpenBinance", "click", () => openBrokerModal());
+  on("btnOpenBrokerFromSystem", "click", () => openBrokerModal());
+  on("binanceWalletCard", "click", () => openBrokerModal());
   on("btnToggleBot", "click", toggleBot);
   on("btnRefreshDashboard", "click", async () => {
     const btn = document.getElementById("btnRefreshDashboard");
@@ -431,6 +433,7 @@ document.addEventListener("DOMContentLoaded", () => {
   applyAccountTheme(initialAcc);
 
   bindUIEvents();
+  initBrokerModal();
   initFinanceUI();
   initTradingViewChart();
 
@@ -452,16 +455,23 @@ document.addEventListener("DOMContentLoaded", () => {
 
   let pollTick = 0;
   state.pollingInterval = setInterval(() => {
+    if (document.hidden) return;
     pollTick += 1;
     pollDashboardData();
     if (state.activeView === "finance") fetchFinanceOverview(false);
     if (state.activeView === "ai" && pollTick % 5 === 0) pollAiTrainStatus();
   }, 3000);
   updateCandleCountdown();
-  state.countdownInterval = setInterval(updateCandleCountdown, 1000);
+  state.countdownInterval = setInterval(() => {
+    if (!document.hidden) updateCandleCountdown();
+  }, 1000);
 
   window.addEventListener("resize", resizeChart);
-  window.addEventListener("beforeunload", disconnectLiveMarketStream);
+  window.addEventListener("beforeunload", () => {
+    if (state.pollingInterval) clearInterval(state.pollingInterval);
+    if (state.countdownInterval) clearInterval(state.countdownInterval);
+    disconnectLiveMarketStream();
+  });
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) pollDashboardData();
   });

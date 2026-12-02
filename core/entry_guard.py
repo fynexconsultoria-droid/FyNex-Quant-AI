@@ -74,11 +74,16 @@ def evaluate_entry_safety(
             f"Preço esticado na Banda Superior de Bollinger (%B={bb_pos:.2f} > {max_bb_pos:.2f}) — aguardando recuo."
         )
 
-    # 4. Filtro de Tendência de Baixa Forte (EMA 12/26)
+    # 4. Filtro de Tendência de Baixa Forte (EMA 12/26 + Multi-Timeframe 4x)
     ema_ratio = _finite_float(features_row.get("ema_trend_ratio"))
     if ema_ratio is not None and ema_ratio < min_ema_trend_ratio:
         reasons.append(
             f"Tendência de baixa ativa (EMA12/26={ema_ratio*100:+.2f}% < {min_ema_trend_ratio*100:+.2f}%) — evitando faca caindo."
+        )
+    htf_ema = _finite_float(features_row.get("htf_ema_trend_ratio"))
+    if htf_ema is not None and htf_ema < -0.008:
+        reasons.append(
+            f"Tendência Multi-Timeframe de baixa forte (HTF EMA={htf_ema*100:+.2f}% < -0.80%) — evitando operar contra a maré."
         )
 
     # 5. Filtro de Volatilidade Extrema (ATR %)
@@ -136,6 +141,98 @@ def evaluate_entry_safety(
         for blk in (learned_guard_result.get("block_reasons") or []):
             if blk:
                 reasons.append(str(blk))
+
+    return len(reasons) == 0, reasons
+
+
+def evaluate_short_entry_safety(
+    features_row: Dict[str, Any],
+    macro_snapshot: Optional[Dict[str, Any]] = None,
+    last_trade: Optional[Dict[str, Any]] = None,
+    cooldown_seconds: int = 7200,
+    min_rsi_entry: float = 32.0,
+    max_ema_trend_ratio: float = 0.001,
+    max_htf_ema_trend_ratio: float = 0.005,
+    max_atr_pct: float = 0.025,
+    min_bb_pos: float = 0.05,
+    min_adx_for_chop: float = 0.16,
+    min_bb_width_for_chop: float = 0.008,
+    consecutive_losses: int = 0,
+    max_consecutive_losses: int = 3,
+    circuit_breaker_cooldown_seconds: int = 14400,
+    now_utc: Optional[datetime] = None,
+    learned_guard_result: Optional[Dict[str, Any]] = None,
+) -> Tuple[bool, List[str]]:
+    """
+    Avalia se o contexto técnico, Multi-Timeframe e de risco está seguro para abrir VENDA (SELL) na Exness MT5:
+    - Bloqueia venda em sobrevenda extrema (RSI < 32 ou %B < 0.05 — risco de repique violento)
+    - Bloqueia venda contra tendência de alta (EMA12/26 ou HTF positivos)
+    - Bloqueia venda em mercado morto/chop ou volatilidade extrema
+    """
+    reasons: List[str] = []
+    now_dt = now_utc or datetime.now(timezone.utc)
+
+    if macro_snapshot:
+        regime = str(macro_snapshot.get("regime", "")).upper()
+        macro_score = _finite_float(macro_snapshot.get("macro_score")) or 0.0
+        if regime == "RISK-ON FORTE" or macro_score >= 45.0:
+            reasons.append(
+                f"Regime macro muito otimista ({regime}, score {macro_score:+.1f}) — vendas suspensas contra fluxo comprador."
+            )
+
+    rsi = _finite_float(features_row.get("rsi_14"))
+    if rsi is not None and rsi < min_rsi_entry:
+        reasons.append(f"RSI 14 em sobrevenda ({rsi:.1f} < {min_rsi_entry:.0f}) — risco de vender no fundo.")
+
+    bb_pos = _finite_float(features_row.get("bb_pos"))
+    if bb_pos is not None and bb_pos < min_bb_pos:
+        reasons.append(
+            f"Preço esticado na Banda Inferior de Bollinger (%B={bb_pos:.2f} < {min_bb_pos:.2f}) — aguardando repique."
+        )
+
+    ema_ratio = _finite_float(features_row.get("ema_trend_ratio"))
+    if ema_ratio is not None and ema_ratio > max_ema_trend_ratio:
+        reasons.append(
+            f"Tendência de alta ativa (EMA12/26={ema_ratio*100:+.2f}% > {max_ema_trend_ratio*100:+.2f}%) — evitando vender contra alta."
+        )
+
+    htf_ema = _finite_float(features_row.get("htf_ema_trend_ratio"))
+    if htf_ema is not None and htf_ema > max_htf_ema_trend_ratio:
+        reasons.append(
+            f"Tendência Multi-Timeframe de alta (HTF EMA={htf_ema*100:+.2f}% > {max_htf_ema_trend_ratio*100:+.2f}%) — venda bloqueada."
+        )
+
+    atr_pct = _finite_float(features_row.get("atr_pct"))
+    if atr_pct is not None and atr_pct > max_atr_pct:
+        reasons.append(f"Volatilidade extrema (ATR={atr_pct*100:.2f}% > {max_atr_pct*100:.2f}%) — risco de violino no stop.")
+
+    adx = _finite_float(features_row.get("adx_14"))
+    bb_w = _finite_float(features_row.get("bb_width"))
+    if adx is not None and bb_w is not None and adx < min_adx_for_chop and bb_w < min_bb_width_for_chop:
+        reasons.append(
+            f"Mercado lateralizado (ADX={adx*100:.1f} < {min_adx_for_chop*100:.0f}) — evitando venda em ruído."
+        )
+
+    last_exit_elapsed: Optional[float] = None
+    if last_trade:
+        exit_dt = parse_utc_str(str(last_trade.get("exit_time") or ""))
+        if exit_dt is not None:
+            last_exit_elapsed = (now_dt - exit_dt).total_seconds()
+
+    if max_consecutive_losses > 0 and consecutive_losses >= max_consecutive_losses:
+        if last_exit_elapsed is None or circuit_breaker_cooldown_seconds <= 0 or last_exit_elapsed < circuit_breaker_cooldown_seconds:
+            reasons.append(f"Circuit breaker ativo após {consecutive_losses} perdas consecutivas.")
+
+    if last_trade and last_exit_elapsed is not None and cooldown_seconds > 0:
+        last_reason = str(last_trade.get("reason", "")).upper()
+        last_pnl = _finite_float(last_trade.get("pnl_usd")) or 0.0
+        if ("STOP" in last_reason or last_pnl < 0) and last_exit_elapsed < cooldown_seconds:
+            rem_min = max(1, int((cooldown_seconds - max(0.0, last_exit_elapsed)) / 60))
+            reasons.append(f"Cooldown pós-Stop Loss ativo ({rem_min} min restantes).")
+
+    if isinstance(learned_guard_result, dict):
+        for b_reason in (learned_guard_result.get("block_reasons") or []):
+            reasons.append(str(b_reason))
 
     return len(reasons) == 0, reasons
 
@@ -233,16 +330,17 @@ def evaluate_live_high_potential(
     min_confidence: float = 0.72,
     min_potential_score: float = 78.0,
     min_risk_reward: float = 1.5,
+    side: str = "BUY",
 ) -> Tuple[bool, float, List[str], str]:
     """
     Filtro Sniper de Alto Potencial exclusivo da CONTA REAL (Dinheiro Real).
-    Enquanto a Conta Demo opera continuamente para treinar e acompanhar o mercado,
-    a Conta Real só aprova propostas com alta convicção estatística, tendência clara,
-    boa assimetria Risco/Retorno e cenário macro/bolsas favorável.
+    Suporta tanto compras (`BUY`) quanto vendas (`SELL`) espelhando tendência, RSI, Bollinger e Macro.
 
     Retorna `(aprovado, score_0_100, motivos_bloqueio, resumo_curto)`.
     """
     reasons: List[str] = []
+    side_u = (side or "BUY").strip().upper()
+    is_sell = side_u == "SELL"
     prob_f = _finite_float(prob_up) or 0.0
     req_conf = max(_finite_float(effective_confidence) or 0.55, float(min_confidence))
     tp_f = _finite_float(tp_pct) or 0.0
@@ -263,10 +361,15 @@ def evaluate_live_high_potential(
 
     # 3. Tendência e força direcional (evita entradas fracas ou contra-tendência)
     ema_ratio = _finite_float(features_row.get("ema_trend_ratio"))
-    if ema_ratio is not None and ema_ratio < 0.0:
-        reasons.append(
-            f"EMA12/26 ainda negativa ({ema_ratio*100:+.2f}%) — Conta Real exige tendência alinhada a favor."
-        )
+    if ema_ratio is not None:
+        if is_sell and ema_ratio > 0.0:
+            reasons.append(
+                f"EMA12/26 ainda positiva ({ema_ratio*100:+.2f}%) — Conta Real exige tendência de baixa para SELL."
+            )
+        elif not is_sell and ema_ratio < 0.0:
+            reasons.append(
+                f"EMA12/26 ainda negativa ({ema_ratio*100:+.2f}%) — Conta Real exige tendência alinhada a favor."
+            )
 
     adx = _finite_float(features_row.get("adx_14"))
     if adx is not None and adx < 0.16:
@@ -274,14 +377,20 @@ def evaluate_live_high_potential(
             f"Força de tendência fraca (ADX={adx*100:.1f} < 16) — reservado para treino na Conta Demo."
         )
 
-    # 4. Zona técnica saudável (evita comprar já esticado na Conta Real)
+    # 4. Zona técnica saudável (evita entrar já esticado na Conta Real)
     rsi = _finite_float(features_row.get("rsi_14"))
-    if rsi is not None and rsi > 64.0:
-        reasons.append(f"RSI 14 elevado ({rsi:.1f} > 64) — sem margem segura para Conta Real.")
+    if rsi is not None:
+        if is_sell and rsi < 36.0:
+            reasons.append(f"RSI 14 muito baixo ({rsi:.1f} < 36) — sem margem segura para SELL na Conta Real.")
+        elif not is_sell and rsi > 64.0:
+            reasons.append(f"RSI 14 elevado ({rsi:.1f} > 64) — sem margem segura para Conta Real.")
 
     bb_pos = _finite_float(features_row.get("bb_pos"))
-    if bb_pos is not None and bb_pos > 0.85:
-        reasons.append(f"Preço próximo do topo de Bollinger (%B={bb_pos:.2f} > 0.85) — aguardando melhor ponto.")
+    if bb_pos is not None:
+        if is_sell and bb_pos < 0.15:
+            reasons.append(f"Preço próximo do fundo de Bollinger (%B={bb_pos:.2f} < 0.15) — aguardando melhor ponto de venda.")
+        elif not is_sell and bb_pos > 0.85:
+            reasons.append(f"Preço próximo do topo de Bollinger (%B={bb_pos:.2f} > 0.85) — aguardando melhor ponto.")
 
     # 5. Cenário Macro & Bolsas Globais (S&P 500, VIX, Notícias)
     macro_score = 0.0
@@ -289,11 +398,15 @@ def evaluate_live_high_potential(
     if isinstance(macro_snapshot, dict) and macro_snapshot:
         macro_score = _finite_float(macro_snapshot.get("macro_score")) or 0.0
         vix_val = _finite_float(macro_snapshot.get("vix_price")) or 0.0
-        if macro_score < -12.0:
+        if is_sell and macro_score > 18.0:
+            reasons.append(
+                f"Cenário macro muito otimista ({macro_snapshot.get('regime', 'RISK-ON')}, score {macro_score:+.1f}) contra SELL na Conta Real."
+            )
+        elif not is_sell and macro_score < -12.0:
             reasons.append(
                 f"Cenário macro desfavorável ({macro_snapshot.get('regime', 'CAUTELA')}, score {macro_score:+.1f}) para Conta Real."
             )
-        if vix_val >= 26.0:
+        if vix_val >= 26.0 and not is_sell:
             reasons.append(f"Volatilidade global elevada nas bolsas (VIX={vix_val:.1f} >= 26) — modo defensivo na Conta Real.")
 
     if isinstance(pre_order_intel, dict) and pre_order_intel:
@@ -308,13 +421,15 @@ def evaluate_live_high_potential(
     # C) Tendência & Momentum técnico (até 18 pts — dado ausente recebe 0 pts em Conta Real)
     trend_pts = 0.0
     if ema_ratio is not None:
-        trend_pts += 11.0 if ema_ratio >= 0.002 else (9.0 if ema_ratio >= 0.0 else 2.0)
+        dir_ema = -ema_ratio if is_sell else ema_ratio
+        trend_pts += 11.0 if dir_ema >= 0.002 else (9.0 if dir_ema >= 0.0 else 2.0)
     if adx is not None:
         trend_pts += 7.0 if adx >= 0.22 else (5.0 if adx >= 0.16 else 1.0)
     trend_pts = max(0.0, min(18.0, trend_pts))
     # D) Contexto Macro & Bolsas (até 12 pts)
-    macro_pts = max(0.0, min(12.0, 7.5 + (macro_score / 40.0) * 4.5))
-    if vix_val >= 26.0:
+    dir_macro = -macro_score if is_sell else macro_score
+    macro_pts = max(0.0, min(12.0, 7.5 + (dir_macro / 40.0) * 4.5))
+    if vix_val >= 26.0 and not is_sell:
         macro_pts = min(macro_pts, 3.0)
     # E) Qualidade do Modelo Campeão (até 8 pts — métricas ausentes recebem 0 pts)
     champ_prec = _finite_float((champion_metrics or {}).get("precision_buy"))

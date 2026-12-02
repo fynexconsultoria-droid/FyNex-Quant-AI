@@ -317,14 +317,22 @@ def run_walk_forward_backtest(
                 entry_idx = i
                 in_pos = True
 
-        # Marca equity a mercado em cada candle para Max Drawdown preciso
-        mtm_equity = capital + ((closes[i] - entry_price) * qty if in_pos else 0.0)
+        # Marca equity a mercado em cada candle (incluindo estimativa de taxas/slippage) para Max Drawdown preciso
+        if in_pos:
+            est_exit = closes[i] * (1.0 - slippage_pct)
+            est_fees = (entry_price * qty + est_exit * qty) * fee_pct
+            mtm_equity = capital + (est_exit - entry_price) * qty - est_fees
+        else:
+            mtm_equity = capital
         equity_curve.append(mtm_equity)
 
-    # Fecha posição residual ao final do backtest (evita descartar prejuízo/lucro aberto)
+    # Fecha posição residual ao final do backtest (sobrescreve último ponto sem duplicar barra)
     if in_pos:
         _close_trade(len(labeled_df) - 1, closes[-1], "END_OF_BACKTEST")
-        equity_curve.append(capital)
+        if equity_curve:
+            equity_curve[-1] = capital
+        else:
+            equity_curve.append(capital)
 
     oos_samples = max(1, len(labeled_df) - start_idx)
     return _compute_backtest_metrics(

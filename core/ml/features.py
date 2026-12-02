@@ -38,6 +38,11 @@ FEATURE_COLUMNS: Tuple[str, ...] = (
     "lower_wick_pct",
     "hour_sin",
     "hour_cos",
+    "htf_ema_trend_ratio",
+    "htf_ema_macro_ratio",
+    "dist_high_24",
+    "dist_low_24",
+    "trend_regime_score",
 )
 
 
@@ -133,6 +138,19 @@ def build_features(df: pd.DataFrame) -> Tuple[pd.DataFrame, List[str]]:
         hours = pd.Series(0.0, index=df.index)
     df["hour_sin"] = np.sin(2.0 * np.pi * hours / 24.0)
     df["hour_cos"] = np.cos(2.0 * np.pi * hours / 24.0)
+
+    # 10. Contexto Multi-Timeframe (4x horizonte / tendência macro) e Regime (100% causal, sem lookahead)
+    ema_48 = df["close"].ewm(span=48, adjust=False, min_periods=12).mean()
+    ema_104 = df["close"].ewm(span=104, adjust=False, min_periods=20).mean().replace(0, np.nan)
+    ema_200 = df["close"].ewm(span=200, adjust=False, min_periods=20).mean().replace(0, np.nan)
+    df["htf_ema_trend_ratio"] = ((ema_48 / ema_104) - 1.0).replace([np.inf, -np.inf], np.nan).fillna(0.0).clip(-0.25, 0.25)
+    df["htf_ema_macro_ratio"] = ((close / ema_200) - 1.0).replace([np.inf, -np.inf], np.nan).fillna(0.0).clip(-0.5, 0.5)
+
+    roll_high_24 = df["high"].rolling(24, min_periods=6).max().replace(0, np.nan)
+    roll_low_24 = df["low"].rolling(24, min_periods=6).min().replace(0, np.nan)
+    df["dist_high_24"] = ((close / roll_high_24) - 1.0).replace([np.inf, -np.inf], np.nan).fillna(0.0).clip(-0.3, 0.05)
+    df["dist_low_24"] = ((close / roll_low_24) - 1.0).replace([np.inf, -np.inf], np.nan).fillna(0.0).clip(-0.05, 0.3)
+    df["trend_regime_score"] = (df["adx_14"] * np.tanh(df["htf_ema_trend_ratio"] * 100.0)).fillna(0.0).clip(-1.0, 1.0)
 
     feature_cols = list(FEATURE_COLUMNS)
     for col in feature_cols:

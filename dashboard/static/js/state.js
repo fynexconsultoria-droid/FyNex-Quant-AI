@@ -51,6 +51,7 @@ export const state = {
   // Mercado & Carteira
   activeAccount: "demo", // "demo" (Treinamento IA / Simulação) | "live" (Dinheiro Real)
   accountsOverview: null,
+  demoBrokerBalance: null,
   liveUsdtFree: null,
   logAccountFilter: null,
   binanceHasKeys: false,

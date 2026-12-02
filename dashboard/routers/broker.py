@@ -105,9 +105,22 @@ def get_broker_account():
     return mt5_broker.get_mt5_account_summary()
 
 
+def _ensure_broker_live_allowed() -> None:
+    """Bloqueia execução manual em Conta Real se a trava global LIVE_TRADING_ENABLED estiver desligada."""
+    cfg = mt5_broker.load_mt5_config()
+    if not cfg.get("is_demo", True):
+        import trading_bot
+        if not getattr(trading_bot, "LIVE_TRADING_ENABLED", False):
+            raise HTTPException(
+                status_code=403,
+                detail="Execução em Conta Real bloqueada pela trava de segurança global (LIVE_TRADING_ENABLED=False).",
+            )
+
+
 @router.post("/api/broker/order", dependencies=[Depends(require_csrf)])
 def open_broker_order(payload: BrokerOrderPayload):
     """Envia ordem a mercado (Forex, Cripto, Ouro, Índices) com SL/TP nativos na corretora MT5."""
+    _ensure_broker_live_allowed()
     sym = (payload.symbol or "").strip().upper()
     if not _SYMBOL_RE.match(sym):
         raise HTTPException(status_code=400, detail=f"Símbolo inválido: '{sym}'.")
@@ -130,6 +143,7 @@ def open_broker_order(payload: BrokerOrderPayload):
 @router.post("/api/broker/close/{ticket}", dependencies=[Depends(require_csrf)])
 def close_broker_order(ticket: int):
     """Encerra uma posição aberta na corretora MT5 pelo número do ticket."""
+    _ensure_broker_live_allowed()
     res = mt5_broker.close_mt5_position(ticket)
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=res.get("message", f"Falha ao encerrar posição #{ticket}."))

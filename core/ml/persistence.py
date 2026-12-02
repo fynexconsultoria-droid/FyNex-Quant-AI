@@ -83,6 +83,14 @@ class ModelPersistence:
             raise
 
     @staticmethod
+    def file_sha256(path: str) -> str:
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(65536), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    @staticmethod
     def _atomic_dump_json(data: Dict[str, Any], target_path: str) -> None:
         directory = os.path.dirname(os.path.abspath(target_path)) or "."
         fd, tmp_path = tempfile.mkstemp(dir=directory, prefix=".meta_", suffix=".tmp")
@@ -210,6 +218,7 @@ class ModelPersistence:
         # 1) Grava arquivo versionado primeiro -> 2) atualiza metadata apontando para ele -> 3) atualiza latest
         # Evita leituras rasgadas (torn reads) onde latest já mudou mas metadata ainda é da versão antiga.
         self._atomic_dump_joblib(model, version_path)
+        artifact_sha = self.file_sha256(version_path)
         live_champ_meta = self.load_live_champion_metadata(symbol, timeframe)
         pinned_vers = [int(live_champ_meta["version"])] if live_champ_meta and live_champ_meta.get("version") else []
         self._prune_old_versions(clean_symbol, clean_tf, active_version=int(version), pinned_versions=pinned_vers)
@@ -218,6 +227,7 @@ class ModelPersistence:
         metadata.update({
             "version": version,
             "accuracy": float(accuracy),
+            "artifact_sha256": artifact_sha,
             "feature_cols": feature_cols,
             "feature_schema_hash": self.feature_schema_hash(feature_cols),
             "symbol": symbol,
@@ -285,6 +295,14 @@ class ModelPersistence:
             if expected_hash and features and self.feature_schema_hash(features) != expected_hash:
                 logger.warning(f"Hash de schema divergente no metadata de {symbol} {timeframe}; ignorando modelo.")
                 return None
+            expected_artifact_sha = meta.get("artifact_sha256")
+            if expected_artifact_sha:
+                actual_artifact_sha = self.file_sha256(load_target)
+                if actual_artifact_sha != expected_artifact_sha:
+                    logger.error(
+                        f"Integridade SHA-256 violada em '{load_target}' — carregamento bloqueado por segurança."
+                    )
+                    return None
             model = joblib.load(load_target)
             version = int(meta.get("version", 1))
             acc = float(meta.get("accuracy", 0.5))

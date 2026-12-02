@@ -170,7 +170,10 @@ def _is_auth_rate_limited(client_ip: str) -> bool:
     now = time.monotonic()
     with _AUTH_FAIL_LOCK:
         stamps = [t for t in _AUTH_FAIL_TRACKER.get(client_ip, []) if (now - t) < _AUTH_WINDOW_SEC]
-        _AUTH_FAIL_TRACKER[client_ip] = stamps
+        if stamps:
+            _AUTH_FAIL_TRACKER[client_ip] = stamps
+        else:
+            _AUTH_FAIL_TRACKER.pop(client_ip, None)
         return len(stamps) >= _AUTH_MAX_FAILS
 
 
@@ -210,7 +213,9 @@ def _check_basic_auth(request: Request) -> bool:
     expected_user = _get_auth_env("FYNEX_DASHBOARD_USER", "admin") or "admin"
     auth = request.headers.get("authorization") or ""
     if not auth.lower().startswith("basic "):
-        _record_auth_failure(client_host)
+        # Ausência de header Authorization é o desafio padrão do navegador (não penaliza rate limit)
+        if auth.strip():
+            _record_auth_failure(client_host)
         return False
     try:
         decoded = base64.b64decode(auth.split(" ", 1)[1].strip()).decode("utf-8")

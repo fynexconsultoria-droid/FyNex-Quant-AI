@@ -107,8 +107,9 @@ def get_cached_macro_snapshot() -> Optional[Dict[str, Any]]:
 def _fetch_yahoo_change(ticker: str) -> Tuple[float, float]:
     """Retorna (preço_atual, variação_pct) de um índice/yield via Yahoo Finance."""
     chart = forex_market._fetch_yahoo_chart(ticker, interval="15m", range_str="1d")
-    meta = chart.get("meta") or {}
-    quote_block = ((chart.get("indicators") or {}).get("quote") or [{}])[0]
+    meta = chart.get("meta") if isinstance(chart.get("meta"), dict) else {}
+    raw_quotes = (chart.get("indicators") or {}).get("quote") or [{}]
+    quote_block = raw_quotes[0] if (raw_quotes and isinstance(raw_quotes[0], dict)) else {}
     closes = [c for c in (quote_block.get("close") or []) if c is not None]
     price = float(meta.get("regularMarketPrice") or (closes[-1] if closes else 0.0))
     prev = float(meta.get("chartPreviousClose") or meta.get("previousClose") or (closes[0] if closes else price))
@@ -124,9 +125,10 @@ def _fetch_fear_and_greed(timeout: float = 4.0) -> Tuple[Optional[int], str]:
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read(65536).decode("utf-8", errors="replace"))
-    entry = (data.get("data") or [{}])[0]
-    val = int(entry.get("value", 50))
-    label = str(entry.get("value_classification", "Neutral"))
+    raw_list = data.get("data") if isinstance(data, dict) else None
+    entry = raw_list[0] if (isinstance(raw_list, list) and raw_list and isinstance(raw_list[0], dict)) else {}
+    val = int(entry.get("value") or 50)
+    label = str(entry.get("value_classification") or "Neutral")
     return val, label
 
 

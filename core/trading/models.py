@@ -20,3 +20,4 @@ class Position:
     oco_list_id: str = ""
     base_balance_before: float = 0.0
     status: str = "OPEN"
+    side: str = "BUY"

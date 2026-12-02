@@ -70,7 +70,7 @@ class AiChatPayload(BaseModel):
 
 class AiTrainSchedulePayload(BaseModel):
     enabled: bool = True
-    interval_minutes: int = Field(default=60, ge=5, le=1440)
+    interval_minutes: int = Field(default=60, ge=60, le=1440)
     symbol: Optional[str] = None
     timeframe: Optional[str] = None
     candles: Optional[int] = None

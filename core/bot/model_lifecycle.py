@@ -215,7 +215,9 @@ def background_retrain_worker(runner: Any, df_snapshot: pd.DataFrame, ver: int) 
         )
         promoted = promote_check_fn(chal_metrics, cur_champ_metrics)
         if promoted:
-            challenger_final, final_acc = train_fn(
+            oos_metrics = dict(chal_metrics) if isinstance(chal_metrics, dict) else {"accuracy": new_acc, "precision_buy": new_acc}
+            oos_acc = float(new_acc)
+            challenger_final, _ = train_fn(
                 retrain_dataset,
                 f_cols,
                 model_version=ver,
@@ -227,9 +229,13 @@ def background_retrain_worker(runner: Any, df_snapshot: pd.DataFrame, ver: int) 
                 run_walk_forward_eval=False,
                 extra_sample_weights=hard_weights,
             )
-            chal_metrics = getattr(challenger_final, "validation_metrics_", chal_metrics)
+            # Preserva as métricas OOS validadas do challenger_oos (refit_full com run_walk_forward_eval=False retorna métricas zeradas)
+            setattr(challenger_final, "validation_metrics_", oos_metrics)
+            chal_metrics = oos_metrics
+            final_acc = oos_acc
             with runner.model_lock:
                 runner.model = challenger_final
+                runner.feature_cols = list(f_cols)
                 runner.model_version = ver
                 runner.current_model_acc = final_acc
                 runner.champion_metrics = chal_metrics
@@ -286,7 +292,8 @@ def background_retrain_worker(runner: Any, df_snapshot: pd.DataFrame, ver: int) 
     except Exception:
         logger.exception("Erro inesperado no retreino em background:")
     finally:
-        runner.retrain_in_progress = False
+        with runner.model_lock:
+            runner.retrain_in_progress = False
 
 
 def maybe_trigger_retrain(runner: Any) -> None:

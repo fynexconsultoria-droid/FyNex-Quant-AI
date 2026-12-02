@@ -329,12 +329,13 @@ def start_bot_process(
             ),
         )
 
-    eff_account = normalize_account(account) if account else None
-    eff_mode = trading_mode
+    eff_mode = (trading_mode or "paper").strip().lower()
+    eff_account = normalize_account(account) if account else ("live" if eff_mode == "live" else None)
     if eff_account == "demo":
         eff_mode = eff_mode if eff_mode in ("paper", "testnet") else "paper"
         set_demo_manual_pause(False)
-    elif eff_account == "live":
+    elif eff_account == "live" or eff_mode == "live":
+        eff_account = "live"
         eff_mode = "live"
         _validate_live_account_start()
 

@@ -63,15 +63,21 @@ def _db_integrity_snapshot(db_path: str = DEFAULT_DB_PATH) -> Dict[str, int]:
 
 def _find_matching_processes(patterns: Tuple[str, ...]) -> List[psutil.Process]:
     my_pid = os.getpid()
+    base_norm = os.path.normcase(os.path.abspath(BASE_DIR))
     found: List[psutil.Process] = []
-    for proc in psutil.process_iter(["pid", "name", "cmdline"]):
+    for proc in psutil.process_iter(["pid", "name", "cmdline", "cwd"]):
         try:
             if proc.pid == my_pid:
+                continue
+            pname = (proc.info.get("name") or "").lower()
+            if "python" not in pname and "uvicorn" not in pname:
                 continue
             cmd = " ".join(proc.info.get("cmdline") or []).lower()
             if not cmd:
                 continue
-            if any(p in cmd for p in patterns):
+            cwd_norm = os.path.normcase(os.path.abspath(proc.info.get("cwd") or "")) if proc.info.get("cwd") else ""
+            in_workspace = (base_norm in os.path.normcase(cmd)) or (cwd_norm == base_norm)
+            if in_workspace and any(p in cmd for p in patterns):
                 found.append(proc)
         except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
             continue
@@ -88,7 +94,11 @@ def _find_port_listeners(port: int) -> List[psutil.Process]:
                 if conn.pid != my_pid and conn.pid not in seen:
                     seen.add(conn.pid)
                     try:
-                        found.append(psutil.Process(conn.pid))
+                        p = psutil.Process(conn.pid)
+                        pname = (p.name() or "").lower()
+                        pcmd = " ".join(p.cmdline() or []).lower()
+                        if ("python" in pname or "uvicorn" in pname) and ("dashboard.server" in pcmd or "uvicorn" in pcmd):
+                            found.append(p)
                     except (psutil.NoSuchProcess, psutil.AccessDenied):
                         pass
     except Exception:
@@ -114,8 +124,15 @@ def _stop_bot_safely(timeout_sec: float = 20.0) -> str:
             time.sleep(0.5)
             wait_flight += 0.5
 
-    # 2. Envia sinal limpo bot.stop
+    # 2. Envia sinal limpo bot.stop / bot_demo.stop / bot_live.stop
     tb.request_bot_stop()
+    for acc_name in ("demo", "live"):
+        try:
+            acc_stop = os.path.join(BASE_DIR, f"bot_{acc_name}.stop")
+            with open(acc_stop, "w", encoding="utf-8") as sf:
+                sf.write("stop\n")
+        except OSError:
+            pass
     deadline = time.monotonic() + timeout_sec
     while time.monotonic() < deadline:
         alive = _find_matching_processes(("trading_bot.py", "supervisor.py"))

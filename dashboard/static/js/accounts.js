@@ -54,7 +54,7 @@ export function applyAccountTheme(account) {
     if (title) title.textContent = "Ambiente de Operação Real — Binance Spot (Dinheiro Real)";
     if (desc) {
       desc.textContent =
-        "Modo Sniper (só alto potencial ≥78 pts) em gráficos 1h+, pesquisa pré-ordem (Bolsas + Notícias), Demo treinando 24/7 e aprovação obrigatória do admin.";
+        "Modo Sniper (só alto potencial ≥78 pts) em gráficos 1h+, pesquisa pré-ordem (Bolsas + Notícias), Demo treinando 24/7 e execução automática com notificação imediata de abertura.";
     }
     if (btnQuickSwitch) {
       btnQuickSwitch.textContent = "🧪 Ir para Conta Demo (Treino)";
@@ -171,11 +171,15 @@ export function renderAccountsOverview(data) {
   if (demoDot) demoDot.className = `acc-mini-dot demo ${demo.bot_online ? "online" : ""}`;
   if (liveDot) liveDot.className = `acc-mini-dot live ${live.bot_online ? "online" : ""}`;
 
-  setText("accBalDemo", fmtUsd(demo.simulated_capital_usd ?? 1000));
-  if (state.liveUsdtFree !== null && state.liveUsdtFree !== undefined) {
+  const demoDisplayBal =
+    state.demoBrokerBalance !== null && state.demoBrokerBalance !== undefined
+      ? state.demoBrokerBalance
+      : demo.simulated_capital_usd ?? 1000;
+  setText("accBalDemo", fmtUsd(demoDisplayBal));
+  if (live.is_production_keys && state.liveUsdtFree !== null && state.liveUsdtFree !== undefined) {
     setText("accBalLive", fmtUsd(state.liveUsdtFree));
   } else {
-    setText("accBalLive", live.has_keys ? "Conectada" : "Sem chaves");
+    setText("accBalLive", live.is_production_keys ? "Conectada" : "Sem conta Real");
   }
 
   setText(

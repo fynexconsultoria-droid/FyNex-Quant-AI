@@ -45,16 +45,18 @@ class PositionStore:
             cursor = conn.cursor()
             ensure_column(cursor, "open_positions", "base_balance_before", "REAL DEFAULT 0.0")
             ensure_column(cursor, "open_positions", "status", "TEXT DEFAULT 'OPEN'")
+            ensure_column(cursor, "open_positions", "side", "TEXT DEFAULT 'BUY'")
             conn.commit()
 
-    def save(self, pos: Position) -> None:
+    def save(self, pos: Position, create_only: bool = False) -> None:
         data = asdict(pos)
         data["updated_at"] = utc_now_str()
         cols = ", ".join(data.keys())
         marks = ", ".join("?" for _ in data)
+        verb = "INSERT INTO" if create_only else "INSERT OR REPLACE INTO"
         with self.db._get_connection() as conn:
             conn.execute(
-                f"INSERT OR REPLACE INTO open_positions ({cols}) VALUES ({marks})",
+                f"{verb} open_positions ({cols}) VALUES ({marks})",
                 tuple(data.values()),
             )
             conn.commit()

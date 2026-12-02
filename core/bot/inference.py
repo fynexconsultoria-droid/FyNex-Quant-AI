@@ -17,7 +17,7 @@ from core import entry_guard, macro_intelligence
 from core.bot.live_proposal_pipeline import submit_live_proposal
 from core.database import timeframe_to_seconds
 from core.logging_setup import logger
-from core.market_data import get_latest_contiguous_segment
+from core.market_data import get_latest_contiguous_segment, prepare_training_history
 from core.ml import build_features, predict_signal
 from strategy_config import resolve_barriers
 
@@ -37,9 +37,10 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
     build_fn = _tb_attr("build_features", build_features)
     predict_fn = _tb_attr("predict_signal", predict_signal)
 
-    full_history_df = get_latest_contiguous_segment(
-        runner.db.get_recent_candles(runner.symbol, runner.timeframe, limit=200), runner.timeframe
-    )
+    raw_history_df = runner.db.get_recent_candles(runner.symbol, runner.timeframe, limit=600)
+    full_history_df = get_latest_contiguous_segment(raw_history_df, runner.timeframe)
+    if len(full_history_df) < 35 and len(raw_history_df) >= 35:
+        full_history_df = prepare_training_history(raw_history_df, runner.timeframe, allow_weekend_gaps=True)
     if len(full_history_df) >= 35:
         feat_full_df, _ = build_fn(full_history_df)
         closed_features = feat_full_df.iloc[-1:][runner.feature_cols]
@@ -222,6 +223,98 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
             f"   ✋ [SINAL FILTRADO] Probabilidade de alta ({prob_up:.1%}) "
             f"abaixo do filtro combinado IA+Macro ({effective_confidence:.1%})."
         )
+    elif (
+        not runner.positions.in_position
+        and pred == 0
+        and prob_down >= effective_confidence
+        and float(feat_dict.get("ema_trend_ratio", 0.0) or 0.0) < -0.001
+        and float(feat_dict.get("htf_ema_trend_ratio", 0.0) or 0.0) <= 0.0
+    ):
+        last_trade = None
+        try:
+            with runner.db._get_connection() as conn:
+                row = conn.execute(
+                    "SELECT reason, pnl_usd, exit_time FROM simulated_trades "
+                    "WHERE symbol = ? AND timeframe = ? AND mode = ? ORDER BY id DESC LIMIT 1",
+                    (runner.symbol, runner.timeframe, runner.final_mode),
+                ).fetchone()
+                last_trade = dict(row) if row else None
+        except Exception:
+            last_trade = None
+
+        cooldown_sec = timeframe_to_seconds(runner.timeframe) * 2
+        consec_losses = runner.positions.risk.consecutive_losses() if runner.positions.risk else 0
+        daily_pnl = runner.positions.risk.daily_pnl_usd() if runner.positions.risk else 0.0
+        max_daily_loss = runner.positions.risk.max_daily_loss_usdt if runner.positions.risk else 20.0
+
+        safe_short, short_reasons = entry_guard.evaluate_short_entry_safety(
+            features_row=feat_dict,
+            macro_snapshot=runner.last_macro,
+            last_trade=last_trade,
+            cooldown_seconds=cooldown_sec,
+            consecutive_losses=consec_losses,
+            learned_guard_result=learned,
+        )
+        if safe_short:
+            safe_amount, size_mult, size_notes = entry_guard.compute_safe_position_size(
+                base_amount_usdt=runner.positions.trade_amount_usdt,
+                features_row=feat_dict,
+                macro_snapshot=runner.last_macro,
+                consecutive_losses=consec_losses,
+                daily_pnl_usd=daily_pnl,
+                max_daily_loss_usdt=max_daily_loss,
+                learned_size_multiplier=learned["size_multiplier"],
+                learned_notes=learned["matched_lessons"],
+            )
+            size_detail = f" ({'; '.join(size_notes)})" if size_notes else ""
+            if runner.account == "live" or runner.final_mode == "live":
+                submit_live_proposal(
+                    runner,
+                    symbol=runner.symbol,
+                    model_version=active_ver,
+                    prob_up=prob_down,
+                    effective_confidence=effective_confidence,
+                    current_price=current_price,
+                    dyn_tp=dyn_tp,
+                    dyn_sl=dyn_sl,
+                    feat_dict=feat_dict,
+                    fallback_base_amount=safe_amount,
+                    champion_metrics=runner.champion_metrics,
+                    side="SELL",
+                    reason_builder=lambda pot_p, mic_s: (
+                        f"{pot_p}IA Campeã SELL v{active_ver} ({prob_down:.1%} >= {effective_confidence:.1%}){size_detail}{mic_s}"
+                    ),
+                    extra_context={
+                        "candle_timestamp": closed_ts,
+                        "prediction_id": pred_id,
+                        "side": "SELL",
+                    },
+                    log_events=True,
+                )
+            else:
+                logger.info(
+                    f"   🛡️ [VENDA APROVADA DEMO] IA ({prob_down:.1%} >= {effective_confidence:.1%}) | "
+                    f"Alvo Dinâmico: TP {dyn_tp*100:.2f}% / SL {dyn_sl*100:.2f}% | "
+                    f"Caixa: ${safe_amount:.2f} ({size_mult*100:.0f}%){size_detail}"
+                )
+                runner.positions.try_open(
+                    current_price,
+                    active_ver,
+                    prob_down,
+                    side="SELL",
+                    tp_pct_override=dyn_tp,
+                    sl_pct_override=dyn_sl,
+                    amount_usdt_override=safe_amount,
+                    entry_context={
+                        "features": feat_dict,
+                        "macro": dict(runner.last_macro) if runner.last_macro else None,
+                        "candle_timestamp": closed_ts,
+                        "prediction_id": pred_id,
+                        "side": "SELL",
+                    },
+                )
+        else:
+            logger.info(f"   🛡️ [VENDA BLOQUEADA POR SEGURANÇA] {' | '.join(short_reasons)}")
 
 
 def process_closed_candle(runner: Any, closed_candle: pd.Series, current_price: float) -> None:

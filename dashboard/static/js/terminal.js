@@ -110,19 +110,36 @@ export async function fetchBinanceBalanceAuto(force = false) {
     if (!res.ok) return;
     const data = await res.json();
     if (data && data.connected) {
-      state.liveUsdtFree = Number(data.free_margin || data.balance || 0);
-      const accBalLive = document.getElementById("accBalLive");
-      if (accBalLive) {
-        accBalLive.textContent = `$${state.liveUsdtFree.toLocaleString("en-US", {
-          minimumFractionDigits: 2,
-          maximumFractionDigits: 2,
-        })}`;
+      const isDemoBroker =
+        data.is_demo === true || String(data.account_type || "").toUpperCase() === "DEMO";
+      const balVal = Number(data.free_margin || data.balance || 0);
+      const formattedBal = `$${balVal.toLocaleString("en-US", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })}`;
+
+      if (isDemoBroker) {
+        state.demoBrokerBalance = balVal;
+        state.liveUsdtFree = null;
+        const accBalDemo = document.getElementById("accBalDemo");
+        if (accBalDemo) accBalDemo.textContent = formattedBal;
+        const accBalLive = document.getElementById("accBalLive");
+        if (accBalLive) accBalLive.textContent = "Sem conta Real";
+      } else {
+        state.liveUsdtFree = balVal;
+        state.demoBrokerBalance = null;
+        const accBalLive = document.getElementById("accBalLive");
+        if (accBalLive) accBalLive.textContent = formattedBal;
       }
+
       const kpiBalance = document.getElementById("kpiBinanceBalance");
       if (kpiBalance) {
-        kpiBalance.innerHTML = `$${escapeHtml(
-          Number(data.equity || data.balance || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-        )} <span class="kpi-currency">USD</span>`;
+        const eqStr = Number(data.equity || data.balance || 0).toLocaleString("en-US", {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        });
+        const tag = isDemoBroker ? "USD (Demo)" : "USD (Real)";
+        kpiBalance.innerHTML = `$${escapeHtml(eqStr)} <span class="kpi-currency">${tag}</span>`;
       }
     }
   } catch (_) {
@@ -171,15 +188,21 @@ export async function fetchStatus() {
     const pnlUsd = document.getElementById("pnlUsd");
     if (capitalEl) {
       if (acc === "live") {
+        const hasRealBroker = Boolean(data.broker && data.broker.has_credentials && !data.broker.is_demo);
         capitalEl.textContent =
-          state.liveUsdtFree !== null && state.liveUsdtFree !== undefined
+          hasRealBroker && state.liveUsdtFree !== null && state.liveUsdtFree !== undefined
             ? `$${Number(state.liveUsdtFree).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-            : data.binance && data.binance.has_keys
+            : hasRealBroker
             ? "Conectado"
-            : "Sem Chaves";
+            : "Sem conta Real";
       } else {
-        capitalEl.textContent = `$${(data.simulated_capital || 1000).toLocaleString("en-US", {
+        const demoCap =
+          state.demoBrokerBalance !== null && state.demoBrokerBalance !== undefined
+            ? state.demoBrokerBalance
+            : data.simulated_capital || 1000;
+        capitalEl.textContent = `$${Number(demoCap).toLocaleString("en-US", {
           minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
         })}`;
       }
     }

@@ -650,6 +650,11 @@ class StockAITrader:
                     sl_price = round(price * (1.0 + sl_dist), decimals)
                     tp_price = round(price * (1.0 - tp_dist), decimals)
 
+                quote_for_open = live_quote if (live_quote and (live_quote.get("ask") or live_quote.get("price"))) else {
+                    "price": price,
+                    "bid": price,
+                    "ask": price,
+                }
                 try:
                     pos = self.store.open_position(
                         symbol=sym,
@@ -658,7 +663,7 @@ class StockAITrader:
                         leverage=lev,
                         sl_price=sl_price,
                         tp_price=tp_price,
-                        quote_override=live_quote,
+                        quote_override=quote_for_open,
                     )
                     open_stocks.append(pos)
                     last_action = {

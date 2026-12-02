@@ -8,6 +8,7 @@ e extrai o segmento contíguo mais recente sem lacunas anormais.
 
 from __future__ import annotations
 
+import os
 import time
 from typing import Any, Optional
 
@@ -19,6 +20,28 @@ from core.database import TradingDatabase, timeframe_to_ms
 from core.logging_setup import logger
 
 
+def _fetch_mt5_ohlcv_df(symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
+    """Tenta coletar candles OHLCV com tick volume real direto da Exness MT5 (retorna vazio se offline)."""
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return pd.DataFrame()
+    try:
+        from core import mt5 as mt5_broker
+
+        cfg = mt5_broker.load_mt5_config()
+        if cfg.get("broker_provider") != "mt5" or not cfg.get("has_credentials"):
+            return pd.DataFrame()
+        rows = mt5_broker.fetch_mt5_candles(symbol=symbol, timeframe=timeframe, limit=max(10, int(limit)))
+        if not rows or len(rows) < 2:
+            return pd.DataFrame()
+        df = pd.DataFrame(rows)
+        df["timestamp"] = pd.to_datetime(df["time"], unit="s", utc=True).dt.tz_localize(None)
+        df = df[["timestamp", "open", "high", "low", "close", "volume"]].copy()
+        df = df.sort_values("timestamp").drop_duplicates(subset=["timestamp"], keep="last").reset_index(drop=True)
+        return df
+    except Exception:
+        return pd.DataFrame()
+
+
 def fetch_live_ohlcv(
     exchange: Optional[Any] = None,
     symbol: str = "AAPL/USD",
@@ -27,7 +50,15 @@ def fetch_live_ohlcv(
     since: Optional[int] = None,
     max_retries: int = 3,
 ) -> pd.DataFrame:
-    """Coleta candles OHLCV unificados via Yahoo Finance (com retry automático em falhas de rede)."""
+    """Coleta candles OHLCV priorizando Exness MT5 (tick volume e preço reais) com fallback para Yahoo Finance."""
+    mt5_df = _fetch_mt5_ohlcv_df(symbol=symbol, timeframe=timeframe, limit=limit)
+    if not mt5_df.empty:
+        if since is not None:
+            since_dt = pd.to_datetime(int(since), unit="ms")
+            mt5_df = mt5_df[mt5_df["timestamp"] >= since_dt].reset_index(drop=True)
+        if not mt5_df.empty:
+            return mt5_df
+
     for attempt in range(1, max(1, max_retries) + 1):
         try:
             df = forex_market.fetch_forex_history(

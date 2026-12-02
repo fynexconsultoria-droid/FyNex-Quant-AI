@@ -42,7 +42,7 @@ class ErrorLearningStore:
         with sqlite_connection(
             self.db_path,
             timeout=15.0,
-            configure_pragmas=False,
+            configure_pragmas=True,
             write_immediate=write_immediate,
         ) as conn:
             yield conn

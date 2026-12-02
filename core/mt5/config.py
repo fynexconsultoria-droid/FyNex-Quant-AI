@@ -188,6 +188,12 @@ def load_mt5_config(env_path: Optional[str] = None) -> Dict[str, Any]:
 
     default_lot = max(0.01, min(50.0, to_float(get_env_value(env_data, "MT5_DEFAULT_LOT", "0.01"), 0.01)))
     trade_amount_usd = to_float(get_env_value(env_data, "TRADE_AMOUNT_USDT", "50"), 50.0)
+    max_trade_amount_raw = get_env_value(env_data, "MAX_TRADE_AMOUNT_USDT", "").strip()
+    max_trade_amount_usd = (
+        to_float(max_trade_amount_raw, trade_amount_usd * 2.0)
+        if max_trade_amount_raw
+        else max(trade_amount_usd * 2.0, 20.0)
+    )
     max_daily_loss = to_float(get_env_value(env_data, "MAX_DAILY_LOSS_USDT", "20"), 20.0)
     max_trades_day = int(to_float(get_env_value(env_data, "MAX_TRADES_PER_DAY", "10"), 10.0))
 
@@ -207,6 +213,7 @@ def load_mt5_config(env_path: Optional[str] = None) -> Dict[str, Any]:
         "trading_mode": raw_mode,
         "default_lot": round(default_lot, 2),
         "trade_amount_usd": trade_amount_usd,
+        "max_trade_amount_usd": max_trade_amount_usd,
         "max_daily_loss_usd": max_daily_loss,
         "max_trades_per_day": max_trades_day,
         "has_credentials": has_credentials,

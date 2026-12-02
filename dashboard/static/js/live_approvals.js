@@ -10,7 +10,7 @@ import { escapeHtml, formatPrice, setText, showToast } from "./utils.js";
 
 export async function approveLiveOrder(orderId) {
   const ok = window.confirm(
-    `⚠️ CONFIRMAR EXECUÇÃO COM DINHEIRO REAL\n\nAprovar e enviar a ordem #${orderId} para a Binance Spot Live com proteção OCO?`
+    `⚠️ CONFIRMAR EXECUÇÃO COM DINHEIRO REAL\n\nAprovar e enviar a ordem #${orderId} para a Exness MetaTrader 5 (SL/TP nativos)?`
   );
   if (!ok) return;
   try {

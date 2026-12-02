@@ -99,12 +99,14 @@ class PositionManager:
         if not self.position or current_price <= 0:
             return 0.0
         pos = self.position
+        side_u = (getattr(pos, "side", "BUY") or "BUY").strip().upper()
         if self._is_mt5_position(pos):
             cs = _contract_size_for(self.symbol)
             return XTBDeskStore.calculate_pnl_usd(
-                self.symbol, "BUY", pos.quantity, cs, pos.entry_price, current_price
+                self.symbol, side_u, pos.quantity, cs, pos.entry_price, current_price
             )
-        return (current_price - pos.entry_price) * pos.quantity
+        diff = (pos.entry_price - current_price) if side_u == "SELL" else (current_price - pos.entry_price)
+        return diff * pos.quantity
 
     def _record_exit(
         self,
@@ -122,28 +124,38 @@ class PositionManager:
         is_mt5 = self._is_mt5_position(pos)
         cs = _contract_size_for(self.symbol) if is_mt5 else 1.0
 
-        if not self.is_real:
-            effective_entry = pos.entry_price * (1.0 + PAPER_SLIPPAGE_PCT)
-            effective_exit = exit_price * (1.0 - PAPER_SLIPPAGE_PCT)
-            gross_entry_cost = effective_entry * qty
-            gross_exit_proceeds = effective_exit * qty
-            total_fees = (gross_entry_cost + gross_exit_proceeds) * PAPER_FEE_PCT
-            pnl_usd = (gross_exit_proceeds - gross_entry_cost) - total_fees
-            pnl_pct = (pnl_usd / gross_entry_cost) * 100.0 if gross_entry_cost > 0 else 0.0
-            recorded_exit_price = effective_exit
-        elif is_mt5:
+        side_u = (getattr(pos, "side", "BUY") or "BUY").strip().upper()
+        if is_mt5:
             notional = XTBDeskStore.calculate_notional_usd(self.symbol, qty, pos.entry_price, cs)
             if pnl_usd_override is not None and math.isfinite(float(pnl_usd_override)):
                 pnl_usd = float(pnl_usd_override)
             else:
                 pnl_usd = XTBDeskStore.calculate_pnl_usd(
-                    self.symbol, "BUY", qty, cs, pos.entry_price, exit_price
+                    self.symbol, side_u, qty, cs, pos.entry_price, exit_price
                 ) - max(0.0, float(fee_usd or 0.0))
             pnl_pct = (pnl_usd / notional) * 100.0 if notional > 0 else 0.0
             recorded_exit_price = exit_price
+        elif not self.is_real:
+            if side_u == "SELL":
+                effective_entry = pos.entry_price * (1.0 - PAPER_SLIPPAGE_PCT)
+                effective_exit = exit_price * (1.0 + PAPER_SLIPPAGE_PCT)
+                gross_entry_cost = effective_entry * qty
+                gross_exit_proceeds = effective_exit * qty
+                total_fees = (gross_entry_cost + gross_exit_proceeds) * PAPER_FEE_PCT
+                pnl_usd = (gross_entry_cost - gross_exit_proceeds) - total_fees
+            else:
+                effective_entry = pos.entry_price * (1.0 + PAPER_SLIPPAGE_PCT)
+                effective_exit = exit_price * (1.0 - PAPER_SLIPPAGE_PCT)
+                gross_entry_cost = effective_entry * qty
+                gross_exit_proceeds = effective_exit * qty
+                total_fees = (gross_entry_cost + gross_exit_proceeds) * PAPER_FEE_PCT
+                pnl_usd = (gross_exit_proceeds - gross_entry_cost) - total_fees
+            pnl_pct = (pnl_usd / gross_entry_cost) * 100.0 if gross_entry_cost > 0 else 0.0
+            recorded_exit_price = effective_exit
         else:
             gross_entry_cost = pos.entry_price * qty
-            pnl_usd = (exit_price - pos.entry_price) * qty - max(0.0, float(fee_usd or 0.0))
+            raw_diff = (pos.entry_price - exit_price) if side_u == "SELL" else (exit_price - pos.entry_price)
+            pnl_usd = raw_diff * qty - max(0.0, float(fee_usd or 0.0))
             pnl_pct = (pnl_usd / gross_entry_cost) * 100.0 if gross_entry_cost > 0 else 0.0
             recorded_exit_price = exit_price
 
@@ -202,21 +214,26 @@ class PositionManager:
 
         if pnl_usd < 0 and getattr(self.db, "db_path", None):
             try:
-                error_learning.ErrorLearningStore(self.db.db_path).record_trade_postmortem(
+                el_store = error_learning.ErrorLearningStore(self.db.db_path)
+                snap = el_store.get_snapshot(self.symbol, self.timeframe, order_id=final_order_id)
+                pm_params = dict((snap or {}).get("parameters") or {})
+                pm_params.setdefault("entry_price", float(pos.entry_price))
+                pm_params.setdefault("exit_price", float(recorded_exit_price))
+                pm_params.setdefault("side", side_u)
+                el_store.record_error_postmortem(
+                    source="TRADE_LOSS",
                     symbol=self.symbol,
                     timeframe=self.timeframe,
-                    mode=self.mode,
-                    entry_time=pos.entry_time,
-                    exit_time=exit_time_str,
-                    entry_price=pos.entry_price,
-                    exit_price=recorded_exit_price,
-                    reason=reason,
-                    pnl_pct=pnl_pct,
-                    pnl_usd=pnl_usd,
-                    order_id=final_order_id,
+                    params=pm_params,
+                    outcome_reason=reason,
+                    candle_timestamp=(snap or {}).get("candle_timestamp"),
+                    model_version=int(pos.model_version or 1),
+                    prob_up=float((snap or {}).get("prob_up") or 0.0),
+                    pnl_usd=float(pnl_usd),
+                    pnl_pct=float(pnl_pct),
                 )
             except Exception as err:
-                logger.debug(f"[ERROR_LEARNING] Post-mortem ignorado: {err}")
+                logger.warning(f"[ERROR_LEARNING] Falha ao registrar post-mortem de perda: {err}")
 
         emoji = "🟢" if pnl_usd >= 0 else "🔴"
         logger.info(
@@ -296,12 +313,17 @@ class PositionManager:
         current_price: float,
         model_version: int,
         confidence: float,
+        side: str = "BUY",
         tp_pct_override: Optional[float] = None,
         sl_pct_override: Optional[float] = None,
         amount_usdt_override: Optional[float] = None,
         entry_context: Optional[Dict[str, Any]] = None,
     ) -> bool:
         if self.position is not None:
+            return False
+
+        side_u = (side or "BUY").strip().upper()
+        if side_u not in ("BUY", "SELL"):
             return False
 
         eff_tp_pct = float(tp_pct_override) if tp_pct_override is not None else self.take_profit_pct
@@ -333,8 +355,8 @@ class PositionManager:
             if not route_mt5_live:
                 logger.error("   ❌ Conta Real bloqueada: corretora Exness MT5 não configurada em modo Live.")
                 return False
-            sl_target = current_price * (1.0 - eff_sl_pct)
-            tp_target = current_price * (1.0 + eff_tp_pct)
+            sl_target = current_price * (1.0 + eff_sl_pct) if side_u == "SELL" else current_price * (1.0 - eff_sl_pct)
+            tp_target = current_price * (1.0 - eff_tp_pct) if side_u == "SELL" else current_price * (1.0 + eff_tp_pct)
             lots_to_send = self._compute_mt5_lots(
                 eff_amount_usdt, current_price, float(mt5_live_cfg.get("default_lot", 0.01))
             )
@@ -342,7 +364,7 @@ class PositionManager:
             try:
                 mt5_res = mt5_broker.execute_mt5_market_order(
                     symbol=self.symbol,
-                    side="BUY",
+                    side=side_u,
                     volume_lots=lots_to_send,
                     sl_price=sl_target,
                     tp_price=tp_target,
@@ -359,11 +381,11 @@ class PositionManager:
             qty = float(mt5_res.get("lots") or lots_to_send)
             order_id = f"MT5_{mt5_res['order_id']}"
         elif route_mt5_demo:
-            sl_target = current_price * (1.0 - eff_sl_pct)
-            tp_target = current_price * (1.0 + eff_tp_pct)
+            sl_target = current_price * (1.0 + eff_sl_pct) if side_u == "SELL" else current_price * (1.0 - eff_sl_pct)
+            tp_target = current_price * (1.0 - eff_tp_pct) if side_u == "SELL" else current_price * (1.0 + eff_tp_pct)
             mt5_res = mt5_broker.execute_mt5_market_order(
                 symbol=self.symbol,
-                side="BUY",
+                side=side_u,
                 volume_lots=float(mt5_demo_cfg.get("default_lot", 0.01)),
                 sl_price=sl_target,
                 tp_price=tp_target,
@@ -373,7 +395,12 @@ class PositionManager:
                 entry_price = float(mt5_res.get("price") or current_price)
                 qty = float(mt5_res.get("lots") or mt5_demo_cfg.get("default_lot", 0.01))
                 order_id = f"MT5_{mt5_res['order_id']}"
+                logger.info(f"   ✅ [EXNESS MT5 DEMO] Ordem {side_u} executada: {order_id} ({self.symbol} @ ${entry_price:,.4f} | {qty} lote)")
             else:
+                logger.warning(
+                    f"   ⚠️ [EXNESS MT5 DEMO] Falha ao enviar ordem {side_u} em {self.symbol}: {mt5_res.get('message')}. "
+                    f"Registrando fallback PAPER local."
+                )
                 entry_price = current_price
                 qty = eff_amount_usdt / current_price
                 order_id = f"PAPER_{int(parse_utc_str(utc_now_str()).timestamp()) if parse_utc_str(utc_now_str()) else 0}"
@@ -391,27 +418,33 @@ class PositionManager:
             entry_price=entry_price,
             quantity=qty,
             order_id=order_id,
-            sl_price=entry_price * (1.0 - eff_sl_pct),
-            tp_price=entry_price * (1.0 + eff_tp_pct),
+            sl_price=entry_price * (1.0 + eff_sl_pct) if side_u == "SELL" else entry_price * (1.0 - eff_sl_pct),
+            tp_price=entry_price * (1.0 - eff_tp_pct) if side_u == "SELL" else entry_price * (1.0 + eff_tp_pct),
             oco_list_id="",
             base_balance_before=0.0,
             status="OPEN",
+            side=side_u,
         )
         self.store.save(self.position)
 
         if getattr(self.db, "db_path", None) and isinstance(entry_context, dict):
             try:
+                feats = entry_context.get("features") if isinstance(entry_context.get("features"), dict) else {}
+                macro = entry_context.get("macro") if isinstance(entry_context.get("macro"), dict) else None
                 error_learning.ErrorLearningStore(self.db.db_path).save_decision_snapshot(
                     symbol=self.symbol,
                     timeframe=self.timeframe,
-                    mode=self.mode,
-                    order_id=order_id,
-                    entry_time=self.position.entry_time,
+                    features_row=feats,
+                    macro_snapshot=macro,
+                    prob_up=float(prob_up),
+                    model_version=int(model_version),
                     candle_timestamp=entry_context.get("candle_timestamp"),
-                    params=entry_context,
+                    prediction_id=entry_context.get("prediction_id"),
+                    order_id=order_id,
+                    extra={"mode": self.mode, "side": side_u, "entry_time": self.position.entry_time},
                 )
-            except Exception:
-                pass
+            except Exception as snap_err:
+                logger.warning(f"[ERROR_LEARNING] Falha ao salvar snapshot de decisão: {snap_err}")
 
         logger.info(
             f"   🟢 [ENTRADA {self.mode.upper()}] {self.symbol} @ ${entry_price:,.4f} | "
@@ -505,19 +538,66 @@ class PositionManager:
         pos = self.position
         if pos is None or current_price <= 0:
             return
-        new_sl, stage = compute_profit_protection_stop(
+        side_u = (getattr(pos, "side", "BUY") or "BUY").strip().upper()
+        decision = compute_profit_protection_stop(
             entry_price=pos.entry_price,
-            current_price=current_price,
-            current_sl=pos.sl_price,
             tp_price=pos.tp_price,
+            current_sl=pos.sl_price,
+            high_check=current_price,
+            current_price=current_price,
+            side=side_u,
         )
-        if new_sl is None or stage is None:
+        if not decision.should_update:
             return
+        new_sl = decision.new_sl
+        stage = "TRAILING" if decision.progress >= 0.80 else "BREAKEVEN"
+        mt5_sync_tag = ""
+        if self._is_mt5_position(pos):
+            ticket_str = str(pos.order_id).split("_", 1)[1]
+            if ticket_str.isdigit():
+                try:
+                    from core import mt5 as mt5_broker
+
+                    mod_res = mt5_broker.modify_mt5_position_sl_tp(
+                        int(ticket_str), sl_price=new_sl, tp_price=pos.tp_price
+                    )
+                    if mod_res.get("success"):
+                        mt5_sync_tag = f" [SL atualizado nativamente na Exness MT5 #{ticket_str}]"
+                    else:
+                        logger.warning(
+                            f"   ⚠️ [MT5 SLTP] Não foi possível mover SL #{ticket_str}: {mod_res.get('message')} — mantendo SL anterior localmente."
+                        )
+                        return
+                except Exception as exc:
+                    logger.warning(f"   ⚠️ [MT5 SLTP] Erro ao atualizar SL #{ticket_str}: {exc} — mantendo SL anterior localmente.")
+                    return
         pos.sl_price = new_sl
         self.store.save(pos)
-        logger.info(f"   🛡️ [PROTEÇÃO {stage}] {self.symbol} SL elevado para ${new_sl:,.4f} (preço atual ${current_price:,.4f})")
+        logger.info(
+            f"   🛡️ [PROTEÇÃO {stage} | {side_u}] {self.symbol} SL ajustado para ${new_sl:,.4f} "
+            f"(preço atual ${current_price:,.4f}){mt5_sync_tag}"
+        )
 
-    def check_exits(self, current_price: float, tf_seconds: int = 0) -> Optional[str]:
+    def status_label(self) -> str:
+        """Retorna rótulo legível do estado atual da posição para logs/heartbeat."""
+        pos = self.position
+        if pos is None:
+            return "FORA (Aguardando)"
+        side_u = (getattr(pos, "side", "BUY") or "BUY").strip().upper()
+        return (
+            f"{side_u} @ ${pos.entry_price:,.4f} "
+            f"(SL=${pos.sl_price:,.4f} | TP=${pos.tp_price:,.4f})"
+        )
+
+    def check_exits(
+        self,
+        current_price: float,
+        tf_seconds: int = 0,
+        *,
+        candle_high: Optional[float] = None,
+        candle_low: Optional[float] = None,
+        candle_open_ts_ms: Optional[int] = None,
+    ) -> Optional[str]:
         if not self.in_position:
             return None
         pos = self.position
@@ -541,18 +621,49 @@ class PositionManager:
 
         self._apply_profit_protection(current_price)
 
-        if current_price <= pos.sl_price:
-            reason = "TRAILING_STOP" if pos.sl_price > pos.entry_price * 1.0005 else (
-                "BREAKEVEN" if pos.sl_price >= pos.entry_price else "STOP_LOSS"
-            )
-            if self.close(reason, current_price):
-                return reason
-            return None
+        # Usa pavios intrabar apenas se o candle abriu após a entrada (evita stop fantasma em candle da entrada)
+        use_wicks = False
+        if candle_high is not None and candle_low is not None and candle_open_ts_ms is not None:
+            entry_dt = parse_utc_str(pos.entry_time)
+            if entry_dt is not None:
+                entry_ms = int(entry_dt.timestamp() * 1000)
+                if int(candle_open_ts_ms) >= entry_ms:
+                    use_wicks = True
 
-        if current_price >= pos.tp_price:
-            if self.close("TAKE_PROFIT", current_price):
-                return "TAKE_PROFIT"
-            return None
+        side_u = (getattr(pos, "side", "BUY") or "BUY").strip().upper()
+        if side_u == "SELL":
+            sl_check_price = max(current_price, float(candle_high)) if (use_wicks and candle_high is not None) else current_price
+            tp_check_price = min(current_price, float(candle_low)) if (use_wicks and candle_low is not None) else current_price
+            if sl_check_price >= pos.sl_price:
+                reason = "TRAILING_STOP" if pos.sl_price < pos.entry_price * 0.997 else (
+                    "BREAKEVEN" if pos.sl_price <= pos.entry_price else "STOP_LOSS"
+                )
+                exec_exit = pos.sl_price if (use_wicks and not self.is_real and not self._is_mt5_position(pos)) else current_price
+                if self.close(reason, exec_exit):
+                    return reason
+                return None
+            if tp_check_price <= pos.tp_price:
+                exec_exit = pos.tp_price if (use_wicks and not self.is_real and not self._is_mt5_position(pos)) else current_price
+                if self.close("TAKE_PROFIT", exec_exit):
+                    return "TAKE_PROFIT"
+                return None
+        else:
+            sl_check_price = min(current_price, float(candle_low)) if (use_wicks and candle_low is not None) else current_price
+            tp_check_price = max(current_price, float(candle_high)) if (use_wicks and candle_high is not None) else current_price
+            if sl_check_price <= pos.sl_price:
+                reason = "TRAILING_STOP" if pos.sl_price > pos.entry_price * 1.003 else (
+                    "BREAKEVEN" if pos.sl_price >= pos.entry_price else "STOP_LOSS"
+                )
+                exec_exit = pos.sl_price if (use_wicks and not self.is_real and not self._is_mt5_position(pos)) else current_price
+                if self.close(reason, exec_exit):
+                    return reason
+                return None
+
+            if tp_check_price >= pos.tp_price:
+                exec_exit = pos.tp_price if (use_wicks and not self.is_real and not self._is_mt5_position(pos)) else current_price
+                if self.close("TAKE_PROFIT", exec_exit):
+                    return "TAKE_PROFIT"
+                return None
 
         if self.horizon_candles > 0 and tf_seconds > 0:
             entry_dt = parse_utc_str(pos.entry_time)

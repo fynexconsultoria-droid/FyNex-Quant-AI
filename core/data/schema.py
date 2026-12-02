@@ -108,6 +108,10 @@ def init_trading_database_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_trades_mode_id
         ON simulated_trades(mode, id DESC);
     """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_trades_sym_tf_mode_id
+        ON simulated_trades(symbol, timeframe, mode, id DESC);
+    """)
 
     # 4. Estado vivo legado (id=1)
     cursor.execute("""

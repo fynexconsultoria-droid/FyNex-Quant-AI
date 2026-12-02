@@ -287,6 +287,10 @@ class LiveOrderApprovalStore:
             raise ValueError(f"Preço de referência inválido: {entry_price}")
         if not (math.isfinite(amount_usdt) and amount_usdt > 0):
             raise ValueError(f"Valor USDT inválido: {amount_usdt}")
+        if not (math.isfinite(float(sl_pct)) and 0.0 < float(sl_pct) < 1.0):
+            raise ValueError(f"Stop Loss percentual inválido: {sl_pct}")
+        if not (math.isfinite(float(tp_pct)) and 0.0 < float(tp_pct) < 5.0):
+            raise ValueError(f"Take Profit percentual inválido: {tp_pct}")
 
         ctx_dict = dict(entry_context or {})
         intel_data = pre_order_intel or ctx_dict.get("pre_order_intel")
@@ -319,7 +323,8 @@ class LiveOrderApprovalStore:
             existing = conn.execute(
                 """
                 SELECT * FROM live_order_approvals
-                WHERE symbol = ? AND timeframe = ? AND side = ? AND status = 'PENDING' AND expires_at > ?
+                WHERE symbol = ? AND timeframe = ? AND side = ?
+                  AND status IN ('PENDING', 'EXECUTING') AND expires_at > ?
                 ORDER BY id DESC LIMIT 1
                 """,
                 (sym, tf, side_u, now_iso),
@@ -475,8 +480,9 @@ class LiveOrderApprovalStore:
                 raise KeyError(f"Ordem #{order_id} não encontrada.")
             if row["status"] != "PENDING":
                 raise ValueError(f"Ordem #{order_id} já foi processada (status atual: {row['status']}).")
-            if str(row["side"] or "BUY").upper() != "BUY":
-                raise ValueError(f"Direção '{row['side']}' não suportada na fila de aprovação automática (use BUY).")
+            side_u = str(row["side"] or "BUY").upper()
+            if side_u not in ("BUY", "SELL"):
+                raise ValueError(f"Direção '{row['side']}' não suportada na fila de aprovação automática (use BUY ou SELL).")
             exp_dt = parse_utc_str(row["expires_at"])
             if exp_dt is not None and exp_dt <= datetime.now(timezone.utc):
                 conn.execute(
@@ -484,6 +490,18 @@ class LiveOrderApprovalStore:
                     (now_iso, int(order_id)),
                 )
                 raise ValueError(f"Ordem #{order_id} expirou antes da aprovação.")
+            in_flight = conn.execute(
+                """
+                SELECT id FROM live_order_approvals
+                WHERE symbol = ? AND timeframe = ? AND status = 'EXECUTING' AND id != ?
+                LIMIT 1
+                """,
+                (row["symbol"], row["timeframe"], int(order_id)),
+            ).fetchone()
+            if in_flight is not None:
+                raise RuntimeError(
+                    f"Já existe outra ordem (#{in_flight['id']}) em execução para {row['symbol']} ({row['timeframe']})."
+                )
             conn.execute(
                 """
                 UPDATE live_order_approvals
@@ -498,15 +516,28 @@ class LiveOrderApprovalStore:
         db = TradingDatabase(db_path=self.db_path)
         try:
             exchange = exchange_override
-            exec_price = float(proposal["entry_price"])
+            ref_price = float(proposal["entry_price"])
+            exec_price = ref_price
+            side_exec = str(proposal.get("side") or "BUY").upper()
             if exchange_override is None:
-                try:
-                    tick = mt5_broker.fetch_mt5_ticker(symbol=proposal["symbol"]) or {}
-                    live_p = float(tick.get("ask") or tick.get("price") or 0.0)
-                    if math.isfinite(live_p) and live_p > 0:
-                        exec_price = live_p
-                except Exception:
-                    pass
+                tick = mt5_broker.fetch_mt5_ticker(symbol=proposal["symbol"]) or {}
+                live_p = float(
+                    (tick.get("bid") if side_exec == "SELL" else tick.get("ask"))
+                    or tick.get("price")
+                    or 0.0
+                )
+                if not (math.isfinite(live_p) and live_p > 0):
+                    raise RuntimeError(
+                        f"Cotação ao vivo indisponível na Exness MT5 para {proposal['symbol']} — execução abortada por segurança."
+                    )
+                max_drift = max(0.005, float(proposal["sl_pct"]) * 0.75)
+                drift = abs(live_p - ref_price) / ref_price if ref_price > 0 else 0.0
+                if drift > max_drift:
+                    raise RuntimeError(
+                        f"Desvio de preço excessivo ({drift * 100:.2f}% > {max_drift * 100:.2f}%) entre proposta "
+                        f"({ref_price:.6g}) e mercado ({live_p:.6g}) — execução abortada."
+                    )
+                exec_price = live_p
 
             profile = get_strategy_profile(proposal["timeframe"])
             risk = RiskManager(
@@ -514,7 +545,7 @@ class LiveOrderApprovalStore:
                 mode="live",
                 max_daily_loss_usdt=mt5_cfg["max_daily_loss_usd"],
                 max_trades_per_day=mt5_cfg["max_trades_per_day"],
-                max_trade_amount_usdt=max(200.0, mt5_cfg["trade_amount_usd"] * 4.0),
+                max_trade_amount_usdt=float(mt5_cfg.get("max_trade_amount_usd", mt5_cfg["trade_amount_usd"] * 2.0)),
             )
             pm = PositionManager(
                 db,
@@ -544,6 +575,7 @@ class LiveOrderApprovalStore:
                 exec_price,
                 int(proposal["model_version"]),
                 float(proposal["prob_up"]),
+                side=str(proposal.get("side") or "BUY").upper(),
                 tp_pct_override=float(proposal["tp_pct"]),
                 sl_pct_override=float(proposal["sl_pct"]),
                 amount_usdt_override=float(proposal["amount_usdt"]),
@@ -566,9 +598,14 @@ class LiveOrderApprovalStore:
                 updated = conn.execute("SELECT * FROM live_order_approvals WHERE id = ?", (int(order_id),)).fetchone()
 
             res_dict = dict(updated)
+            header_title = (
+                f"🚀 ORDEM REAL #{order_id} ABERTA AUTOMATICAMENTE (EXNESS MT5)!"
+                if str(decided_by) == "auto_live_engine"
+                else f"✅ ORDEM REAL #{order_id} APROVADA E EXECUTADA (EXNESS MT5)!"
+            )
             alerts.send_alert(
                 (
-                    f"✅ ORDEM REAL #{order_id} APROVADA E EXECUTADA (EXNESS MT5)!\n"
+                    f"{header_title}\n"
                     f"Ativo: {proposal['symbol']} ({proposal['timeframe']})\n"
                     f"Preço Executado: ${pm.position.entry_price:,.4f} | Lotes: {pm.position.quantity:.4f}\n"
                     f"TP: ${pm.position.tp_price:,.4f} | SL: ${pm.position.sl_price:,.4f}\n"

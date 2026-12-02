@@ -66,7 +66,24 @@ def run_supervised(
             creationflags |= getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
         proc = subprocess.Popen(cmd, cwd=BASE_DIR, env=child_env, creationflags=creationflags)
-        last_code = proc.wait()
+        try:
+            last_code = proc.wait()
+        except (KeyboardInterrupt, SystemExit):
+            logger.info("Sinal de interrupção recebido no supervisor. Encerrando processo filho...")
+            try:
+                with open(stop_signal_path, "w", encoding="utf-8") as sf:
+                    sf.write("stop\n")
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=10)
+            except Exception:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=5)
+                except Exception:
+                    proc.kill()
+            return 0
         elapsed = time.monotonic() - start_time
 
         if last_code == 0 or os.path.exists(stop_signal_path):
@@ -88,6 +105,13 @@ def run_supervised(
             restarts = 0
 
         restarts += 1
+        # Circuit-breaker contra crashes rápidos consecutivos (evita loop infinito em erro fatal/lock)
+        if elapsed < 10.0 and restarts >= 5 and max_restarts == 0:
+            logger.critical(
+                f"Circuit-breaker acionado: {restarts} crashes rápidos consecutivos (<10s, exit_code={last_code}). "
+                f"Abortando supervisor para evitar loop infinito."
+            )
+            return last_code
         if max_restarts > 0 and restarts > max_restarts:
             logger.critical(f"Limite de reinícios ({max_restarts}) atingido. Encerrando supervisor.")
             return last_code

@@ -9,6 +9,7 @@ de ordens a mercado com Stop Loss e Take Profit nativos na corretora.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 import time
@@ -17,7 +18,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from core.infra.cache import TTLCache
 from core.mt5.config import load_mt5_config, resolve_mt5_symbol
 
-logger = logging.getLogger("MT5Broker")
+logger = logging.getLogger("QuantTradingBot.MT5")
 
 
 def should_route_to_mt5(
@@ -81,6 +82,20 @@ def _ensure_initialized(
     server: Optional[str] = None,
     terminal_path: Optional[str] = None,
 ) -> tuple[bool, str]:
+    # Fast-path: evita re-inicializar/re-logar no MT5 a cada requisição quando já está conectado na mesma conta
+    try:
+        ti = mt5.terminal_info() if hasattr(mt5, "terminal_info") else None
+        ai = mt5.account_info() if (ti is not None and hasattr(mt5, "account_info")) else None
+        if ti is not None and getattr(ti, "connected", False) and ai is not None:
+            same_login = (not login) or (int(getattr(ai, "login", 0) or 0) == int(login))
+            same_server = (not server) or (
+                str(getattr(ai, "server", "") or "").strip().lower() == str(server).strip().lower()
+            )
+            if same_login and same_server:
+                return True, "OK"
+    except Exception:
+        pass
+
     kwargs: Dict[str, Any] = {}
     if terminal_path:
         from core.mt5.config import validate_mt5_terminal_path
@@ -103,10 +118,17 @@ def _ensure_initialized(
             "Abra o MetaTrader 5 no Windows e verifique Login, Senha e Servidor."
         )
     if login and password and server:
-        logged = mt5.login(int(login), password=str(password), server=str(server))
-        if not logged:
-            err = mt5.last_error() if hasattr(mt5, "last_error") else ("?", "Falha de login")
-            return False, f"Login recusado pela corretora MT5 ({err}). Confira número da conta, senha e servidor."
+        ai_after = mt5.account_info() if hasattr(mt5, "account_info") else None
+        already_logged = (
+            ai_after is not None
+            and int(getattr(ai_after, "login", 0) or 0) == int(login)
+            and str(getattr(ai_after, "server", "") or "").strip().lower() == str(server).strip().lower()
+        )
+        if not already_logged:
+            logged = mt5.login(int(login), password=str(password), server=str(server))
+            if not logged:
+                err = mt5.last_error() if hasattr(mt5, "last_error") else ("?", "Falha de login")
+                return False, f"Login recusado pela corretora MT5 ({err}). Confira número da conta, senha e servidor."
     return True, "OK"
 
 
@@ -246,6 +268,8 @@ def get_mt5_health(ttl_seconds: float = 8.0, env_path: Optional[str] = None) -> 
         return res
     res = test_mt5_connection(env_path=env_path)
     res["configured"] = True
+    if not res.get("connected"):
+        _MT5_HEALTH_CACHE.set("health", res)
     return res
 
 
@@ -299,7 +323,7 @@ def fetch_mt5_candles(
             return None
         mt5_sym = resolve_mt5_symbol(symbol, _available_symbol_names(mt5), suffix=cfg["symbol_suffix"])
         mt5.symbol_select(mt5_sym, True)
-        rates = mt5.copy_rates_from_pos(mt5_sym, tf_const, 0, max(10, min(int(limit), 1000)))
+        rates = mt5.copy_rates_from_pos(mt5_sym, tf_const, 0, max(10, min(int(limit), 5000)))
         if rates is None or len(rates) == 0:
             return None
         out: List[Dict[str, Any]] = []
@@ -366,6 +390,54 @@ def _pick_filling_mode(mt5: Any, sym_info: Any) -> int:
     return getattr(mt5, "ORDER_FILLING_RETURN", 2)
 
 
+def _send_with_filling_fallback(mt5: Any, request: Dict[str, Any], sym_info: Any) -> Any:
+    """Envia `order_send` com fallback automático de `type_filling` (FOK/IOC/RETURN) caso retorne 10030."""
+    invalid_fill = getattr(mt5, "TRADE_RETCODE_INVALID_FILL", 10030)
+    preferred = _pick_filling_mode(mt5, sym_info)
+    candidates = [
+        preferred,
+        getattr(mt5, "ORDER_FILLING_IOC", 1),
+        getattr(mt5, "ORDER_FILLING_FOK", 0),
+        getattr(mt5, "ORDER_FILLING_RETURN", 2),
+    ]
+    seen = set()
+    ordered = [c for c in candidates if not (c in seen or seen.add(c))]
+
+    result = None
+    for fill_mode in ordered:
+        request["type_filling"] = fill_mode
+        result = mt5.order_send(request)
+        if result is None:
+            return None
+        if getattr(result, "retcode", -1) != invalid_fill:
+            return result
+    return result
+
+
+_MAX_SPREAD_PCT_BY_CATEGORY: Dict[str, float] = {
+    "forex": 0.15,
+    "commodities": 0.25,
+    "indices": 0.25,
+    "stocks": 0.35,
+    "crypto": 0.40,
+}
+
+
+def check_mt5_spread_safety(symbol: str, bid: float, ask: float) -> Tuple[bool, float, float]:
+    """Valida se o spread em tempo real `(ask - bid) / ask` está dentro do limite seguro para a categoria do ativo."""
+    if not (bid > 0 and ask > 0 and ask >= bid):
+        return True, 0.0, 0.40
+    spread_pct = ((ask - bid) / ask) * 100.0
+    try:
+        from core.markets.catalog import MARKET_INSTRUMENTS
+
+        cat = str((MARKET_INSTRUMENTS.get((symbol or "").upper()) or {}).get("category", "crypto")).lower()
+    except Exception:
+        cat = "crypto"
+    max_pct = _MAX_SPREAD_PCT_BY_CATEGORY.get(cat, 0.35)
+    return spread_pct <= max_pct, round(spread_pct, 4), max_pct
+
+
 def execute_mt5_market_order(
     *,
     symbol: str,
@@ -376,6 +448,7 @@ def execute_mt5_market_order(
     comment: str = "FyNex Quant AI",
     magic: int = 202611,
     deviation: int = 20,
+    enforce_spread_guard: bool = True,
     env_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Envia ordem a mercado na corretora MT5 com SL/TP nativos (Forex, Cripto, Metais, Índices)."""
@@ -415,9 +488,21 @@ def execute_mt5_market_order(
         vol = round(round(raw_vol / vol_step) * vol_step, 4)
 
         order_type = getattr(mt5, "ORDER_TYPE_BUY", 0) if side_u == "BUY" else getattr(mt5, "ORDER_TYPE_SELL", 1)
-        price = float(getattr(tick, "ask", 0.0) if side_u == "BUY" else getattr(tick, "bid", 0.0))
+        tick_bid = float(getattr(tick, "bid", 0.0) or 0.0)
+        tick_ask = float(getattr(tick, "ask", 0.0) or 0.0)
+        price = tick_ask if side_u == "BUY" else tick_bid
         if not (price == price and price > 0 and price < float("inf")):
             return {"success": False, "message": f"Cotação inválida (price={price}) para '{mt5_sym}' — mercado possivelmente fechado."}
+        if enforce_spread_guard and tick_bid > 0 and tick_ask > 0:
+            spread_ok, spread_pct, max_spread_pct = check_mt5_spread_safety(symbol, tick_bid, tick_ask)
+            if not spread_ok:
+                return {
+                    "success": False,
+                    "message": (
+                        f"Spread anormal em '{mt5_sym}' ({spread_pct:.3f}% > máx {max_spread_pct:.2f}%) "
+                        "— entrada bloqueada por proteção contra liquidez baixa/rolagem."
+                    ),
+                }
         digits = int(getattr(sym_info, "digits", 5) or 5)
 
         request: Dict[str, Any] = {
@@ -447,7 +532,7 @@ def execute_mt5_market_order(
                 return {"success": False, "message": f"Take Profit ({tp_f}) incompatível com direção {side_u} @ {price}."}
             request["tp"] = round(tp_f, digits)
 
-        result = mt5.order_send(request)
+        result = _send_with_filling_fallback(mt5, request, sym_info)
         done_code = getattr(mt5, "TRADE_RETCODE_DONE", 10009)
         partial_code = getattr(mt5, "TRADE_RETCODE_DONE_PARTIAL", 10010)
         if result is None:
@@ -514,7 +599,7 @@ def close_mt5_position(ticket: int, env_path: Optional[str] = None) -> Dict[str,
             "type_time": getattr(mt5, "ORDER_TIME_GTC", 0),
             "type_filling": _pick_filling_mode(mt5, sym_info),
         }
-        result = mt5.order_send(request)
+        result = _send_with_filling_fallback(mt5, request, sym_info)
         done_code = getattr(mt5, "TRADE_RETCODE_DONE", 10009)
         partial_code = getattr(mt5, "TRADE_RETCODE_DONE_PARTIAL", 10010)
         retcode = getattr(result, "retcode", -1) if result is not None else -1
@@ -548,10 +633,19 @@ def modify_mt5_position_sl_tp(
         pos = raw[0]
         mt5_sym = str(getattr(pos, "symbol", ""))
         sym_info = mt5.symbol_info(mt5_sym)
-        digits = int(getattr(sym_info, "digits", 5) or 5) if sym_info is not None else 5
+        digits_raw = getattr(sym_info, "digits", None) if sym_info is not None else None
+        digits = int(digits_raw) if digits_raw is not None else 5
 
-        new_sl = round(float(sl_price), digits) if (sl_price is not None and float(sl_price) > 0) else float(getattr(pos, "sl", 0.0) or 0.0)
-        new_tp = round(float(tp_price), digits) if (tp_price is not None and float(tp_price) > 0) else float(getattr(pos, "tp", 0.0) or 0.0)
+        new_sl = (
+            round(float(sl_price), digits)
+            if (sl_price is not None and math.isfinite(float(sl_price)) and float(sl_price) > 0)
+            else float(getattr(pos, "sl", 0.0) or 0.0)
+        )
+        new_tp = (
+            round(float(tp_price), digits)
+            if (tp_price is not None and math.isfinite(float(tp_price)) and float(tp_price) > 0)
+            else float(getattr(pos, "tp", 0.0) or 0.0)
+        )
         request = {
             "action": getattr(mt5, "TRADE_ACTION_SLTP", 6),
             "position": int(ticket),
@@ -559,7 +653,7 @@ def modify_mt5_position_sl_tp(
             "sl": new_sl,
             "tp": new_tp,
         }
-        result = mt5.order_send(request)
+        result = _send_with_filling_fallback(mt5, request, sym_info)
         done_code = getattr(mt5, "TRADE_RETCODE_DONE", 10009)
         if result is None or getattr(result, "retcode", -1) != done_code:
             code = getattr(result, "retcode", -1) if result is not None else -1

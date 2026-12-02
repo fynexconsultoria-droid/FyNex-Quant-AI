@@ -1,5 +1,8 @@
 # Segredos
 .env
+.env.*
+!.env.example
+*.tmp
 
 # Dados e artefatos gerados em runtime
 *.db

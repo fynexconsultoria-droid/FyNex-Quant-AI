@@ -11,15 +11,34 @@ Reutilizado tanto pelo fluxo principal (`inference.py`) quanto pelo scanner mult
 
 from __future__ import annotations
 
+import os
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from core import entry_guard, macro_intelligence, mt5 as mt5_broker
-from core.logging_setup import logger
+from core.infra.env_store import get_env_value, read_env_file
+from core.logging_setup import BASE_DIR, logger
 from core.market_data import fetch_live_ohlcv
 from core.ml import build_features, predict_signal
 from strategy_config import is_operational_timeframe, resolve_barriers
 
 LIVE_OPPORTUNITY_CRYPTO_PAIRS = ("AAPL/USD", "NVDA/USD", "MSFT/USD", "TSLA/USD", "BTC/USDT")
+
+
+def is_live_auto_execute_enabled(env_path: Optional[str] = None) -> bool:
+    """
+    Indica se a Conta Real deve executar ordens automaticamente (sem aguardar aprovação manual),
+    enviando apenas notificação imediata de abertura via Telegram/WhatsApp.
+    Controlado por `LIVE_AUTO_EXECUTE` no `.env` (padrão `false` — fail-closed por segurança).
+    """
+    if env_path is None and os.environ.get("PYTEST_CURRENT_TEST"):
+        env_override = os.environ.get("LIVE_AUTO_EXECUTE", "")
+        if env_override:
+            return env_override.strip().lower() in ("true", "1", "yes", "sim")
+        return False
+    path = env_path or os.path.join(BASE_DIR, ".env")
+    env_data = read_env_file(path)
+    raw = get_env_value(env_data, "LIVE_AUTO_EXECUTE", "false")
+    return str(raw).strip().lower() in ("true", "1", "yes", "sim")
 
 
 def fetch_live_free_usdt() -> Optional[float]:
@@ -47,15 +66,17 @@ def submit_live_proposal(
     fallback_base_amount: float,
     champion_metrics: Optional[Dict[str, Any]],
     reason_builder: Callable[[str, str], str],
+    side: str = "BUY",
     extra_context: Optional[Dict[str, Any]] = None,
     log_events: bool = True,
 ) -> Optional[Tuple[Dict[str, Any], bool]]:
     """
-    Executa todas as barreiras de governança Live e cria a proposta de aprovação.
+    Executa todas as barreiras de governança Live e cria/executa a ordem (BUY ou SELL).
     Retorna `(proposal, created)` ou `None` se bloqueado por algum filtro.
     """
+    side_u = (side or "BUY").strip().upper()
     pre_intel = macro_intelligence.build_live_pre_order_intelligence(
-        symbol, side="BUY", refresh_ttl_seconds=60.0
+        symbol, side=side_u, refresh_ttl_seconds=60.0
     )
     if not pre_intel.get("allow_live_proposal", True):
         if log_events:
@@ -81,6 +102,7 @@ def submit_live_proposal(
             min_confidence=float(live_pol["live_min_confidence_pct"]) / 100.0,
             min_potential_score=float(live_pol["live_min_potential_score"]),
             min_risk_reward=float(live_pol["live_min_risk_reward"]),
+            side=side,
         )
         if not hp_ok:
             if log_events:
@@ -126,6 +148,8 @@ def submit_live_proposal(
     if extra_context:
         entry_context.update(extra_context)
 
+    auto_exec = is_live_auto_execute_enabled()
+
     proposal, created = runner.live_approvals.create_proposal(
         symbol=symbol,
         timeframe=runner.timeframe,
@@ -136,11 +160,41 @@ def submit_live_proposal(
         sl_pct=dyn_sl,
         tp_pct=dyn_tp,
         amount_usdt=live_amount,
-        side="BUY",
+        side=side_u,
         reason=reason_builder(pot_prefix, micro_suffix),
         pre_order_intel=pre_intel,
         entry_context=entry_context,
+        notify=not auto_exec,
     )
+
+    if auto_exec:
+        try:
+            executed = runner.live_approvals.approve_and_execute(
+                int(proposal["id"]),
+                decided_by="auto_live_engine",
+                note="Execução automática Conta Real (notificação de abertura enviada)",
+            )
+            if runner.positions is not None and not runner.positions.in_position:
+                try:
+                    runner.positions.restore()
+                except Exception:
+                    pass
+            if log_events:
+                logger.info(
+                    f"   🚀 [CONTA REAL AUTOMÁTICA] Ordem #{executed['id']} em {symbol} ({runner.timeframe}) "
+                    f"aberta na Exness MT5 @ ${float(executed.get('execution_price') or current_price):,.4f} "
+                    f"(notificação enviada)."
+                )
+            return executed, True
+        except PermissionError as perm_err:
+            if log_events:
+                logger.warning(f"   🔒 [CONTA REAL AUTOMÁTICA BLOQUEADA] Ordem #{proposal['id']} ({symbol}): {perm_err}")
+            return proposal, created
+        except Exception as exec_err:
+            if log_events:
+                logger.error(f"   ❌ [FALHA EXECUÇÃO AUTOMÁTICA CONTA REAL] Ordem #{proposal['id']} ({symbol}): {exec_err}")
+            return proposal, created
+
     if log_events:
         if created:
             logger.info(

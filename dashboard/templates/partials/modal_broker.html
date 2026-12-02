@@ -1,0 +1,181 @@
+  <!-- Modal de Conexão / Troca de Conta MetaTrader 5 (Exness) -->
+  <div class="modal-overlay" id="brokerModalOverlay" role="dialog" aria-modal="true" aria-labelledby="brokerModalTitle">
+    <div class="binance-modal">
+      <div class="modal-header">
+        <div class="modal-brand">
+          <div class="binance-modal-logo" aria-hidden="true">
+            <span style="font-size: 1.35rem;">🌐</span>
+          </div>
+          <div>
+            <h2 id="brokerModalTitle">Corretora MetaTrader 5 (Exness)</h2>
+            <p class="modal-sub">Conecte ou troque sua conta MT5 Demo ou Real (Login, Senha e Servidor)</p>
+          </div>
+        </div>
+        <button type="button" class="modal-close-btn" id="btnCloseBrokerModal" aria-label="Fechar">&times;</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="binance-status-banner disconnected" id="brokerStatusBanner">
+          <span class="banner-icon" id="brokerBannerIcon">🔌</span>
+          <div class="banner-text">
+            <strong id="brokerBannerTitle">Carregando configuração MT5...</strong>
+            <span id="brokerBannerDesc">Informe Login, Senha de negociação e Servidor exato da sua conta Exness MT5.</span>
+          </div>
+        </div>
+
+        <div>
+          <div class="form-label">
+            <span>Tipo de Conta MT5</span>
+            <span class="label-hint">Protege a conta Real contra envios acidentais</span>
+          </div>
+          <div class="segmented-control">
+            <button type="button" class="segment-btn active" id="btnBrokerEnvDemo" data-demo="true">
+              <span class="seg-icon">🧪</span>
+              <span>
+                <span class="seg-title">Conta Demo</span>
+                <span class="seg-sub">Treino IA sem risco (Exness-MT5Trial)</span>
+              </span>
+            </button>
+            <button type="button" class="segment-btn" id="btnBrokerEnvReal" data-demo="false">
+              <span class="seg-icon">💎</span>
+              <span>
+                <span class="seg-title">Conta Real</span>
+                <span class="seg-sub">Dinheiro real (Exness-MT5Real)</span>
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div class="form-label">
+            <span>Modo de Operação do Robô</span>
+            <span class="label-hint">Para operar na Exness Demo, escolha "Demo MT5"</span>
+          </div>
+          <div class="mode-selector-grid">
+            <label class="mode-option">
+              <input type="radio" name="brokerTradingMode" value="paper" id="brokerModePaper">
+              <div class="mode-card">
+                <span class="mode-icon">📄</span>
+                <span class="mode-title">Paper (Simulado)</span>
+                <span class="mode-desc">Ordens virtuais locais sem enviar ao MT5.</span>
+              </div>
+            </label>
+            <label class="mode-option">
+              <input type="radio" name="brokerTradingMode" value="demo" id="brokerModeDemo" checked>
+              <div class="mode-card">
+                <span class="mode-icon">🧪</span>
+                <span class="mode-title">Demo MT5</span>
+                <span class="mode-desc">Envia ordens reais para sua Conta Demo no MT5.</span>
+              </div>
+            </label>
+            <label class="mode-option">
+              <input type="radio" name="brokerTradingMode" value="live" id="brokerModeLive">
+              <div class="mode-card live-mode">
+                <span class="mode-icon">💎</span>
+                <span class="mode-title">Conta Real</span>
+                <span class="mode-desc">Ordens com dinheiro real (exige trava liberada).</span>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <div>
+            <label class="form-label" for="brokerLoginInput">
+              <span>Login MT5 (Número da Conta)</span>
+              <span class="label-hint">Apenas dígitos</span>
+            </label>
+            <div class="input-with-action">
+              <input type="text" id="brokerLoginInput" inputmode="numeric" autocomplete="off" placeholder="Ex.: 123456789">
+            </div>
+          </div>
+
+          <div>
+            <label class="form-label" for="brokerPasswordInput">
+              <span>Senha de Negociação MT5</span>
+              <span class="label-hint" id="brokerPasswordHint">Obrigatória ao trocar conta</span>
+            </label>
+            <div class="input-with-action">
+              <input type="password" id="brokerPasswordInput" autocomplete="new-password" placeholder="Senha da conta MT5">
+              <button type="button" class="input-inner-btn" id="btnToggleBrokerPwd">Mostrar</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <div>
+            <label class="form-label" for="brokerServerInput">
+              <span>Servidor MT5</span>
+              <span class="label-hint">Exato como na Exness</span>
+            </label>
+            <div class="input-with-action">
+              <input type="text" id="brokerServerInput" autocomplete="off" placeholder="Ex.: Exness-MT5Trial">
+            </div>
+          </div>
+
+          <div>
+            <label class="form-label" for="brokerSuffixInput">
+              <span>Sufixo de Símbolo (Opcional)</span>
+              <span class="label-hint">Exness Standard usa "m"</span>
+            </label>
+            <div class="input-with-action">
+              <input type="text" id="brokerSuffixInput" autocomplete="off" placeholder="Ex.: m (ou deixe vazio)">
+            </div>
+          </div>
+        </div>
+
+        <div class="form-grid">
+          <div>
+            <label class="form-label" for="brokerLotInput">
+              <span>Lote Padrão</span>
+              <span class="label-hint">Comece com 0.01</span>
+            </label>
+            <div class="amount-input-row">
+              <div class="input-prefix-box" style="width: 120px;">
+                <input type="number" id="brokerLotInput" min="0.01" max="50" step="0.01" value="0.01">
+                <span class="input-suffix">lote</span>
+              </div>
+              <div class="quick-amounts">
+                <button type="button" class="quick-btn" data-broker-lot="0.01">0.01</button>
+                <button type="button" class="quick-btn" data-broker-lot="0.05">0.05</button>
+                <button type="button" class="quick-btn" data-broker-lot="0.10">0.10</button>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <label class="form-label" for="brokerTerminalPathInput">
+              <span>Caminho do Terminal (Opcional)</span>
+              <span class="label-hint">Deixe vazio p/ auto-detectar</span>
+            </label>
+            <div class="input-with-action">
+              <input type="text" id="brokerTerminalPathInput" autocomplete="off" placeholder="C:\Program Files\MetaTrader 5\terminal64.exe">
+            </div>
+          </div>
+        </div>
+
+        <div class="test-result-box" id="brokerTestResultBox" style="display: none;">
+          <div class="test-result-title" id="brokerTestResultTitle">Resultado do Teste</div>
+          <div id="brokerTestResultMsg" style="font-size: 0.8rem; color: #cbd5e1;"></div>
+          <div class="test-balances-grid" id="brokerTestResultGrid"></div>
+        </div>
+
+        <div class="security-notice-box">
+          <span class="notice-icon">🛡️</span>
+          <div class="notice-content">
+            <h4>Como conectar sua conta Demo Exness</h4>
+            <p>
+              Abra o <strong>MetaTrader 5</strong> no Windows com <strong>Algo Trading</strong> ativado (verde), pegue o
+              <code>Login</code>, <code>Servidor</code> (ex.: <code>Exness-MT5Trial...</code>) e a <code>Senha de negociação</code> na Área Pessoal da Exness e clique em <strong>Salvar e Conectar</strong>.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary" id="btnCancelBrokerModal">Fechar</button>
+        <button type="button" class="btn btn-secondary" id="btnTestBrokerConn">🩺 Testar Conexão</button>
+        <button type="button" class="btn-binance-primary" id="btnSaveBrokerConfig">💾 Salvar e Conectar</button>
+      </div>
+    </div>
+  </div>

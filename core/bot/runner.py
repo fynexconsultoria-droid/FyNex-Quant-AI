@@ -41,7 +41,7 @@ from core.logging_setup import (
     logger,
     normalize_account,
 )
-from core.market_data import backfill_candles, fetch_live_ohlcv, get_latest_contiguous_segment
+from core.market_data import backfill_candles, fetch_live_ohlcv, get_latest_contiguous_segment, prepare_training_history
 from core.ml import DynamicCalibrator, ModelPersistence
 from core.process import (
     acquire_single_instance_lock,
@@ -392,7 +392,7 @@ class TradingBotRunner:
                 mode=self.final_mode,
                 max_daily_loss_usdt=mt5_cfg["max_daily_loss_usd"],
                 max_trades_per_day=mt5_cfg["max_trades_per_day"],
-                max_trade_amount_usdt=max(200.0, mt5_cfg["trade_amount_usd"] * 4.0),
+                max_trade_amount_usdt=float(mt5_cfg.get("max_trade_amount_usd", mt5_cfg["trade_amount_usd"] * 2.0)),
             )
             self.positions = PositionManager(
                 self.db,
@@ -415,9 +415,14 @@ class TradingBotRunner:
             novos_inseridos = backfill_candles(
                 self.db, self.exchange, symbol=self.symbol, timeframe=self.timeframe, min_candles=1000
             )
-            recent_df = get_latest_contiguous_segment(
-                self.db.get_recent_candles(self.symbol, self.timeframe, limit=1200), self.timeframe
-            )
+            raw_recent_df = self.db.get_recent_candles(self.symbol, self.timeframe, limit=1200)
+            recent_df = get_latest_contiguous_segment(raw_recent_df, self.timeframe)
+            if len(recent_df) < 40 and len(raw_recent_df) >= 40:
+                logger.warning(
+                    f"Segmento contíguo estrito curto ({len(recent_df)} candles por lacuna no feed); "
+                    f"usando histórico contínuo tolerante a lacunas ({len(raw_recent_df)} candles)."
+                )
+                recent_df = prepare_training_history(raw_recent_df, self.timeframe, allow_weekend_gaps=True)
             if recent_df.empty:
                 logger.error("Falha ao coletar dados da exchange. Verifique a conexão com a internet.")
                 return
@@ -466,6 +471,7 @@ class TradingBotRunner:
                     open_candle_ts_ms = int(live_df["timestamp"].iloc[-1].timestamp() * 1000)
                     self.positions.check_exits(
                         current_price,
+                        tf_seconds=timeframe_to_seconds(self.timeframe),
                         candle_high=float(live_df["high"].iloc[-1]),
                         candle_low=float(live_df["low"].iloc[-1]),
                         candle_open_ts_ms=open_candle_ts_ms,
@@ -480,8 +486,8 @@ class TradingBotRunner:
                                 self.live_approvals.poll_telegram_admin_commands()
                                 if not self.positions.in_position:
                                     self.positions.restore()
-                            except Exception:
-                                pass
+                            except Exception as tg_err:
+                                logger.warning(f"⚠️ [TELEGRAM POLL] Erro ao verificar comandos admin: {tg_err}")
                     self._publish_state()
                     self._emit_heartbeat(current_price)
                     consecutive_errors = 0

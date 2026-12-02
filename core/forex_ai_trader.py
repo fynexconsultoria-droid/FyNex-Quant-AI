@@ -611,6 +611,11 @@ class ForexAITrader:
                                     comment="FyNex Forex AI",
                                 )
                                 if mt5_res.get("success"):
+                                    raw_tid = str(mt5_res.get("order_id") or "0")
+                                    tid = int(raw_tid) if raw_tid.isdigit() else 0
+                                    if tid > 0:
+                                        self.store.attach_mt5_ticket(int(pos["id"]), tid)
+                                        pos["mt5_ticket"] = tid
                                     mt5_tag = f" | 🌐 MT5 #{mt5_res['order_id']}"
                                 else:
                                     logger.warning(f"💱 [MT5 DEMO] {sym} não espelhado no MT5: {mt5_res.get('message')}")
