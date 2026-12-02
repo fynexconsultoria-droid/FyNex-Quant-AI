@@ -29,7 +29,13 @@ from core.database import TradingDatabase
 from core.infra.utils import parse_utc_str
 from core.intelligence.intermarket import evaluate_intermarket_and_policy
 from core.logging_setup import DEFAULT_MODELS_DIR
-from core.ml import ModelPersistence, build_features, predict_prob_up
+from core.ml import (
+    CROSS_MACRO_SYMBOL,
+    ModelPersistence,
+    build_features,
+    load_intermarket_benchmarks,
+    predict_prob_up,
+)
 from core.trading.risk import KILL_SWITCH_PATH
 
 logger = logging.getLogger("QuantTradingBot")
@@ -127,15 +133,19 @@ def evaluate_forex_opportunity(
     macro_snapshot: Optional[Dict[str, Any]] = None,
     ml_model: Optional[Any] = None,
     ml_feature_cols: Optional[List[str]] = None,
+    benchmark_dfs: Optional[Dict[str, pd.DataFrame]] = None,
+    cross_model: Optional[Any] = None,
+    cross_feature_cols: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Avalia um par Forex/Commodity/Índice em velas fechadas de 1h combinando
-    confluência técnica, EMA 50, Dólar (DXY) e (quando treinado) modelo Machine Learning local.
+    confluência técnica, EMA 50, Dólar (DXY), features intermercado causais e
+    modelos ML (por ativo + Cross-Asset Ranker).
     """
     if df.empty or len(df) < 35:
         return None
 
-    feat_df, default_fcols = build_features(df)
+    feat_df, default_fcols = build_features(df, benchmark_dfs=benchmark_dfs)
     if feat_df.empty:
         return None
     row = feat_df.iloc[-1]
@@ -258,6 +268,28 @@ def evaluate_forex_opportunity(
         except Exception as ml_err:
             logger.debug(f"[FOREX IA ML] Inferência ignorada para {symbol}: {ml_err}")
 
+    # 5b. Confluência com Cross-Asset Ranker (treinado em dezenas de milhares de velas macro)
+    cross_prob_up: Optional[float] = None
+    if cross_model is not None and cross_feature_cols:
+        try:
+            row_ext = feat_df.iloc[-1:].copy()
+            if "cross_ret_5_rank" in cross_feature_cols and "cross_ret_5_rank" not in row_ext.columns:
+                row_ext["cross_ret_5_rank"] = 0.5
+            if all(c in row_ext.columns for c in cross_feature_cols):
+                X_cross = row_ext[list(cross_feature_cols)]
+                if not X_cross.isna().values.any():
+                    cp = float(predict_prob_up(cross_model, X_cross))
+                    if math.isfinite(cp):
+                        cross_prob_up = round(cp, 4)
+                        if cp >= 0.52:
+                            buy_pts += 10.0
+                            sell_pts -= 8.0
+                            buy_reasons.append(f"Ranker {cp*100:.0f}%")
+                        elif cp <= 0.20:
+                            buy_pts -= 16.0
+        except Exception as cx_err:
+            logger.debug(f"[FOREX IA CROSS-ML] Inferência ignorada para {symbol}: {cx_err}")
+
     # Empate ou falta de direção clara -> NEUTRAL
     if buy_pts == sell_pts:
         return {"symbol": symbol, "side": "NEUTRAL", "score": 0.0, "reason": "Sem direção dominante"}
@@ -309,7 +341,17 @@ def evaluate_forex_opportunity(
         "rsi_14": round(rsi, 1),
         "adx_14": round(adx * 100.0, 1),
         "ml_prob_up": ml_prob_up,
-        "ml_active": ml_prob_up is not None,
+        "cross_prob_up": cross_prob_up,
+        "ml_active": (ml_prob_up is not None) or (cross_prob_up is not None),
+        "features_snapshot": {
+            "rsi_14": round(rsi, 2),
+            "adx_14": round(adx, 4),
+            "atr_pct": round(atr_pct, 5),
+            "bb_pos": round(bb_pos, 4),
+            "ema_trend_ratio": round(ema_ratio, 5),
+            "return_3": round(ret_3, 5),
+            "side": side,
+        },
         "intermarket_score": im_info["intermarket_score"],
         "policy_score": im_info["policy_score"],
         "intermarket_regime": im_info["regime"],
@@ -486,6 +528,8 @@ class ForexAITrader:
         opportunities: List[Dict[str, Any]] = []
 
         now_epoch = int(now_dt_check.timestamp())
+        benchmark_dfs = load_intermarket_benchmarks(self.db, timeframe="1h", limit=500)
+        cross_model, cross_cols = self._get_symbol_ml_model(CROSS_MACRO_SYMBOL)
 
         def _analyze_one(sym: str) -> Optional[Dict[str, Any]]:
             try:
@@ -517,6 +561,9 @@ class ForexAITrader:
                         macro_snapshot=macro_snapshot,
                         ml_model=ml_model,
                         ml_feature_cols=ml_fcols,
+                        benchmark_dfs=benchmark_dfs if benchmark_dfs else None,
+                        cross_model=cross_model,
+                        cross_feature_cols=cross_cols,
                     )
                 except TypeError:
                     return evaluate_forex_opportunity(sym, df, macro_snapshot=macro_snapshot)
@@ -582,6 +629,17 @@ class ForexAITrader:
                 if self._is_symbol_in_sl_cooldown(sym, recent_xtb_trades, now_dt_utc):
                     logger.info(f"🛡️ [FOREX IA COOLDOWN] {sym} em resfriamento pós-Stop Loss ({self.sl_cooldown_hours:.0f}h) — entrada ignorada.")
                     continue
+                try:
+                    upcoming_ev = self.db.get_upcoming_events(
+                        sym, now_utc=now_dt_utc, hours_before=2.0, hours_after=0.5, min_impact="HIGH"
+                    )
+                    if upcoming_ev:
+                        logger.info(
+                            f"🛡️ [CALENDÁRIO EVENTOS] {sym} pausado: evento de alto impacto próximo ({upcoming_ev[0].get('title')})."
+                        )
+                        continue
+                except Exception:
+                    pass
                 cand_usd_bias = _usd_exposure_direction(sym, best["side"])
                 if self.block_correlated_usd and cand_usd_bias and cand_usd_bias in open_usd_biases:
                     logger.info(f"🛡️ [FOREX IA ANTI-CORRELAÇÃO] {sym} ({best['side']} -> {cand_usd_bias}) bloqueado: já há exposição ativa nessa direção do USD.")
@@ -670,6 +728,24 @@ class ForexAITrader:
                         open_syms.add(sym)
                         if cand_usd_bias:
                             open_usd_biases.add(cand_usd_bias)
+                        try:
+                            from core.error_learning import ErrorLearningStore
+
+                            ErrorLearningStore(self.db_path).save_decision_snapshot(
+                                symbol=sym,
+                                timeframe="1h",
+                                features_row=dict(best.get("features_snapshot") or {}),
+                                macro_snapshot=macro_snapshot,
+                                prob_up=float(best.get("ml_prob_up") or best.get("cross_prob_up") or 0.0),
+                                extra={
+                                    "side": pos["side"],
+                                    "score": best.get("score"),
+                                    "potential_score": best.get("potential_score"),
+                                    "entry_price": pos["entry_price"],
+                                },
+                            )
+                        except Exception:
+                            pass
                         mt5_tag = f" | 🌐 MT5 #{pos['mt5_ticket']}" if int(pos.get("mt5_ticket") or 0) > 0 else ""
                         last_action = (
                             f"Ordem {pos['side']} {pos['lots']} lote(s) em {sym} @ {pos['entry_price']} "

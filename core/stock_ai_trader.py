@@ -33,7 +33,13 @@ from core.forex_ai_trader import _us_eastern_dt
 from core.infra.utils import finite_float as _safe_float, parse_utc_str
 from core.intelligence.intermarket import evaluate_intermarket_and_policy
 from core.logging_setup import DEFAULT_MODELS_DIR
-from core.ml import ModelPersistence, build_features, predict_prob_up
+from core.ml import (
+    CROSS_STOCKS_SYMBOL,
+    ModelPersistence,
+    build_features,
+    load_intermarket_benchmarks,
+    predict_prob_up,
+)
 from core.trading.risk import KILL_SWITCH_PATH
 
 logger = logging.getLogger("QuantTradingBot")
@@ -139,10 +145,17 @@ def evaluate_stock_opportunity(
     ml_feature_cols_1h: Optional[List[str]] = None,
     ml_model_1d: Optional[Any] = None,
     ml_feature_cols_1d: Optional[List[str]] = None,
+    benchmark_dfs_1h: Optional[Dict[str, pd.DataFrame]] = None,
+    benchmark_dfs_1d: Optional[Dict[str, pd.DataFrame]] = None,
+    cross_model_1h: Optional[Any] = None,
+    cross_feature_cols_1h: Optional[List[str]] = None,
+    cross_model_1d: Optional[Any] = None,
+    cross_feature_cols_1d: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Avalia uma ação EUA (Exness) combinando Swing Trade (1d) + Intraday (1h),
-    volume anormal, filtro anti-gap, regime macro (VIX/S&P500) e modelos ML treinados.
+    volume anormal, filtro anti-gap, regime macro (VIX/S&P500), features intermercado
+    causais e modelos ML (por ativo + Cross-Asset Ranker).
     """
     has_1h = df_1h is not None and not df_1h.empty and len(df_1h) >= 35
     has_1d = df_1d is not None and not df_1d.empty and len(df_1d) >= 35
@@ -151,9 +164,10 @@ def evaluate_stock_opportunity(
 
     primary_df = df_1h if has_1h else df_1d
     primary_tf = "1h" if has_1h else "1d"
+    primary_bench = benchmark_dfs_1h if primary_tf == "1h" else benchmark_dfs_1d
     horizon_mode = "SWING+INTRADAY" if (has_1h and has_1d) else ("INTRADAY_1H" if has_1h else "SWING_1D")
 
-    feat_df, default_fcols = build_features(primary_df)
+    feat_df, default_fcols = build_features(primary_df, benchmark_dfs=primary_bench)
     if feat_df.empty:
         return None
     row = feat_df.iloc[-1]
@@ -280,41 +294,72 @@ def evaluate_stock_opportunity(
 
     if ml_model_1h is not None and has_1h:
         try:
-            f_1h, cols_1h = (feat_df, default_fcols) if primary_tf == "1h" else build_features(df_1h)
+            f_1h, cols_1h = (feat_df, default_fcols) if primary_tf == "1h" else build_features(df_1h, benchmark_dfs=benchmark_dfs_1h)
             use_cols = list(ml_feature_cols_1h) if ml_feature_cols_1h else list(cols_1h)
-            X_1h = f_1h.iloc[-1:][use_cols]
-            if not X_1h.empty and not X_1h.isna().values.any():
-                p_up = float(predict_prob_up(ml_model_1h, X_1h))
-                if math.isfinite(p_up):
-                    ml_prob_1h = round(p_up, 4)
-                    if p_up >= 0.50:
-                        buy_pts += 12.0
-                        sell_pts -= 10.0
-                        buy_reasons.append(f"ML-1H {p_up*100:.0f}%")
-                    elif p_up <= 0.20:
-                        buy_pts -= 22.0
-                        sell_reasons.append(f"ML-1H Veto BUY ({p_up*100:.0f}%)")
+            if all(c in f_1h.columns for c in use_cols):
+                X_1h = f_1h.iloc[-1:][use_cols]
+                if not X_1h.empty and not X_1h.isna().values.any():
+                    p_up = float(predict_prob_up(ml_model_1h, X_1h))
+                    if math.isfinite(p_up):
+                        ml_prob_1h = round(p_up, 4)
+                        if p_up >= 0.50:
+                            buy_pts += 12.0
+                            sell_pts -= 10.0
+                            buy_reasons.append(f"ML-1H {p_up*100:.0f}%")
+                        elif p_up <= 0.20:
+                            buy_pts -= 22.0
+                            sell_reasons.append(f"ML-1H Veto BUY ({p_up*100:.0f}%)")
         except Exception as err:
             logger.debug(f"[AÇÕES IA ML-1H] Inferência ignorada para {symbol}: {err}")
 
     if ml_model_1d is not None and has_1d:
         try:
-            f_1d, cols_1d = (feat_df, default_fcols) if primary_tf == "1d" else build_features(df_1d)
+            f_1d, cols_1d = (feat_df, default_fcols) if primary_tf == "1d" else build_features(df_1d, benchmark_dfs=benchmark_dfs_1d)
             use_cols = list(ml_feature_cols_1d) if ml_feature_cols_1d else list(cols_1d)
-            X_1d = f_1d.iloc[-1:][use_cols]
-            if not X_1d.empty and not X_1d.isna().values.any():
-                p_up = float(predict_prob_up(ml_model_1d, X_1d))
-                if math.isfinite(p_up):
-                    ml_prob_1d = round(p_up, 4)
-                    if p_up >= 0.50:
-                        buy_pts += 12.0
-                        sell_pts -= 10.0
-                        buy_reasons.append(f"ML-1D {p_up*100:.0f}%")
-                    elif p_up <= 0.20:
-                        buy_pts -= 22.0
-                        sell_reasons.append(f"ML-1D Veto BUY ({p_up*100:.0f}%)")
+            if all(c in f_1d.columns for c in use_cols):
+                X_1d = f_1d.iloc[-1:][use_cols]
+                if not X_1d.empty and not X_1d.isna().values.any():
+                    p_up = float(predict_prob_up(ml_model_1d, X_1d))
+                    if math.isfinite(p_up):
+                        ml_prob_1d = round(p_up, 4)
+                        if p_up >= 0.50:
+                            buy_pts += 12.0
+                            sell_pts -= 10.0
+                            buy_reasons.append(f"ML-1D {p_up*100:.0f}%")
+                        elif p_up <= 0.20:
+                            buy_pts -= 22.0
+                            sell_reasons.append(f"ML-1D Veto BUY ({p_up*100:.0f}%)")
         except Exception as err:
             logger.debug(f"[AÇÕES IA ML-1D] Inferência ignorada para {symbol}: {err}")
+
+    # 6a. Cross-Asset Opportunity Ranker (treinado em todas as Ações EUA combinadas)
+    cross_prob_up: Optional[float] = None
+    for tag, cx_mdl, cx_cols, has_tf, raw_tf_df, tf_bench in (
+        ("Ranker-1H", cross_model_1h, cross_feature_cols_1h, has_1h, df_1h, benchmark_dfs_1h),
+        ("Ranker-1D", cross_model_1d, cross_feature_cols_1d, has_1d, df_1d, benchmark_dfs_1d),
+    ):
+        if cx_mdl is None or not cx_cols or not has_tf or raw_tf_df is None:
+            continue
+        try:
+            tf_key = "1h" if tag.endswith("1H") else "1d"
+            f_cx, _ = (feat_df, default_fcols) if primary_tf == tf_key else build_features(raw_tf_df, benchmark_dfs=tf_bench)
+            row_cx = f_cx.iloc[-1:].copy()
+            if "cross_ret_5_rank" in cx_cols and "cross_ret_5_rank" not in row_cx.columns:
+                row_cx["cross_ret_5_rank"] = 0.5
+            if all(c in row_cx.columns for c in cx_cols):
+                X_cx = row_cx[list(cx_cols)]
+                if not X_cx.isna().values.any():
+                    cp = float(predict_prob_up(cx_mdl, X_cx))
+                    if math.isfinite(cp):
+                        cross_prob_up = round(max(cross_prob_up or 0.0, cp), 4)
+                        if cp >= 0.52:
+                            buy_pts += 9.0
+                            sell_pts -= 7.0
+                            buy_reasons.append(f"{tag} {cp*100:.0f}%")
+                        elif cp <= 0.20:
+                            buy_pts -= 14.0
+        except Exception as cx_err:
+            logger.debug(f"[AÇÕES IA {tag}] Inferência ignorada para {symbol}: {cx_err}")
 
     # 6b. Confirmação de Força (ADX) e Volume Institucional aplicada após consenso 1H + 1D + Macro + ML
     if adx >= 0.22:
@@ -369,7 +414,17 @@ def evaluate_stock_opportunity(
         "daily_trend": daily_trend.get("direction", "NEUTRAL"),
         "ml_prob_up_1h": ml_prob_1h,
         "ml_prob_up_1d": ml_prob_1d,
-        "ml_active": (ml_prob_1h is not None) or (ml_prob_1d is not None),
+        "cross_prob_up": cross_prob_up,
+        "ml_active": (ml_prob_1h is not None) or (ml_prob_1d is not None) or (cross_prob_up is not None),
+        "features_snapshot": {
+            "rsi_14": round(rsi, 2),
+            "adx_14": round(adx, 4),
+            "atr_pct": round(atr_pct, 5),
+            "bb_pos": round(bb_pos, 4),
+            "ema_trend_ratio": round(ema_ratio, 5),
+            "return_3": round(ret_3, 5),
+            "side": side,
+        },
         "intermarket_score": im_info["intermarket_score"],
         "policy_score": im_info["policy_score"],
         "intermarket_regime": im_info["regime"],
@@ -554,6 +609,10 @@ class StockAITrader:
             return self.last_scan_report
 
         now_epoch = int(now_dt.timestamp())
+        bench_1h = load_intermarket_benchmarks(self.db, timeframe="1h", limit=500)
+        bench_1d = load_intermarket_benchmarks(self.db, timeframe="1d", limit=500)
+        cx_mdl_1h, cx_cols_1h = self._get_symbol_ml_model(CROSS_STOCKS_SYMBOL, "1h")
+        cx_mdl_1d, cx_cols_1d = self._get_symbol_ml_model(CROSS_STOCKS_SYMBOL, "1d")
 
         def _drop_if_open(raw_c: List[Dict[str, Any]], tf_sec: int) -> List[Dict[str, Any]]:
             if raw_c and (int(raw_c[-1].get("time", 0)) + tf_sec) > now_epoch:
@@ -592,6 +651,12 @@ class StockAITrader:
                     ml_feature_cols_1h=cols_1h,
                     ml_model_1d=mdl_1d,
                     ml_feature_cols_1d=cols_1d,
+                    benchmark_dfs_1h=bench_1h if bench_1h else None,
+                    benchmark_dfs_1d=bench_1d if bench_1d else None,
+                    cross_model_1h=cx_mdl_1h,
+                    cross_feature_cols_1h=cx_cols_1h,
+                    cross_model_1d=cx_mdl_1d,
+                    cross_feature_cols_1d=cx_cols_1d,
                 )
             except Exception as exc:
                 logger.debug(f"[AÇÕES IA] Falha ao escanear {sym}: {exc}")
@@ -625,6 +690,17 @@ class StockAITrader:
                     continue
                 if self._is_symbol_in_sl_cooldown(sym, recent_trades, now_dt):
                     continue
+                try:
+                    upcoming_ev = self.db.get_upcoming_events(
+                        sym, now_utc=now_dt, hours_before=2.0, hours_after=0.5, min_impact="HIGH"
+                    )
+                    if upcoming_ev:
+                        logger.info(
+                            f"🛡️ [CALENDÁRIO AÇÕES] {sym} pausada: evento de alto impacto próximo ({upcoming_ev[0].get('title')})."
+                        )
+                        continue
+                except Exception:
+                    pass
                 sec = opp.get("sector") or _get_stock_sector(sym)
                 if sector_counts.get(sec, 0) >= self.max_per_sector:
                     continue
@@ -671,6 +747,24 @@ class StockAITrader:
                         route_mt5=True,
                     )
                     open_stocks.append(pos)
+                    try:
+                        from core.error_learning import ErrorLearningStore
+
+                        ErrorLearningStore(self.db_path).save_decision_snapshot(
+                            symbol=sym,
+                            timeframe="1h",
+                            features_row=dict(opp.get("features_snapshot") or {}),
+                            macro_snapshot=macro_snapshot,
+                            prob_up=float(opp.get("ml_prob_up_1h") or opp.get("ml_prob_up_1d") or opp.get("cross_prob_up") or 0.0),
+                            extra={
+                                "side": opp["side"],
+                                "score": opp["score"],
+                                "horizon_mode": opp.get("horizon_mode", "SWING+INTRADAY"),
+                                "entry_price": pos["entry_price"],
+                            },
+                        )
+                    except Exception:
+                        pass
                     last_action = {
                         "action": f"OPEN_{opp['side']}",
                         "symbol": sym,

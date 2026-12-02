@@ -140,9 +140,29 @@ def download_deep_history(
     symbol: str = "AAPL/USD",
     timeframe: str = DEFAULT_TIMEFRAME,
     target_candles: int = 5000,
+    prefer_mt5: bool = True,
 ) -> int:
-    """Baixa histórico longo de velas fechadas via feed unificado Yahoo Finance (Ações Exness, Forex, Metais, Índices e Cripto) e salva no SQLite."""
-    df = forex_market.fetch_forex_history(symbol=symbol, timeframe=timeframe, target_candles=target_candles)
+    """
+    Baixa histórico longo de velas fechadas e salva no SQLite.
+    Quando `prefer_mt5=True` e o MetaTrader 5 Exness está conectado, prioriza
+    velas reais direto da corretora (incluindo `spread` real); caso contrário, usa Yahoo Finance.
+    """
+    df = pd.DataFrame()
+    if prefer_mt5 and symbol.upper() not in ("DXY/USD", "VIX/USD", "US10Y/USD"):
+        try:
+            from core import mt5 as mt5_broker
+
+            mt5_df = mt5_broker.fetch_mt5_history_df(
+                symbol=symbol,
+                timeframe=timeframe,
+                target_candles=target_candles,
+            )
+            if mt5_df is not None and len(mt5_df) >= 120:
+                df = mt5_df
+        except Exception:
+            df = pd.DataFrame()
+    if df.empty:
+        df = forex_market.fetch_forex_history(symbol=symbol, timeframe=timeframe, target_candles=target_candles)
     if df.empty:
         return 0
     return db.save_candles(symbol, timeframe, df, drop_last_open=False)
@@ -171,7 +191,22 @@ def train_and_select_best_model(
             f"Histórico insuficiente para treino ({len(clean_df)} candles < 120)."
         )
 
-    feat_df, feature_cols = build_features(clean_df)
+    bench_dfs = None
+    if db_path:
+        try:
+            from core.ml.intermarket_features import load_intermarket_benchmarks
+
+            bench_dfs = load_intermarket_benchmarks(
+                TradingDatabase(db_path=db_path),
+                timeframe=timeframe,
+                limit=max(len(clean_df), 4000),
+            )
+            if not bench_dfs:
+                bench_dfs = None
+        except Exception:
+            bench_dfs = None
+
+    feat_df, feature_cols = build_features(clean_df, benchmark_dfs=bench_dfs)
     from core.ml.labeling import create_target_for_profile
 
     dataset = create_target_for_profile(feat_df, profile, mode="triple_barrier")
@@ -514,6 +549,7 @@ def main() -> None:
     parser.add_argument("--all-forex", action="store_true", help="Baixa histórico e treina ML para todos os pares Forex/Commodities/Índices")
     parser.add_argument("--all-stocks", action="store_true", help="Baixa histórico e treina ML para todas as Ações EUA (Exness) em 1h e 1d")
     parser.add_argument("--all-opportunities", action="store_true", help="Treina e ranqueia todos os ativos de maior potencial (Commodities, Índices, Ações EUA e BTC)")
+    parser.add_argument("--train-cross-asset", action="store_true", help="Treina modelos Cross-Asset Ranker (CROSS/STOCKS e CROSS/MACRO) sobre o painel consolidado")
     parser.add_argument("--include-forex", action="store_true", help="Inclui pares Forex no modo --all-opportunities")
     parser.add_argument(
         "--timeframe",
@@ -526,6 +562,34 @@ def main() -> None:
     parser.add_argument("--offline", action="store_true", help="Usa apenas os candles já salvos no SQLite (sem baixar da rede)")
     parser.add_argument("--db-path", type=str, default=DEFAULT_DB_PATH, help="Caminho do banco SQLite")
     args = parser.parse_args()
+
+    if args.train_cross_asset:
+        from core.ml.cross_asset import train_cross_asset_ranker
+
+        db = TradingDatabase(db_path=args.db_path)
+        print("=" * 84)
+        print(f"  FyNex Quant AI - Treinamento Cross-Asset Opportunity Rankers ({args.timeframe})")
+        print("=" * 84)
+        for cls_name in ("stocks", "macro"):
+            try:
+                res = train_cross_asset_ranker(
+                    db,
+                    asset_class=cls_name,
+                    timeframe=args.timeframe,
+                    per_symbol_limit=args.candles,
+                    save_winner=True,
+                )
+                w = res["winner"] or {}
+                print(
+                    f"  🏆 {res['symbol']:<12s} [{args.timeframe}] v{res['model_version']} {str(w.get('model_type','?')).upper():<8s} | "
+                    f"Ativos: {len(res['symbols_used']):2d} | Amostras: {res['samples']:5d} | "
+                    f"Prec: {w.get('precision_buy',0)*100:5.1f}% ({w.get('buy_signals',0):3d}) | "
+                    f"PF: {w.get('profit_factor',0):.2f} | AUC: {w.get('roc_auc',0):.3f} | PnL: {w.get('sim_pnl_pct',0):+6.2f}%"
+                )
+            except Exception as exc:
+                print(f"  ⚠️ CROSS/{cls_name.upper()} [{args.timeframe}]: {exc}")
+        print("=" * 84)
+        return
 
     if args.all_opportunities:
         print("=" * 84)

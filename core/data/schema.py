@@ -28,8 +28,14 @@ def init_trading_database_schema(conn: sqlite3.Connection) -> None:
             low REAL NOT NULL,
             close REAL NOT NULL,
             volume REAL NOT NULL,
+            spread REAL NOT NULL DEFAULT 0.0,
             UNIQUE(symbol, timeframe, timestamp)
         );
+    """)
+    ensure_column(cursor, "ohlcv_candles", "spread", "REAL NOT NULL DEFAULT 0.0")
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_ohlcv_sym_tf_ts
+        ON ohlcv_candles(symbol, timeframe, timestamp DESC);
     """)
 
     # 2. Previsões do modelo e feedback de acerto/erro
@@ -187,4 +193,24 @@ def init_trading_database_schema(conn: sqlite3.Connection) -> None:
     cursor.execute("""
         CREATE INDEX IF NOT EXISTS idx_model_promotions_sym_tf
         ON model_promotions(symbol, timeframe, id DESC);
+    """)
+
+    # 8. Calendário de eventos macroeconômicos e balanços (Earnings / CPI / FOMC / NFP)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS market_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            event_time_utc TEXT NOT NULL,
+            event_ts_ms INTEGER NOT NULL,
+            symbol TEXT NOT NULL,
+            category TEXT NOT NULL,
+            title TEXT NOT NULL,
+            impact TEXT NOT NULL DEFAULT 'HIGH',
+            source TEXT NOT NULL DEFAULT 'system',
+            created_at TEXT NOT NULL,
+            UNIQUE(event_ts_ms, symbol, category, title)
+        );
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_market_events_ts_sym
+        ON market_events(event_ts_ms, symbol, impact);
     """)

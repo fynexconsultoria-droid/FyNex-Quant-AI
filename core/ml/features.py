@@ -7,7 +7,7 @@ momentum, tendência, volatilidade, estrutura de candle, volume e sazonalidade c
 
 from __future__ import annotations
 
-from typing import List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -46,7 +46,10 @@ FEATURE_COLUMNS: Tuple[str, ...] = (
 )
 
 
-def build_features(df: pd.DataFrame) -> Tuple[pd.DataFrame, List[str]]:
+def build_features(
+    df: pd.DataFrame,
+    benchmark_dfs: Optional[Dict[str, pd.DataFrame]] = None,
+) -> Tuple[pd.DataFrame, List[str]]:
     """
     Calcula 22 indicadores estacionários (100% invariantes à escala de preço):
     - Momentum e tendência: RSI 14, MACD normalizado, razão SMA9/SMA21, razão EMA12/EMA26, retornos multi-horizonte
@@ -157,6 +160,11 @@ def build_features(df: pd.DataFrame) -> Tuple[pd.DataFrame, List[str]]:
     df["trend_regime_score"] = (df["adx_14"] * np.tanh(df["htf_ema_trend_ratio"] * 100.0)).fillna(0.0).clip(-1.0, 1.0)
 
     feature_cols = list(FEATURE_COLUMNS)
+    if benchmark_dfs:
+        from core.ml.intermarket_features import append_intermarket_features
+
+        df, im_cols = append_intermarket_features(df, benchmark_dfs)
+        feature_cols = feature_cols + im_cols
     for col in feature_cols:
         df[col] = df[col].replace([np.inf, -np.inf], np.nan)
 

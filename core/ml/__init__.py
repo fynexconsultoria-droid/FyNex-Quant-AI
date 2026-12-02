@@ -10,7 +10,20 @@ from core.ml.calibration import (
     PlattCalibratedModel,
     optimize_confidence_threshold,
 )
+from core.ml.cross_asset import (
+    CROSS_MACRO_SYMBOL,
+    CROSS_MACRO_UNIVERSE,
+    CROSS_STOCKS_SYMBOL,
+    build_cross_asset_dataset,
+    train_cross_asset_ranker,
+)
 from core.ml.features import FEATURE_COLUMNS, build_features
+from core.ml.intermarket_features import (
+    INTERMARKET_BENCHMARKS,
+    INTERMARKET_FEATURE_COLUMNS,
+    append_intermarket_features,
+    load_intermarket_benchmarks,
+)
 from core.ml.labeling import create_target, create_target_for_profile
 from core.ml.persistence import ModelPersistence, promote_and_record_champion
 from core.ml.training import (
@@ -34,14 +47,22 @@ from core.ml.training import (
 )
 
 __all__ = [
+    "CROSS_MACRO_SYMBOL",
+    "CROSS_MACRO_UNIVERSE",
+    "CROSS_STOCKS_SYMBOL",
     "FEATURE_COLUMNS",
+    "INTERMARKET_BENCHMARKS",
+    "INTERMARKET_FEATURE_COLUMNS",
     "ModelPersistence",
     "PlattCalibratedModel",
     "DynamicCalibrator",
     "InsufficientLabelsError",
+    "append_intermarket_features",
+    "build_cross_asset_dataset",
     "build_features",
     "create_target",
     "create_target_for_profile",
+    "load_intermarket_benchmarks",
     "promote_and_record_champion",
     "optimize_confidence_threshold",
     "predict_prob_up",
@@ -50,8 +71,8 @@ __all__ = [
     "_base_et",
     "_base_hgb",
     "_build_estimator",
-    "_compute_recency_weights",
     "_combine_sample_weights",
+    "_compute_recency_weights",
     "_fit_with_weights",
     "_fit_calibrated_pipeline",
     "_compute_validation_metrics",
@@ -59,5 +80,6 @@ __all__ = [
     "evaluate_model_on_dataset",
     "evaluate_walk_forward",
     "should_promote_challenger",
+    "train_cross_asset_ranker",
     "train_model",
 ]

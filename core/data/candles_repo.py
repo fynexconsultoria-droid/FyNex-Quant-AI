@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import math
 from datetime import datetime, timezone
-from typing import Optional
+from typing import Dict, Iterable, Optional
 
 import pandas as pd
 
@@ -22,7 +22,7 @@ class CandlesRepoMixin:
         df: pd.DataFrame,
         drop_last_open: bool = False,
     ) -> int:
-        """Salva ou atualiza candles no banco via UPSERT."""
+        """Salva ou atualiza candles no banco via UPSERT (preservando spread real MT5 quando disponível)."""
         if df.empty:
             return 0
 
@@ -35,19 +35,29 @@ class CandlesRepoMixin:
         if work_df.empty:
             return 0
 
+        has_spread = "spread" in work_df.columns
+        spread_iter = work_df["spread"] if has_spread else [0.0] * len(work_df)
+
         rows = []
-        for ts_raw, o, h, l, c, v in zip(
+        for ts_raw, o, h, l, c, v, sp in zip(
             work_df["timestamp"],
             work_df["open"],
             work_df["high"],
             work_df["low"],
             work_df["close"],
             work_df["volume"],
+            spread_iter,
         ):
             try:
                 o_f, h_f, l_f, c_f, v_f = float(o), float(h), float(l), float(c), float(v)
             except (TypeError, ValueError):
                 continue
+            try:
+                sp_f = float(sp) if sp is not None else 0.0
+                if not math.isfinite(sp_f) or sp_f < 0.0:
+                    sp_f = 0.0
+            except (TypeError, ValueError):
+                sp_f = 0.0
             if not (
                 math.isfinite(o_f) and math.isfinite(h_f) and math.isfinite(l_f)
                 and math.isfinite(c_f) and math.isfinite(v_f)
@@ -66,7 +76,7 @@ class CandlesRepoMixin:
                 ts_val = int(ts_raw)
                 ts = ts_val * 1000 if 0 < ts_val < 100_000_000_000 else ts_val
             dt_str = datetime.fromtimestamp(ts / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-            rows.append((symbol, timeframe, ts, dt_str, o_f, h_f, l_f, c_f, v_f))
+            rows.append((symbol, timeframe, ts, dt_str, o_f, h_f, l_f, c_f, v_f, sp_f))
 
         if not rows:
             return 0
@@ -76,15 +86,19 @@ class CandlesRepoMixin:
             initial_changes = conn.total_changes
             cursor.executemany("""
                 INSERT INTO ohlcv_candles
-                (symbol, timeframe, timestamp, datetime_utc, open, high, low, close, volume)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                (symbol, timeframe, timestamp, datetime_utc, open, high, low, close, volume, spread)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(symbol, timeframe, timestamp) DO UPDATE SET
                     datetime_utc = excluded.datetime_utc,
                     open = excluded.open,
                     high = excluded.high,
                     low = excluded.low,
                     close = excluded.close,
-                    volume = excluded.volume
+                    volume = excluded.volume,
+                    spread = CASE
+                        WHEN excluded.spread > 0.0 THEN excluded.spread
+                        ELSE ohlcv_candles.spread
+                    END
             """, rows)
             conn.commit()
             changed = conn.total_changes - initial_changes
@@ -109,11 +123,19 @@ class CandlesRepoMixin:
             ).fetchone()
         return int(row["max_ts"]) if row and row["max_ts"] is not None else 0
 
-    def get_recent_candles(self, symbol: str, timeframe: str, limit: int = 1500) -> pd.DataFrame:
+    def get_recent_candles(
+        self,
+        symbol: str,
+        timeframe: str,
+        limit: int = 1500,
+        *,
+        include_spread: bool = False,
+    ) -> pd.DataFrame:
         """Recupera os últimos N candles ordenados cronologicamente."""
+        cols = "timestamp, datetime_utc, open, high, low, close, volume" + (", spread" if include_spread else "")
         with self._get_connection() as conn:  # type: ignore[attr-defined]
-            query = """
-                SELECT timestamp, datetime_utc, open, high, low, close, volume
+            query = f"""
+                SELECT {cols}
                 FROM ohlcv_candles
                 WHERE symbol = ? AND timeframe = ?
                 ORDER BY timestamp DESC
@@ -126,7 +148,24 @@ class CandlesRepoMixin:
 
         df = df.iloc[::-1].reset_index(drop=True)
         df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms")
-        for col in ["open", "high", "low", "close", "volume"]:
+        num_cols = ["open", "high", "low", "close", "volume"] + (["spread"] if include_spread else [])
+        for col in num_cols:
             df[col] = df[col].astype(float)
 
         return df
+
+    def get_multi_symbol_candles(
+        self,
+        symbols: Iterable[str],
+        timeframe: str,
+        limit: int = 3000,
+        *,
+        include_spread: bool = False,
+    ) -> Dict[str, pd.DataFrame]:
+        """Carrega candles recentes de múltiplos ativos em lote para features intermercado/cross-asset."""
+        out: Dict[str, pd.DataFrame] = {}
+        for sym in symbols:
+            df = self.get_recent_candles(sym, timeframe, limit=limit, include_spread=include_spread)
+            if not df.empty:
+                out[sym] = df
+        return out

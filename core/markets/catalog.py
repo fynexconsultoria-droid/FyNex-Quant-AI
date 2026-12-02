@@ -151,6 +151,17 @@ MARKET_INSTRUMENTS: Dict[str, Dict[str, Any]] = {
         "yahoo": "^VIX", "decimals": 2, "pip_size": 0.01, "contract_size": 1.0,
         "default_lot": 1.0, "min_lot": 0.1, "max_leverage": 5, "typical_spread_pips": 5.0,
     },
+    # --- Drivers Macroeconômicos (Benchmarks para features intermercado ML) ---
+    "DXY/USD": {
+        "symbol": "DXY/USD", "name": "Índice Dólar EUA (DXY)", "category": "macro", "badge": "MACRO",
+        "yahoo": "DX-Y.NYB", "decimals": 3, "pip_size": 0.01, "contract_size": 1.0,
+        "default_lot": 1.0, "min_lot": 0.1, "max_leverage": 5, "typical_spread_pips": 5.0,
+    },
+    "US10Y/USD": {
+        "symbol": "US10Y/USD", "name": "Treasury EUA 10 Anos (Yield)", "category": "macro", "badge": "MACRO",
+        "yahoo": "^TNX", "decimals": 3, "pip_size": 0.01, "contract_size": 1.0,
+        "default_lot": 1.0, "min_lot": 0.1, "max_leverage": 5, "typical_spread_pips": 5.0,
+    },
     # --- Ações EUA (CFDs oferecidos pela Exness MT5 — 1 lote = 100 ações, alavancagem até 1:20) ---
     "AAPL/USD": {
         "symbol": "AAPL/USD", "name": "Apple Inc. (NASDAQ)", "category": "stocks", "badge": "AÇÃO",

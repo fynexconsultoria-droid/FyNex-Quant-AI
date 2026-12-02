@@ -483,22 +483,31 @@ class XTBDeskStore:
         if pnl_usd < 0:
             try:
                 from core.error_learning import ErrorLearningStore
+                el_store = ErrorLearningStore(self.db_path)
                 sl_dist_pct = (
                     abs(float(pos["entry_price"]) - float(exit_price)) / float(pos["entry_price"])
                     if float(pos.get("entry_price") or 0) > 0
                     else 0.0
                 )
-                ErrorLearningStore(self.db_path).record_error_postmortem(
+                snap_params: Dict[str, Any] = {}
+                try:
+                    snap = el_store.get_snapshot(pos["symbol"], "1h")
+                    if snap and isinstance(snap.get("parameters"), dict):
+                        snap_params.update(snap["parameters"])
+                except Exception:
+                    pass
+                snap_params.update({
+                    "side": pos["side"],
+                    "category": pos["category"],
+                    "entry_price": pos["entry_price"],
+                    "exit_price": exit_price,
+                    "sl_pct": round(sl_dist_pct, 5),
+                })
+                el_store.record_error_postmortem(
                     source="XTB_TRADE_LOSS",
                     symbol=pos["symbol"],
                     timeframe="1h",
-                    params={
-                        "side": pos["side"],
-                        "category": pos["category"],
-                        "entry_price": pos["entry_price"],
-                        "exit_price": exit_price,
-                        "sl_pct": round(sl_dist_pct, 5),
-                    },
+                    params=snap_params,
                     outcome_reason=reason,
                     pnl_usd=pnl_usd,
                     pnl_pct=pnl_pct,

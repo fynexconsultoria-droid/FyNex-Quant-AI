@@ -493,6 +493,73 @@ def fetch_mt5_candles(
         return out
 
 
+def fetch_mt5_history_df(
+    symbol: str,
+    timeframe: str = "1h",
+    target_candles: int = 5000,
+    env_path: Optional[str] = None,
+) -> Any:
+    """
+    Baixa histórico profundo de velas FECHADAS direto da corretora Exness MT5
+    incluindo `tick_volume` e `spread` real (fração do preço, ex.: 0.0002 = 0.02%).
+    Retorna DataFrame vazio se o MT5 estiver desconectado ou sem histórico suficiente.
+    """
+    import pandas as pd
+
+    empty = pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume", "spread"])
+    cfg = load_mt5_config(env_path=env_path)
+    if not cfg.get("has_credentials"):
+        return empty
+    tf_attr = _TF_ATTR_MAP.get((timeframe or "1h").lower())
+    if not tf_attr:
+        return empty
+    count = max(50, min(int(target_candles), 20000))
+    with _MT5_LOCK:
+        mt5, _ = connect_mt5(env_path=env_path)
+        if mt5 is None:
+            return empty
+        tf_const = getattr(mt5, tf_attr, None)
+        if tf_const is None:
+            return empty
+        mt5_sym = resolve_mt5_symbol(symbol, _available_symbol_names(mt5), suffix=cfg["symbol_suffix"])
+        if not mt5.symbol_select(mt5_sym, True):
+            return empty
+        sinfo = mt5.symbol_info(mt5_sym)
+        point = float(getattr(sinfo, "point", 0.0) or 0.0) if sinfo is not None else 0.0
+        # Começa da posição 1 (última vela FECHADA) para garantir ausência de repainting
+        rates = mt5.copy_rates_from_pos(mt5_sym, tf_const, 1, count)
+        if rates is None or len(rates) == 0:
+            return empty
+        rows: List[Dict[str, Any]] = []
+        for r in rates:
+            has_fields = hasattr(r, "dtype") and bool(r.dtype.names)
+            names = set(r.dtype.names) if has_fields else (set(r.keys()) if isinstance(r, dict) else set())
+            t_sec = int(r["time"])
+            o_f = float(r["open"])
+            h_f = float(r["high"])
+            l_f = float(r["low"])
+            c_f = float(r["close"])
+            if not (c_f > 0.0 and h_f >= l_f):
+                continue
+            vol_f = float(r["tick_volume"]) if "tick_volume" in names else 0.0
+            raw_sp = float(r["spread"]) if "spread" in names else 0.0
+            sp_pct = (raw_sp * point / c_f) if (raw_sp > 0.0 and point > 0.0 and c_f > 0.0) else 0.0
+            rows.append({
+                "timestamp": t_sec * 1000,
+                "open": o_f,
+                "high": h_f,
+                "low": l_f,
+                "close": c_f,
+                "volume": max(0.0, vol_f),
+                "spread": max(0.0, sp_pct),
+            })
+        if not rows:
+            return empty
+        df = pd.DataFrame(rows)
+        df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms")
+        return df.sort_values("timestamp").drop_duplicates(subset=["timestamp"], keep="last").reset_index(drop=True)
+
+
 def _format_mt5_positions(mt5: Any, raw: Any) -> List[Dict[str, Any]]:
     buy_type = getattr(mt5, "POSITION_TYPE_BUY", 0)
     positions: List[Dict[str, Any]] = []
