@@ -76,6 +76,11 @@ class AiTrainSchedulePayload(BaseModel):
     candles: Optional[int] = None
 
 
+class AiGoalUpdatePayload(BaseModel):
+    code: str = Field(..., min_length=3, max_length=60)
+    target_value: float = Field(..., gt=0, le=1_000_000, allow_inf_nan=False)
+
+
 class BrokerConfigPayload(BaseModel):
     login: Optional[str] = ""
     password: Optional[str] = ""

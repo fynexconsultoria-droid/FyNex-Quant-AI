@@ -12,13 +12,16 @@ from dashboard.schemas import (
     SYMBOL_PATTERN,
     TIMEFRAME_PATTERN,
     AiChatPayload,
+    AiGoalUpdatePayload,
     AiTrainSchedulePayload,
 )
 from dashboard.security import require_csrf
 from dashboard.services.runtime import get_db_path as _db_path
 from dashboard.training_jobs import (
     get_auto_train_schedule,
+    get_evolution_curriculum_status,
     get_train_state,
+    start_evolution_phase_job,
     start_training_job,
     update_auto_train_schedule,
 )
@@ -133,3 +136,37 @@ def start_ai_training(
     offline: bool = Query(default=False),
 ):
     return start_training_job(symbol=symbol, timeframe=timeframe, candles=candles, offline=offline)
+
+
+@router.get("/api/ai/goals")
+def get_ai_goals():
+    from core.intelligence.ai_goals import AIGoalsStore, evaluate_goal_posture
+
+    db_p = _db_path()
+    goals_state = AIGoalsStore(db_path=db_p).evaluate_all_goals(auto_escalate=True)
+    posture = evaluate_goal_posture(db_path=db_p)
+    curriculum = get_evolution_curriculum_status(db_path=db_p)
+    return {
+        "goals_state": goals_state,
+        "posture": posture,
+        "curriculum": curriculum,
+    }
+
+
+@router.post("/api/ai/goals", dependencies=[Depends(require_csrf)])
+def update_ai_goal_target(payload: AiGoalUpdatePayload):
+    from core.intelligence.ai_goals import AIGoalsStore
+
+    store = AIGoalsStore(db_path=_db_path())
+    try:
+        updated = store.update_goal_target(payload.code, payload.target_value)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"status": "updated", "goals_state": updated}
+
+
+@router.post("/api/ai/train/evolution-phase", dependencies=[Depends(require_csrf)])
+def trigger_ai_evolution_phase(offline: bool = Query(default=False)):
+    return start_evolution_phase_job(offline=offline, trigger="manual")

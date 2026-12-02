@@ -383,6 +383,83 @@ export async function fetchAiEvolution() {
     const minM = Number(m.rare_earth_minerals_mentions || 0);
     setText("globClimateVal", `${cliM} clima/energia`);
     setText("globMineralsNote", `Minérios/Terras Raras: ${minM}`);
+
+    await fetchAiGoalsPanel();
+  } catch (_) {
+    // silencioso
+  }
+}
+
+let goalsPhaseBtnBound = false;
+
+export async function fetchAiGoalsPanel() {
+  try {
+    const btn = document.getElementById("btnRunNextEvoPhase");
+    if (btn && !goalsPhaseBtnBound) {
+      goalsPhaseBtnBound = true;
+      btn.addEventListener("click", async () => {
+        btn.disabled = true;
+        try {
+          const r = await fetch("/api/ai/train/evolution-phase", {
+            method: "POST",
+            headers: csrfHeaders(),
+          });
+          const data = await r.json().catch(() => ({}));
+          if (r.ok && data.status === "started") {
+            showToast(data.message || "Próxima fase de evolução iniciada!", "success");
+            pollAiTrainStatus();
+          } else {
+            showToast(data.message || data.detail || "Não foi possível iniciar a fase.", "warning");
+          }
+        } catch (_) {
+          showToast("Erro ao disparar fase de evolução.", "error");
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    }
+
+    const res = await fetch("/api/ai/goals");
+    if (!res.ok) return;
+    const data = await res.json();
+    const gs = data.goals_state || {};
+    const post = data.posture || {};
+    const reg = post.regime || {};
+    const drift = post.drift || {};
+    const curr = data.curriculum || {};
+
+    setText(
+      "aiGoalsRankBadge",
+      `Nível ${gs.infinite_level || 1} • ${gs.rank_title || "Observador"} (${Number(gs.total_xp || 0).toLocaleString("pt-BR")} / ${Number(gs.xp_next_level || 250).toLocaleString("pt-BR")} XP)`
+    );
+    setText("aiGoalsPostureBadge", post.label || "⚖️ Equilibrada");
+    setText("aiGoalsRegimeVal", `${reg.label || "Observando"} (ADX ${Number(reg.adx_14 || 0).toFixed(0)})`);
+    setText("aiGoalsPostureVal", `${post.mode || "BALANCED"} (${Number(post.score_delta || 0) >= 0 ? "+" : ""}${Number(post.score_delta || 0).toFixed(0)} pts)`);
+    setText("aiGoalsNextPhaseVal", (curr.next_phase && curr.next_phase.label) || "Fase 1");
+    setText(
+      "aiGoalsDriftVal",
+      drift.drift_detected
+        ? `⚠️ Drift (${(drift.reasons || []).join(", ")})`
+        : `🟢 Estável (${Number(drift.recent_win_rate_pct || 50).toFixed(0)}% recente)`
+    );
+
+    const listEl = document.getElementById("aiGoalsList");
+    if (listEl && Array.isArray(gs.goals)) {
+      listEl.innerHTML = gs.goals
+        .map((g) => {
+          const pct = Math.max(0, Math.min(100, Number(g.progress_pct || 0)));
+          return `
+            <div class="evo-pillar" title="${escapeHtml(g.description || "")}">
+              <span class="market-metric-label">${escapeHtml(g.title)} (Nível ${escapeHtml(g.tier)})</span>
+              <strong class="mono-val ${g.achieved ? "text-up" : ""}">${escapeHtml(g.current_value)} / ${escapeHtml(g.target_value)} ${escapeHtml(g.unit)} (${pct.toFixed(0)}%)</strong>
+              <div class="kpi-progress-bar" style="margin-top:0.3rem;">
+                <div class="kpi-progress-fill" style="width:${pct}%;"></div>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+    }
   } catch (_) {
     // silencioso
   }

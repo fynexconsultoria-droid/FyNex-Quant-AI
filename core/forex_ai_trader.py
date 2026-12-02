@@ -530,6 +530,21 @@ class ForexAITrader:
         now_epoch = int(now_dt_check.timestamp())
         benchmark_dfs = load_intermarket_benchmarks(self.db, timeframe="1h", limit=500)
         cross_model, cross_cols = self._get_symbol_ml_model(CROSS_MACRO_SYMBOL)
+        posture_info: Dict[str, Any] = {"mode": "BALANCED", "score_delta": 0.0, "min_adx_floor": 0.0}
+        if self.min_score >= 75.0:
+            try:
+                from core.intelligence.ai_goals import evaluate_goal_posture
+
+                posture_info = evaluate_goal_posture(
+                    db_path=self.db_path,
+                    models_dir=self.models_dir,
+                    regime_symbol="US500/USD",
+                )
+            except Exception:
+                pass
+        posture_delta = float(posture_info.get("score_delta", 0.0) or 0.0)
+        posture_mode = str(posture_info.get("mode", "BALANCED"))
+        posture_adx_floor = float(posture_info.get("min_adx_floor", 0.0) or 0.0) if posture_mode in ("ANTI_CHOP", "RECOVERY") else 0.0
 
         def _analyze_one(sym: str) -> Optional[Dict[str, Any]]:
             try:
@@ -616,16 +631,19 @@ class ForexAITrader:
                 sym = best["symbol"]
                 inst = forex_market.MARKET_INSTRUMENTS.get(sym, {})
                 cat = str(best.get("category") or inst.get("category") or "forex").lower()
-                required_score = self.forex_min_score if cat == STRICT_FOREX_CATEGORY else self.min_score
+                base_req = self.forex_min_score if cat == STRICT_FOREX_CATEGORY else self.min_score
+                # Em Forex nunca relaxa o filtro sniper; nos demais ativos aplica postura adaptativa (Anti-Chop / Meta / Hunter)
+                eff_delta = max(0.0, posture_delta) if cat == STRICT_FOREX_CATEGORY else posture_delta
+                required_score = max(72.0 if self.min_score >= 75.0 else self.min_score, min(96.0, base_req + eff_delta))
                 if float(best.get("score", 0.0)) < required_score:
                     continue
-                if cat == STRICT_FOREX_CATEGORY and self.forex_min_adx > 0.0:
-                    if float(best.get("adx_14") or 0.0) < self.forex_min_adx:
-                        logger.info(
-                            f"🛡️ [FOREX SNIPER] {sym} ignorado: ADX {best.get('adx_14', 0):.1f} < {self.forex_min_adx:.0f} "
-                            f"(priorizando ativos com tendência forte)."
-                        )
-                        continue
+                eff_adx_floor = max(self.forex_min_adx if cat == STRICT_FOREX_CATEGORY else 0.0, posture_adx_floor)
+                if eff_adx_floor > 0.0 and float(best.get("adx_14") or 0.0) < eff_adx_floor:
+                    logger.info(
+                        f"🛡️ [FOREX {posture_mode}] {sym} ignorado: ADX {best.get('adx_14', 0):.1f} < {eff_adx_floor:.0f} "
+                        f"(proteção anti-lateralização / regime)."
+                    )
+                    continue
                 if self._is_symbol_in_sl_cooldown(sym, recent_xtb_trades, now_dt_utc):
                     logger.info(f"🛡️ [FOREX IA COOLDOWN] {sym} em resfriamento pós-Stop Loss ({self.sl_cooldown_hours:.0f}h) — entrada ignorada.")
                     continue
@@ -768,6 +786,9 @@ class ForexAITrader:
             "market_open": True,
             "status_message": open_msg,
             "open_forex_positions": open_forex_count,
+            "posture": posture_info.get("mode", "BALANCED"),
+            "posture_label": posture_info.get("label", ""),
+            "regime": posture_info.get("regime"),
             "opportunities": opportunities[:7],
             "last_action": last_action,
         }

@@ -99,7 +99,7 @@ def compute_ai_evolution_progress(
         adaptation_status = "🟢 Sincronizada com o Mercado"
         adaptation_tone = "healthy"
 
-    return {
+    result: Dict[str, Any] = {
         "progress_pct": progress_pct,
         "level": level,
         "stage_name": stage_name,
@@ -118,3 +118,26 @@ def compute_ai_evolution_progress(
             "model_version": model_version,
         },
     }
+    try:
+        import os
+
+        if db_path and os.path.exists(db_path):
+            from core.intelligence.ai_goals import AIGoalsStore, evaluate_goal_posture
+
+            goals_data = AIGoalsStore(db_path=db_path).evaluate_all_goals(auto_escalate=False)
+            posture_data = evaluate_goal_posture(db_path=db_path)
+            result["infinite_level"] = goals_data["infinite_level"]
+            result["rank_title"] = goals_data["rank_title"]
+            result["total_xp"] = goals_data["total_xp"]
+            result["xp_next_level"] = goals_data["xp_next_level"]
+            result["goals"] = goals_data["goals"]
+            result["regime"] = posture_data["regime"]
+            result["posture"] = {
+                "mode": posture_data["mode"],
+                "label": posture_data["label"],
+                "reason": posture_data["reason"],
+                "score_delta": posture_data["score_delta"],
+            }
+    except Exception:
+        pass
+    return result

@@ -372,6 +372,262 @@ def _run_ai_training_job(
             pass
 
 
+def get_evolution_curriculum_status(db_path: Optional[str] = None) -> Dict[str, Any]:
+    """Retorna a fase atual do currículo de evolução contínua (4 fases + detecção de drift)."""
+    from core.intelligence.ai_goals import (
+        ROTATING_LEADER_SYMBOLS,
+        TRAINING_CURRICULUM_PHASES,
+        detect_concept_drift,
+    )
+
+    path = str(db_path or _server_attr("DB_PATH", DEFAULT_DB_PATH))
+    db = TradingDatabase(db_path=path)
+    phase_idx = _parse_int(db.get_account_setting("ai_evolution_phase_idx", "0"), 0, 0, 1_000_000)
+    leader_idx = _parse_int(db.get_account_setting("ai_evolution_leader_idx", "0"), 0, 0, 1_000_000)
+    drift = detect_concept_drift(db_path=path)
+    cur_phase = TRAINING_CURRICULUM_PHASES[phase_idx % len(TRAINING_CURRICULUM_PHASES)]
+    next_leader = ROTATING_LEADER_SYMBOLS[leader_idx % len(ROTATING_LEADER_SYMBOLS)]
+    return {
+        "phase_index": phase_idx % len(TRAINING_CURRICULUM_PHASES),
+        "total_phases": len(TRAINING_CURRICULUM_PHASES),
+        "completed_phases_total": phase_idx,
+        "next_phase": cur_phase,
+        "next_leader_symbol": next_leader,
+        "phases": list(TRAINING_CURRICULUM_PHASES),
+        "drift": drift,
+    }
+
+
+def _run_evolution_phase_job(
+    offline: bool = False,
+    trigger: str = "auto",
+) -> None:
+    """
+    Executa a próxima fase do Currículo Contínuo de 4 Fases (nunca estagna em um único ativo):
+    1. MACRO_SYNC: atualiza benchmarks intermercado + MT5 + PRAGMA optimize
+    2. CROSS_MACRO_EVOLVE: retreina CROSS/MACRO [1h]
+    3. CROSS_STOCKS_EVOLVE: retreina CROSS/STOCKS [1h]
+    4. LEADER_SPECIALIZATION: retreina líder em rotação + audita metas/XP/drift
+    Quando Concept Drift é detectado, prioriza readaptação imediata dos Rankers Cross-Asset.
+    """
+    from core.intelligence.ai_goals import (
+        AIGoalsStore,
+        ROTATING_LEADER_SYMBOLS,
+        TRAINING_CURRICULUM_PHASES,
+        detect_concept_drift,
+    )
+    from core.ml.cross_asset import CROSS_MACRO_UNIVERSE, train_cross_asset_ranker
+    from core.ml.intermarket_features import INTERMARKET_BENCHMARKS
+
+    db_path = str(_server_attr("DB_PATH", DEFAULT_DB_PATH))
+    models_dir = str(_server_attr("MODELS_DIR", DEFAULT_MODELS_DIR))
+    tag = "Auto Evolução" if trigger == "auto" else "Evolução Manual"
+    try:
+        db = TradingDatabase(db_path=db_path)
+        phase_idx = _parse_int(db.get_account_setting("ai_evolution_phase_idx", "0"), 0, 0, 1_000_000)
+        leader_idx = _parse_int(db.get_account_setting("ai_evolution_leader_idx", "0"), 0, 0, 1_000_000)
+        drift = detect_concept_drift(db_path=db_path)
+        phase = TRAINING_CURRICULUM_PHASES[phase_idx % len(TRAINING_CURRICULUM_PHASES)]
+        phase_code = phase["code"]
+
+        if drift["drift_detected"] and phase_code == "MACRO_SYNC":
+            phase_code = "CROSS_MACRO_EVOLVE"
+
+        _set_train_state(
+            symbol=phase_code,
+            timeframe="1h",
+            progress_pct=15,
+            stage=f"[{tag}] {phase['label']}...",
+        )
+
+        result_payload: Dict[str, Any] = {"phase": phase_code, "drift_override": bool(drift["drift_detected"])}
+        xp_gain = 60
+
+        if phase_code == "MACRO_SYNC":
+            updated = 0
+            if not offline:
+                for sym in INTERMARKET_BENCHMARKS:
+                    try:
+                        updated += train_ai.download_deep_history(db, symbol=sym, timeframe="1h", target_candles=1500, prefer_mt5=False)
+                        updated += train_ai.download_deep_history(db, symbol=sym, timeframe="1d", target_candles=1500, prefer_mt5=False)
+                    except Exception:
+                        pass
+                for sym in CROSS_MACRO_UNIVERSE[:4]:
+                    try:
+                        updated += train_ai.download_deep_history(db, symbol=sym, timeframe="1h", target_candles=2000, prefer_mt5=True)
+                    except Exception:
+                        pass
+            db.optimize_database()
+            result_payload["candles_synced"] = updated
+            final_stage = f"[{tag}] Fase 1 concluída: {updated} velas macro/MT5 sincronizadas e SQLite otimizado."
+
+        elif phase_code == "CROSS_MACRO_EVOLVE":
+            _set_train_state(progress_pct=35, stage=f"[{tag}] Retreinando Cross-Asset Ranker CROSS/MACRO [1h]...")
+            res = train_cross_asset_ranker(
+                db,
+                asset_class="macro",
+                timeframe="1h",
+                per_symbol_limit=2500,
+                models_dir=models_dir,
+                save_winner=True,
+            )
+            w = res.get("winner") or {}
+            result_payload.update({"ranker": res["symbol"], "winner": w, "samples": res["samples"]})
+            xp_gain = 100
+            try:
+                macro_intelligence.MacroLearningStore(db_path).record_learning_cycle(
+                    symbol=res["symbol"],
+                    timeframe="1h",
+                    model_version=int(res.get("model_version", 1)),
+                    model_type=str(w.get("model_type", "rf")),
+                    metrics=w,
+                    macro_score=0.0,
+                    promoted=True,
+                    notes=f"Evolução Contínua Fase 2 ({res['samples']} amostras)",
+                )
+            except Exception:
+                pass
+            final_stage = (
+                f"[{tag}] Fase 2 concluída: CROSS/MACRO v{res['model_version']} "
+                f"(PF {w.get('profit_factor', 0):.2f} | AUC {w.get('roc_auc', 0):.3f} | PnL {w.get('sim_pnl_pct', 0):+.1f}%)"
+            )
+
+        elif phase_code == "CROSS_STOCKS_EVOLVE":
+            _set_train_state(progress_pct=35, stage=f"[{tag}] Retreinando Cross-Asset Ranker CROSS/STOCKS [1h]...")
+            res = train_cross_asset_ranker(
+                db,
+                asset_class="stocks",
+                timeframe="1h",
+                per_symbol_limit=2500,
+                models_dir=models_dir,
+                save_winner=True,
+            )
+            w = res.get("winner") or {}
+            result_payload.update({"ranker": res["symbol"], "winner": w, "samples": res["samples"]})
+            xp_gain = 100
+            try:
+                macro_intelligence.MacroLearningStore(db_path).record_learning_cycle(
+                    symbol=res["symbol"],
+                    timeframe="1h",
+                    model_version=int(res.get("model_version", 1)),
+                    model_type=str(w.get("model_type", "hgb")),
+                    metrics=w,
+                    macro_score=0.0,
+                    promoted=True,
+                    notes=f"Evolução Contínua Fase 3 ({res['samples']} amostras)",
+                )
+            except Exception:
+                pass
+            final_stage = (
+                f"[{tag}] Fase 3 concluída: CROSS/STOCKS v{res['model_version']} "
+                f"(PF {w.get('profit_factor', 0):.2f} | AUC {w.get('roc_auc', 0):.3f} | PnL {w.get('sim_pnl_pct', 0):+.1f}%)"
+            )
+
+        else:
+            leader_sym = ROTATING_LEADER_SYMBOLS[leader_idx % len(ROTATING_LEADER_SYMBOLS)]
+            _set_train_state(progress_pct=30, stage=f"[{tag}] Fase 4: Especializando líder {leader_sym} [1h]...")
+            if not offline:
+                try:
+                    train_ai.download_deep_history(db, symbol=leader_sym, timeframe="1h", target_candles=3000, prefer_mt5=True)
+                except Exception:
+                    pass
+            df_l = db.get_recent_candles(leader_sym, "1h", limit=3000)
+            if len(df_l) >= 120:
+                summ = train_ai.train_and_select_best_model(
+                    df_l,
+                    symbol=leader_sym,
+                    timeframe="1h",
+                    models_dir=models_dir,
+                    save_winner=True,
+                    db_path=db_path,
+                )
+                w = summ.get("winner") or {}
+                result_payload.update({"leader_symbol": leader_sym, "winner": w, "model_version": summ["model_version"]})
+                try:
+                    macro_intelligence.MacroLearningStore(db_path).record_learning_cycle(
+                        symbol=leader_sym,
+                        timeframe="1h",
+                        model_version=int(summ.get("model_version", 1)),
+                        model_type=str(w.get("model_type", "ensemble")),
+                        metrics=w,
+                        macro_score=0.0,
+                        promoted=True,
+                        notes=f"Evolução Contínua Fase 4 — Líder {leader_sym}",
+                    )
+                except Exception:
+                    pass
+                final_stage = (
+                    f"[{tag}] Fase 4 concluída: {leader_sym} v{summ['model_version']} "
+                    f"(PF {w.get('profit_factor', 0):.2f} | PnL {w.get('sim_pnl_pct', 0):+.1f}%)"
+                )
+            else:
+                final_stage = f"[{tag}] Fase 4 concluída (auditoria de metas/regime para {leader_sym})."
+            db.set_account_setting("ai_evolution_leader_idx", str(leader_idx + 1))
+            xp_gain = 80
+
+        db.set_account_setting("ai_evolution_phase_idx", str(phase_idx + 1))
+        goals_store = AIGoalsStore(db_path=db_path, models_dir=models_dir)
+        goals_store.award_xp(xp_gain, goal_code=f"phase_{phase_code.lower()}", note=final_stage)
+        goals_state = goals_store.evaluate_all_goals(auto_escalate=True)
+        result_payload["goals_level"] = goals_state["infinite_level"]
+        result_payload["total_xp"] = goals_state["total_xp"]
+
+        _set_train_state(
+            running=False,
+            progress_pct=100,
+            stage=final_stage,
+            error=None,
+            last_result=result_payload,
+            trigger=trigger,
+        )
+        _record_training_completion(final_stage, trigger=trigger, db_path=db_path)
+    except Exception as exc:
+        from core.infra.env_store import scrub_secrets
+
+        _set_train_state(
+            running=False,
+            progress_pct=0,
+            stage="Falha na fase de evolução contínua",
+            error=scrub_secrets(str(exc), max_len=240),
+            last_result=None,
+        )
+
+
+def start_evolution_phase_job(
+    *,
+    offline: bool = False,
+    trigger: str = "manual",
+) -> Dict[str, Any]:
+    """Dispara em background a próxima fase do currículo evolutivo de 4 fases."""
+    with _AI_TRAIN_LOCK:
+        if _AI_TRAIN_STATE["running"]:
+            return {
+                "status": "already_running",
+                "message": "Já existe um ciclo de treinamento/evolução da IA em andamento.",
+            }
+        _AI_TRAIN_STATE.update({
+            "running": True,
+            "symbol": "EVOLUTION",
+            "timeframe": "1h",
+            "progress_pct": 5,
+            "stage": "Iniciando próxima fase de evolução contínua da IA...",
+            "error": None,
+            "last_result": None,
+            "trigger": trigger,
+        })
+
+    threading.Thread(
+        target=_run_evolution_phase_job,
+        args=(offline, trigger),
+        daemon=True,
+    ).start()
+    return {
+        "status": "started",
+        "trigger": trigger,
+        "message": "Próxima fase do currículo de evolução contínua da IA iniciada.",
+    }
+
+
 def start_training_job(
     symbol: str,
     timeframe: str,
@@ -379,6 +635,17 @@ def start_training_job(
     offline: bool,
     trigger: str = "manual",
 ) -> Dict[str, Any]:
+    if trigger == "auto":
+        try:
+            db_path = str(_server_attr("DB_PATH", DEFAULT_DB_PATH))
+            use_curriculum = _parse_bool(
+                TradingDatabase(db_path=db_path).get_account_setting("ai_evolution_curriculum_enabled", "1"),
+                default=True,
+            )
+            if use_curriculum:
+                return start_evolution_phase_job(offline=offline, trigger="auto")
+        except Exception:
+            pass
     with _AI_TRAIN_LOCK:
         if _AI_TRAIN_STATE["running"]:
             return {
@@ -441,7 +708,7 @@ def _auto_train_scheduler_loop(poll_seconds: float = 10.0) -> None:
                         already_running = bool(_AI_TRAIN_STATE["running"])
                     if not already_running:
                         logger.info(
-                            "⏰ Auto-treino agendado disparado: %s (%s, %s candles)",
+                            "⏰ Auto-treino / Auto-evolução disparado: %s (%s, %s candles)",
                             cfg["symbol"],
                             cfg["timeframe"],
                             cfg["candles"],

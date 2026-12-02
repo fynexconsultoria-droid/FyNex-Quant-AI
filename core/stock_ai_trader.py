@@ -613,6 +613,26 @@ class StockAITrader:
         bench_1d = load_intermarket_benchmarks(self.db, timeframe="1d", limit=500)
         cx_mdl_1h, cx_cols_1h = self._get_symbol_ml_model(CROSS_STOCKS_SYMBOL, "1h")
         cx_mdl_1d, cx_cols_1d = self._get_symbol_ml_model(CROSS_STOCKS_SYMBOL, "1d")
+        posture_info: Dict[str, Any] = {"mode": "BALANCED", "score_delta": 0.0, "min_adx_floor": 0.0}
+        if self.min_score >= 75.0:
+            try:
+                from core.intelligence.ai_goals import evaluate_goal_posture
+
+                posture_info = evaluate_goal_posture(
+                    db_path=self.db_path,
+                    models_dir=self.models_dir,
+                    regime_symbol="US500/USD",
+                )
+            except Exception:
+                pass
+        posture_delta = float(posture_info.get("score_delta", 0.0) or 0.0)
+        posture_mode = str(posture_info.get("mode", "BALANCED"))
+        eff_min_score = (
+            max(72.0, min(95.0, self.min_score + posture_delta))
+            if self.min_score >= 75.0
+            else self.min_score
+        )
+        posture_adx_floor = float(posture_info.get("min_adx_floor", 0.0) or 0.0) if (self.min_score >= 75.0 and posture_mode in ("ANTI_CHOP", "RECOVERY")) else 0.0
 
         def _drop_if_open(raw_c: List[Dict[str, Any]], tf_sec: int) -> List[Dict[str, Any]]:
             if raw_c and (int(raw_c[-1].get("time", 0)) + tf_sec) > now_epoch:
@@ -683,8 +703,10 @@ class StockAITrader:
             for opp in opportunities:
                 if opp.get("side") not in ("BUY", "SELL"):
                     continue
-                if float(opp.get("score", 0.0)) < self.min_score:
+                if float(opp.get("score", 0.0)) < eff_min_score:
                     break
+                if posture_adx_floor > 0.0 and float(opp.get("adx_14") or 0.0) < posture_adx_floor:
+                    continue
                 sym = opp["symbol"]
                 if sym in open_syms:
                     continue

@@ -265,7 +265,26 @@ def answer_ai_chat(
     bs = summary["bot_state"]
 
     # Detecta intenção da pergunta com fronteiras de palavra e prioridade para temas específicos
-    if any(re.search(rf"\b{p}\b", norm) for p in ("erro", "erros", "errou", "falha", "falhou", "licao", "licoes", "autopsia", "postmortem")):
+    if any(re.search(rf"\b{p}\b", norm) for p in ("meta", "metas", "objetivo", "objetivos", "motivacao", "lateralizacao", "regime", "fase", "fases")):
+        intent = "goals_and_regime"
+        from core.intelligence.ai_goals import AIGoalsStore, evaluate_goal_posture
+        from dashboard.training_jobs import get_evolution_curriculum_status
+
+        gs = AIGoalsStore(db_path=db_path).evaluate_all_goals(auto_escalate=True)
+        post = evaluate_goal_posture(db_path=db_path)
+        curr = get_evolution_curriculum_status(db_path=db_path)
+        goal_lines = [
+            f"  • **{g['title']}** (Nível {g['tier']}): **{g['current_value']} / {g['target_value']} {g['unit']}** ({g['progress_pct']:.0f}%)"
+            for g in gs["goals"]
+        ]
+        reply = (
+            f"🎯 **Metas, Motivação & Evolução Contínua (Nível {gs['infinite_level']} — {gs['rank_title']} | {gs['total_xp']} XP)**\n\n"
+            f"• Postura Atual: **{post['label']}** (ajuste filtro: `{post['score_delta']:+.0f} pts`)\n"
+            f"• Regime Detectado: **{post['regime']['label']}** em `{post['regime']['symbol']}` (ADX {post['regime']['adx_14']})\n"
+            f"• Próxima Fase de Treino: **{curr['next_phase']['label']}**\n"
+            f"• Metas Progressivas Ativas:\n" + "\n".join(goal_lines)
+        )
+    elif any(re.search(rf"\b{p}\b", norm) for p in ("erro", "erros", "errou", "falha", "falhou", "licao", "licoes", "autopsia", "postmortem")):
         intent = "error_lessons"
         rep = (
             error_learning.ErrorLearningStore(db_path).get_error_learning_report(
