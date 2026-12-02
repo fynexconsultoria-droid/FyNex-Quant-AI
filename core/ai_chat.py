@@ -322,11 +322,11 @@ def answer_ai_chat(
             )
         sigs_block = "\n".join(sig_lines) if sig_lines else "  • Nenhum sinal XTB registrado ainda."
         reply = (
-            f"🧭 **Status Modo Híbrido (Binance + Copiloto XTB)**\n\n"
+            f"🧭 **Status Multi-Ativos (Exness MT5 + Copiloto)**\n\n"
             f"• Mercado Global (Forex/Metais/Índices): **{'ABERTO 🟢' if is_open else 'FECHADO ⏸️'}** — {fx_msg}\n"
-            f"• Posição Cripto (Binance): {crypto_pos_str}\n"
-            f"• Posições abertas na Mesa XTB: **{summary['open_xtb_positions']}**\n"
-            f"• Últimos sinais prontos para xStation 5:\n{sigs_block}"
+            f"• Posição Robô Principal (Exness MT5): {crypto_pos_str}\n"
+            f"• Posições abertas na Mesa Multi-Ativos: **{summary['open_xtb_positions']}**\n"
+            f"• Últimos sinais registrados:\n{sigs_block}"
         )
     elif any(re.search(rf"\b{p}\b", norm) for p in ("macro", "dolar", "dxy", "juros", "fed", "petroleo", "guerra", "clima", "noticia", "noticias")):
         intent = "macro"

@@ -221,9 +221,9 @@ def build_daily_summary(
         f"{verdict}",
         "",
         f"• Total: {total_ops} op. ({total_wins} lucro / {total_losses} prejuízo | Acerto {total_wr:.1f}%)",
-        f"• Cripto (Binance): {c_st['total']} op. | {c_st['wins']}V/{c_st['losses']}D | PnL ${c_st['pnl_usd']:+.2f}",
-        f"• Forex/XTB: {x_st['total']} op. | {x_st['wins']}V/{x_st['losses']}D | PnL ${x_st['pnl_usd']:+.2f}",
-        f"• Posições abertas agora: {open_crypto} Cripto | {open_xtb} Forex/XTB",
+        f"• Robô Quant (Exness MT5): {c_st['total']} op. | {c_st['wins']}V/{c_st['losses']}D | PnL ${c_st['pnl_usd']:+.2f}",
+        f"• Mesa Multi-Ativos: {x_st['total']} op. | {x_st['wins']}V/{x_st['losses']}D | PnL ${x_st['pnl_usd']:+.2f}",
+        f"• Posições abertas agora: {open_crypto} Robô Quant | {open_xtb} Mesa Multi-Ativos",
     ]
 
     combined: List[str] = []
@@ -300,15 +300,29 @@ def maybe_send_scheduled_daily_summary(
         if _LAST_DAILY_SUMMARY_SENT_DATE.get(path) == today_key:
             return False
 
+        # M-12: Reserva atômica em `alert_dispatch_state` sob BEGIN IMMEDIATE ANTES de enviar,
+        # impedindo resumos diários duplicados quando Demo e Live rodam em processos separados.
+        prev_value: Optional[str] = None
         try:
             SCHEMA_REGISTRY.ensure_initialized("alert_dispatch", path, lambda: _init_dispatch_table(path))
-            with sqlite_connection(path, timeout=10.0) as conn:
+            with sqlite_connection(path, timeout=10.0, write_immediate=True) as conn:
                 row = conn.execute(
                     "SELECT last_value FROM alert_dispatch_state WHERE key = 'daily_summary_date'"
                 ).fetchone()
                 if row and row[0] == today_key:
                     _LAST_DAILY_SUMMARY_SENT_DATE[path] = today_key
                     return False
+                prev_value = str(row[0]) if row else None
+                conn.execute(
+                    """
+                    INSERT INTO alert_dispatch_state (key, last_value, updated_at)
+                    VALUES ('daily_summary_date', ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET
+                        last_value = excluded.last_value,
+                        updated_at = excluded.updated_at
+                    """,
+                    (today_key, now_dt_utc.strftime("%Y-%m-%d %H:%M:%S")),
+                )
         except Exception:
             return False
 
@@ -324,18 +338,17 @@ def maybe_send_scheduled_daily_summary(
         )
         if sent:
             _LAST_DAILY_SUMMARY_SENT_DATE[path] = today_key
+        else:
+            # Reverte reserva se o envio falhar
             try:
-                with sqlite_connection(path, timeout=10.0) as conn:
-                    conn.execute(
-                        """
-                        INSERT INTO alert_dispatch_state (key, last_value, updated_at)
-                        VALUES ('daily_summary_date', ?, ?)
-                        ON CONFLICT(key) DO UPDATE SET
-                            last_value = excluded.last_value,
-                            updated_at = excluded.updated_at
-                        """,
-                        (today_key, now_dt_utc.strftime("%Y-%m-%d %H:%M:%S")),
-                    )
+                with sqlite_connection(path, timeout=10.0, write_immediate=True) as conn:
+                    if prev_value is None:
+                        conn.execute("DELETE FROM alert_dispatch_state WHERE key = 'daily_summary_date' AND last_value = ?", (today_key,))
+                    else:
+                        conn.execute(
+                            "UPDATE alert_dispatch_state SET last_value = ? WHERE key = 'daily_summary_date' AND last_value = ?",
+                            (prev_value, today_key),
+                        )
             except Exception:
                 pass
         return sent

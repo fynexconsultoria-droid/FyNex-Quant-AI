@@ -4,119 +4,49 @@ Testes de regressão para as correções críticas (P0/P1) da Auditoria Arquitet
 
 from __future__ import annotations
 
-import ccxt
 import pytest
 
 from core.database import TradingDatabase
 from core.error_learning.store import ErrorLearningStore
-from core.exchange.execution import (
-    execute_spot_buy,
-    execute_spot_sell,
-    execute_spot_sell_with_retry,
-    net_filled_quantity,
-    place_protective_oco,
-)
 from core.forex_ai_trader import ForexAITrader
 from core.infra.env_store import scrub_secrets, update_env_keys
 from core.infra.sqlite import sqlite_connection
 from core.markets.xtb_desk import XTBDeskStore
+from core.mt5 import client as mt5_client
 from core.trading.position_manager import PositionManager
 from core.trading.risk import RiskManager
 from core.trading.store import Position, PositionStore
 from train_ai import _resolve_transaction_costs
 
 
-class _StubExchange:
-    def __init__(self, order_response=None, oco_response=None):
-        self.urls = {"api": "https://api.binance.com"}
-        self._order_response = order_response or {}
-        self._oco_response = oco_response or {}
-        self.buy_calls = 0
-        self.sell_calls = 0
+def test_mt5_execute_order_rejects_invalid_volume_and_zero_price(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from core.mt5 import config as mt5_cfg
 
-    def load_markets(self):
-        return {
-            "BTC/USDT": {
-                "id": "BTCUSDT",
-                "active": True,
-                "limits": {"cost": {"min": 5.0}, "amount": {"min": 0.0001}},
-            }
-        }
-
-    def fetch_ticker(self, symbol):
-        return {"last": 50000.0, "bid": 49995.0, "ask": 50005.0}
-
-    def fetch_balance(self):
-        return {
-            "free": {"USDT": 1000.0, "BTC": 0.01},
-            "used": {"USDT": 0.0, "BTC": 0.0},
-            "total": {"USDT": 1000.0, "BTC": 0.01},
-        }
-
-    def amount_to_precision(self, symbol, amount):
-        return f"{float(amount):.6f}"
-
-    def price_to_precision(self, symbol, price):
-        return f"{float(price):.2f}"
-
-    def create_market_buy_order(self, symbol, quantity, params=None):
-        self.buy_calls += 1
-        return dict(self._order_response)
-
-    def create_market_sell_order(self, symbol, quantity, params=None):
-        self.sell_calls += 1
-        if isinstance(self._order_response, Exception):
-            raise self._order_response
-        return dict(self._order_response)
-
-    def private_post_order_oco(self, params):
-        return dict(self._oco_response)
-
-
-def test_net_filled_quantity_preserves_explicit_zero():
-    assert net_filled_quantity({"filled": 0.0}, "BTC", fallback_qty=0.5) == 0.0
-    assert net_filled_quantity({"filled": None}, "BTC", fallback_qty=0.5) == 0.5
-
-
-def test_execute_spot_buy_rejects_zero_fill_and_canceled():
-    ex_zero = _StubExchange(
-        order_response={"id": "1001", "status": "canceled", "filled": 0.0, "average": 50000.0}
+    env_file = str(tmp_path / ".env")
+    mt5_cfg.save_mt5_config(
+        login="12345", password="SecretPassword123", server="Exness-MT5Trial",
+        is_demo=True, trading_mode="demo", env_path=env_file,
     )
-    res = execute_spot_buy(ex_zero, "BTC/USDT", amount_usdt=100.0)
-    assert res["success"] is False
-    assert "0" in res["message"] or "rejeitada" in res["message"].lower()
 
+    class _ZeroTickMT5:
+        ACCOUNT_TRADE_MODE_DEMO = 0
+        ACCOUNT_TRADE_MODE_REAL = 2
+        SYMBOL_TRADE_MODE_FULL = 4
+        def initialize(self, **kw): return True
+        def login(self, *a, **kw): return True
+        def terminal_info(self): return SimpleNamespace(connected=True)
+        def account_info(self): return SimpleNamespace(login=12345, server="Exness-MT5Trial", trade_mode=0)
+        def symbols_get(self): return [SimpleNamespace(name="BTCUSDm")]
+        def symbol_select(self, s, e): return True
+        def symbol_info(self, s): return SimpleNamespace(volume_min=0.01, volume_max=50.0, volume_step=0.01, digits=2, trade_mode=4, filling_mode=2)
+        def symbol_info_tick(self, s): return SimpleNamespace(bid=0.0, ask=0.0, last=0.0)
 
-def test_execute_spot_sell_rejects_zero_fill():
-    ex_zero = _StubExchange(
-        order_response={"id": "1002", "status": "expired", "filled": 0.0, "average": 50000.0}
-    )
-    res = execute_spot_sell(ex_zero, "BTC/USDT", quantity=0.002)
-    assert res["success"] is False
-
-
-def test_execute_spot_sell_with_retry_does_not_duplicate_on_reconcile_network_error(monkeypatch):
-    ex = _StubExchange(order_response=ccxt.NetworkError("timeout on submit"))
-
-    def _boom_reconcile(exchange, symbol, client_order_id, raise_on_network_error=False):
-        if raise_on_network_error:
-            raise ccxt.NetworkError("reconcile also unreachable")
-        return None
-
-    monkeypatch.setattr("core.exchange.execution.reconcile_order_by_client_id", _boom_reconcile)
-    monkeypatch.setattr("core.exchange.execution._sleep", lambda s: None)
-
-    res = execute_spot_sell_with_retry(ex, "BTC/USDT", quantity=0.002, attempts=3, base_delay_seconds=0.01)
-    assert res["success"] is False
-    assert ex.sell_calls == 1  # Nunca envia uma segunda venda quando reconciliação falhou por rede
-
-
-def test_place_protective_oco_rejects_empty_order_list_id():
-    ex = _StubExchange(oco_response={"orderListId": None})
-    res = place_protective_oco(
-        ex, "BTC/USDT", quantity=0.002, take_profit_price=52000.0, stop_price=49000.0
-    )
-    assert res["success"] is False
+    monkeypatch.setattr(mt5_client, "_import_mt5", lambda: _ZeroTickMT5())
+    r_vol = mt5_client.execute_mt5_market_order(symbol="BTC/USDT", side="BUY", volume_lots=0.0, env_path=env_file)
+    assert r_vol["success"] is False
+    r_px = mt5_client.execute_mt5_market_order(symbol="BTC/USDT", side="BUY", volume_lots=0.01, env_path=env_file)
+    assert r_px["success"] is False
 
 
 def test_risk_manager_rejects_nan_inf_and_non_positive(tmp_path):

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from core.infra.utils import utc_now_str
+from core.infra.utils import to_float, utc_now_str
 
 
 class StateAndSettingsMixin:
@@ -16,9 +16,36 @@ class StateAndSettingsMixin:
     def set_order_in_flight(self, active: bool, account: Optional[str] = None) -> None:
         val = 1 if active else 0
         with self._get_connection() as conn:  # type: ignore[attr-defined]
-            conn.execute("UPDATE bot_state SET order_in_flight = ? WHERE id = 1", (val,))
             if account in ("demo", "live"):
-                conn.execute("UPDATE bot_account_state SET order_in_flight = ? WHERE account = ?", (val, account))
+                cur = conn.execute(
+                    "UPDATE bot_account_state SET order_in_flight = ? WHERE account = ?",
+                    (val, account),
+                )
+                if cur.rowcount == 0:
+                    conn.execute(
+                        """
+                        INSERT INTO bot_account_state (
+                            account, pid, symbol, timeframe, trading_mode, model_version, model_accuracy,
+                            model_source, base_confidence, active_confidence, calibration_mode,
+                            calibration_badge, calibration_desc, in_position, entry_price,
+                            order_in_flight, updated_at
+                        ) VALUES (?, 0, 'BTC/USDT', '1h', ?, 0, 0.0, ?, 0.65, 0.65, '', '', '', 0, 0.0, ?, ?)
+                        """,
+                        (
+                            account,
+                            "live" if account == "live" else "paper",
+                            "live_champion" if account == "live" else "demo_latest",
+                            val,
+                            utc_now_str(),
+                        ),
+                    )
+                agg = conn.execute(
+                    "SELECT COALESCE(MAX(order_in_flight), 0) AS any_active FROM bot_account_state"
+                ).fetchone()
+                agg_val = int(agg["any_active"] or 0) if agg else val
+                conn.execute("UPDATE bot_state SET order_in_flight = ? WHERE id = 1", (agg_val,))
+            else:
+                conn.execute("UPDATE bot_state SET order_in_flight = ? WHERE id = 1", (val,))
             conn.commit()
 
     def is_order_in_flight(self, account: Optional[str] = None) -> bool:
@@ -30,6 +57,12 @@ class StateAndSettingsMixin:
                 ).fetchone()
                 if row is not None:
                     return bool(row["order_in_flight"])
+                return False
+            acc_row = conn.execute(
+                "SELECT COALESCE(MAX(order_in_flight), 0) AS any_active FROM bot_account_state"
+            ).fetchone()
+            if acc_row is not None and bool(acc_row["any_active"]):
+                return True
             row = conn.execute("SELECT order_in_flight FROM bot_state WHERE id = 1").fetchone()
         return bool(row and row["order_in_flight"])
 
@@ -151,21 +184,12 @@ class StateAndSettingsMixin:
             min_score = int(float(self.get_account_setting("live_min_potential_score", "78")))
         except (TypeError, ValueError):
             min_score = 78
-        try:
-            min_rr = float(self.get_account_setting("live_min_risk_reward", "1.5"))
-        except (TypeError, ValueError):
-            min_rr = 1.5
+        min_rr = to_float(self.get_account_setting("live_min_risk_reward", "1.5"), 1.5)
         micro_enabled = self.get_account_setting("live_micro_compound_enabled", "1").strip().lower() in (
             "1", "true", "yes", "sim", "on",
         )
-        try:
-            alloc_pct = int(float(self.get_account_setting("live_compound_alloc_pct", "40")))
-        except (TypeError, ValueError):
-            alloc_pct = 40
-        try:
-            min_ord = float(self.get_account_setting("live_min_order_usdt", "10.0"))
-        except (TypeError, ValueError):
-            min_ord = 10.0
+        alloc_pct = int(to_float(self.get_account_setting("live_compound_alloc_pct", "40"), 40.0))
+        min_ord = to_float(self.get_account_setting("live_min_order_usdt", "10.0"), 10.0)
         return {
             "live_high_potential_only": bool(only_high),
             "live_min_confidence_pct": max(60, min(90, min_conf)),

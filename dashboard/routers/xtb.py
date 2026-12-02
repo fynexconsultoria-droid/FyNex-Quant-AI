@@ -50,7 +50,8 @@ def _get_xtb_copilot() -> xtb_copilot.XTBCopilotStore:
 
 @router.get("/api/xtb/account")
 def get_xtb_account():
-    return _get_xtb_store().get_account_snapshot()
+    # HTTP GET estritamente somente leitura: sem mutações SQLite nem envio de ordens MT5
+    return _get_xtb_store().get_account_snapshot(read_only=True)
 
 
 @router.post("/api/xtb/order", dependencies=[Depends(require_csrf)])

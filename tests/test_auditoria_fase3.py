@@ -53,7 +53,8 @@ def test_archive_incompatible_models_moves_files_to_archive(tmp_path):
         "model_v12_BTC_USDT_1m.joblib",
         "model_v13_BTC_USDT_1m.joblib",
     ]
-    assert store.next_version("BTC/USDT", "1m") == 1
+    # next_version() é monotonicamente crescente mesmo após arquivamento (nunca colide voltando a v1)
+    assert store.next_version("BTC/USDT", "1m") == 14
 
 
 def test_saving_15_versions_keeps_10_newest_including_active(tmp_path):

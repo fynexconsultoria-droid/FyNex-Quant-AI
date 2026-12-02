@@ -212,6 +212,7 @@ class PositionManager:
             if clear_position:
                 self._clear()
 
+        auto_analysis_line = ""
         if pnl_usd < 0 and getattr(self.db, "db_path", None):
             try:
                 el_store = error_learning.ErrorLearningStore(self.db.db_path)
@@ -220,7 +221,7 @@ class PositionManager:
                 pm_params.setdefault("entry_price", float(pos.entry_price))
                 pm_params.setdefault("exit_price", float(recorded_exit_price))
                 pm_params.setdefault("side", side_u)
-                el_store.record_error_postmortem(
+                pm_res = el_store.record_error_postmortem(
                     source="TRADE_LOSS",
                     symbol=self.symbol,
                     timeframe=self.timeframe,
@@ -232,81 +233,183 @@ class PositionManager:
                     pnl_usd=float(pnl_usd),
                     pnl_pct=float(pnl_pct),
                 )
+                primary_label = str((pm_res or {}).get("primary_label") or (pm_res or {}).get("primary_cause") or "").strip()
+                if primary_label:
+                    auto_analysis_line = f"\nAuto-análise: {primary_label}"
             except Exception as err:
                 logger.warning(f"[ERROR_LEARNING] Falha ao registrar post-mortem de perda: {err}")
 
-        emoji = "🟢" if pnl_usd >= 0 else "🔴"
+        emoji = "🟢" if pnl_usd > 0 else ("🔴" if pnl_usd < 0 else "⚪")
+        verdict = "DEU RESULTADO (LUCRO)" if pnl_usd > 0 else ("PREJUÍZO" if pnl_usd < 0 else "EMPATE")
         logger.info(
             f"   {emoji} [SAÍDA {self.mode.upper()} | {reason}] {self.symbol} @ ${recorded_exit_price:,.4f} | "
-            f"PnL: {pnl_pct:+.2f}% (${pnl_usd:+.2f})"
+            f"PnL: {pnl_pct:+.2f}% (${pnl_usd:+.2f}) — {verdict}"
         )
         alerts.send_alert(
             (
-                f"{emoji} SAÍDA [{self.mode.upper()}] {self.symbol} ({reason})\n"
+                f"{emoji} SAÍDA [{self.mode.upper()}] {self.symbol} ({reason}) — {verdict}\n"
                 f"Entrada: ${pos.entry_price:,.4f} → Saída: ${recorded_exit_price:,.4f}\n"
-                f"PnL: {pnl_pct:+.2f}% (${pnl_usd:+.2f})"
+                f"PnL: {pnl_pct:+.2f}% (${pnl_usd:+.2f}){auto_analysis_line}"
             ),
             level="TRADE_EXIT",
         )
         return {"exit_price": recorded_exit_price, "pnl_pct": pnl_pct, "pnl_usd": pnl_usd}
 
+    def _reconcile_mt5_closed_position(
+        self,
+        pos: Position,
+        fallback_price: float,
+        default_reason: str,
+    ) -> Optional[str]:
+        """
+        Reconcilia posição MT5 (Live ou Demo) contra a corretora.
+        Só encerra localmente quando `connected=True` AND `positions_ok=True` (evita
+        falsa reconciliação em erro de IPC) e consulta `history_deals_get` para preço/PnL reais.
+        """
+        if not self._is_mt5_position(pos):
+            return None
+        ticket_str = str(pos.order_id).split("_", 1)[1]
+        if not ticket_str.isdigit():
+            return None
+        ticket_int = int(ticket_str)
+        try:
+            from core import mt5 as mt5_broker
+
+            acct = mt5_broker.get_mt5_account_summary()
+            if not (acct.get("connected") and acct.get("positions_ok", True)):
+                logger.debug(
+                    f"[MT5 RECONCILIAÇÃO] Ignorada para #{ticket_int}: "
+                    f"connected={acct.get('connected')} positions_ok={acct.get('positions_ok')}"
+                )
+                return None
+            open_tickets = {int(p.get("ticket", 0)) for p in (acct.get("positions") or [])}
+            if ticket_int in open_tickets:
+                return None
+
+            deal = (
+                mt5_broker.get_mt5_position_close_deal(ticket_int)
+                if hasattr(mt5_broker, "get_mt5_position_close_deal")
+                else None
+            )
+            if deal is not None:
+                exit_p = float(deal.get("exit_price") or fallback_price or pos.entry_price)
+                exit_reason = str(deal.get("reason") or default_reason)
+                pnl_override = deal.get("net_pnl_usd")
+                logger.info(
+                    f"   ✅ [MT5 RECONCILIAÇÃO] Ticket #{ticket_int} ({self.symbol}) encerrado na corretora "
+                    f"({exit_reason} @ {exit_p}, PnL líquido=${pnl_override})."
+                )
+                self._record_exit(
+                    exit_p,
+                    exit_reason,
+                    pos.order_id,
+                    pos.quantity,
+                    pnl_usd_override=pnl_override,
+                )
+                return exit_reason
+
+            # Sem deal no histórico: se o terminal está conectado e `positions_ok=True` (ex.: mock ou histórico atrasado),
+            # usa cotação coerente com o lado (bid para BUY, ask para SELL).
+            side_u = (getattr(pos, "side", "BUY") or "BUY").strip().upper()
+            tick = mt5_broker.fetch_mt5_ticker(self.symbol) or {}
+            px_key = "ask" if side_u == "SELL" else "bid"
+            exit_p = float(tick.get(px_key) or tick.get("price") or fallback_price or pos.entry_price)
+            logger.info(
+                f"   ✅ [MT5 RECONCILIAÇÃO] Ticket #{ticket_int} ({self.symbol}) ausente nas posições abertas "
+                f"(encerrado nativamente na corretora). Registrando saída @ {exit_p}."
+            )
+            self._record_exit(exit_p, default_reason, pos.order_id, pos.quantity)
+            return default_reason
+        except Exception as exc:
+            logger.warning(f"⚠️ [MT5] Falha ao reconciliar ticket #{ticket_int}: {exc}")
+            return None
+
     def restore(self) -> None:
-        """Restaura posição aberta do SQLite e reconcilia tickets reais contra a corretora Exness MT5."""
+        """Restaura posição aberta do SQLite e reconcilia tickets MT5 (Live e Demo) contra a corretora."""
         saved = self.store.load(self.symbol, self.timeframe, self.mode)
         if not saved:
             return
         self.position = saved
 
-        if not self.is_real:
-            logger.info(
-                f"♻️ Posição [{self.mode.upper()}] restaurada: {self.symbol} @ ${saved.entry_price:,.4f} "
-                f"(TP=${saved.tp_price:,.4f}, SL=${saved.sl_price:,.4f})"
-            )
-            return
-
-        # Reconciliação real na corretora Exness MT5
         if self._is_mt5_position(saved):
-            ticket_str = str(saved.order_id).split("_", 1)[1]
-            if ticket_str.isdigit():
-                try:
-                    from core import mt5 as mt5_broker
-
-                    acct = mt5_broker.get_mt5_account_summary()
-                    if acct.get("connected"):
-                        open_tickets = {int(p.get("ticket", 0)) for p in (acct.get("positions") or [])}
-                        if int(ticket_str) not in open_tickets:
-                            logger.info(
-                                f"   ✅ [MT5 RECONCILIAÇÃO] Ticket #{ticket_str} ({self.symbol}) não está mais aberto na corretora "
-                                "(encerrado por SL/TP nativo ou manualmente). Registrando saída..."
-                            )
-                            tick = mt5_broker.fetch_mt5_ticker(self.symbol) or {}
-                            exit_p = float(tick.get("bid") or tick.get("price") or saved.entry_price)
-                            self._record_exit(exit_p, "MT5_NATIVE_EXIT", saved.order_id, saved.quantity)
-                            return
-                except Exception as exc:
-                    logger.warning(f"⚠️ [MT5] Falha ao reconciliar ticket #{ticket_str} na inicialização: {exc}")
+            reconciled = self._reconcile_mt5_closed_position(saved, saved.entry_price, "MT5_NATIVE_EXIT")
+            if reconciled is not None:
+                return
             logger.info(
-                f"♻️ Posição MT5 Real restaurada: {self.symbol} Ticket={saved.order_id} @ ${saved.entry_price:,.4f}"
+                f"♻️ Posição MT5 [{self.mode.upper()}] restaurada: {self.symbol} "
+                f"Ticket={saved.order_id} @ ${saved.entry_price:,.4f}"
             )
             return
 
-        logger.info(f"♻️ Posição [{self.mode.upper()}] restaurada: {self.symbol} @ ${saved.entry_price:,.4f}")
+        logger.info(
+            f"♻️ Posição [{self.mode.upper()}] restaurada: {self.symbol} @ ${saved.entry_price:,.4f} "
+            f"(TP=${saved.tp_price:,.4f}, SL=${saved.sl_price:,.4f})"
+        )
 
-    def _compute_mt5_lots(self, eff_amount_usdt: float, current_price: float, default_lot: float) -> float:
-        """Calcula lotes MT5 proporcionais a `eff_amount_usdt`, respeitando `contract_size` e `min_lot`."""
+    def _compute_mt5_lots(
+        self,
+        eff_amount_usdt: float,
+        current_price: float,
+        default_lot: float,
+        *,
+        sl_pct: Optional[float] = None,
+        side: str = "BUY",
+        strict: bool = True,
+    ) -> Optional[float]:
+        """
+        Calcula lotes MT5 usando especificações reais da corretora (`mt5.symbol_info()` e `order_calc_margin()`).
+        - Sem alavancagem fixa 10× oculta (dimensiona pelo nocional real / risco até o SL).
+        - Arredonda para BAIXO no `volume_step` e, em modo `strict=True` (Conta Real),
+          **recusa a ordem** (`return None`) se o lote ficar abaixo de `volume_min` (nunca arredonda para cima).
+        """
+        from core import mt5 as mt5_broker
+
         inst = MARKET_INSTRUMENTS.get(self.symbol.upper(), {})
-        cs = _contract_size_for(self.symbol)
-        min_lot = float(inst.get("min_lot", 0.01) or 0.01)
-        max_lev = float(inst.get("max_leverage", 20) or 20)
+        spec = mt5_broker.get_mt5_symbol_spec(self.symbol) if hasattr(mt5_broker, "get_mt5_symbol_spec") else None
+
+        if spec and float(spec.get("trade_contract_size") or 0.0) > 0:
+            cs = float(spec["trade_contract_size"])
+        else:
+            cs = _contract_size_for(self.symbol)
+
+        vol_min = float((spec or {}).get("volume_min") or inst.get("min_lot", 0.01) or 0.01)
+        vol_max = float((spec or {}).get("volume_max") or 50.0)
+        vol_step = float((spec or {}).get("volume_step") or vol_min or 0.01)
+
         notional_per_lot = XTBDeskStore.calculate_notional_usd(self.symbol, 1.0, current_price, cs)
         if notional_per_lot <= 0:
-            return max(min_lot, float(default_lot))
-        # Margem estimada por lote = notional / min(10, max_lev)
-        eff_lev = min(10.0, max_lev)
-        margin_per_lot = notional_per_lot / max(1.0, eff_lev)
-        raw_lots = eff_amount_usdt / max(1e-6, margin_per_lot)
-        stepped = round(raw_lots / min_lot) * min_lot
-        return round(max(min_lot, min(50.0, stepped)), 4)
+            if strict:
+                return None
+            return round(max(vol_min, float(default_lot)), 4)
+
+        # 1) Limite por exposição nocional (paridade 1× com Paper/Backtest)
+        raw_lots = eff_amount_usdt / max(1e-6, notional_per_lot)
+
+        # 2) Limite adicional por risco máximo em USD até o Stop Loss (protege MAX_DAILY_LOSS_USDT)
+        if sl_pct is not None and sl_pct > 0 and self.risk is not None:
+            max_risk_usd = max(1.0, float(self.risk.max_daily_loss_usdt) * 0.5)
+            loss_per_lot = notional_per_lot * float(sl_pct)
+            if loss_per_lot > 0:
+                raw_lots = min(raw_lots, max_risk_usd / loss_per_lot)
+
+        # 3) Limite pela margem real exigida pela corretora (`order_calc_margin`)
+        if hasattr(mt5_broker, "calc_mt5_margin"):
+            margin_1_lot = mt5_broker.calc_mt5_margin(self.symbol, side, 1.0, current_price)
+            if margin_1_lot is not None and margin_1_lot > 0:
+                raw_lots = min(raw_lots, eff_amount_usdt / margin_1_lot)
+
+        # Arredonda SEMPRE para baixo no `volume_step`
+        stepped = math.floor((raw_lots + 1e-12) / vol_step) * vol_step
+        stepped = round(min(vol_max, 50.0, stepped), 4)
+        if stepped < vol_min:
+            if strict:
+                logger.warning(
+                    f"   🛡️ [LOTE MT5 RECUSADO] Alocação ${eff_amount_usdt:.2f} em {self.symbol} gera "
+                    f"{raw_lots:.5f} lote(s) < mínimo da corretora ({vol_min}). Nunca arredondando para cima em Live."
+                )
+                return None
+            return round(min(vol_max, max(vol_min, float(default_lot))), 4)
+        return stepped
 
     def try_open(
         self,
@@ -337,12 +440,24 @@ class PositionManager:
         if not (math.isfinite(eff_amount_usdt) and eff_amount_usdt > 0):
             return False
 
-        allowed, reason = self.risk.can_open(eff_amount_usdt, self.unrealized_pnl_usd(current_price))
+        from core import mt5 as mt5_broker
+
+        # Inclui drawdown flutuante global de outras posições abertas na conta MT5 (não apenas self.position)
+        global_unrealized = self.unrealized_pnl_usd(current_price)
+        if self.is_real:
+            try:
+                acct_snap = mt5_broker.get_mt5_account_summary()
+                if acct_snap.get("connected") and acct_snap.get("positions_ok", True):
+                    mt5_float = float(acct_snap.get("floating_pnl_usd", 0.0) or 0.0)
+                    if math.isfinite(mt5_float):
+                        global_unrealized = min(global_unrealized, mt5_float)
+            except Exception:
+                pass
+
+        allowed, reason = self.risk.can_open(eff_amount_usdt, global_unrealized)
         if not allowed:
             logger.warning(f"   🛡️ [RISK] Entrada bloqueada: {reason}")
             return False
-
-        from core import mt5 as mt5_broker
 
         route_mt5_live, mt5_live_cfg = (
             mt5_broker.should_route_to_mt5(account_mode="live") if self.is_real else (False, {})
@@ -351,15 +466,38 @@ class PositionManager:
             mt5_broker.should_route_to_mt5(account_mode="demo") if not self.is_real else (False, {})
         )
 
+        mt5_sl_filled: Optional[float] = None
+        mt5_tp_filled: Optional[float] = None
+
         if self.is_real:
             if not route_mt5_live:
                 logger.error("   ❌ Conta Real bloqueada: corretora Exness MT5 não configurada em modo Live.")
                 return False
-            sl_target = current_price * (1.0 + eff_sl_pct) if side_u == "SELL" else current_price * (1.0 - eff_sl_pct)
-            tp_target = current_price * (1.0 - eff_tp_pct) if side_u == "SELL" else current_price * (1.0 + eff_tp_pct)
-            lots_to_send = self._compute_mt5_lots(
-                eff_amount_usdt, current_price, float(mt5_live_cfg.get("default_lot", 0.01))
+            # Usa cotação ao vivo MT5 (ask para BUY, bid para SELL) para calcular SL/TP coerentes com o fill
+            live_tick = mt5_broker.fetch_mt5_ticker(self.symbol) or {}
+            ref_price = float(
+                (live_tick.get("ask") if side_u == "BUY" else live_tick.get("bid"))
+                or live_tick.get("price")
+                or current_price
             )
+            if not (math.isfinite(ref_price) and ref_price > 0):
+                ref_price = current_price
+            sl_target = ref_price * (1.0 + eff_sl_pct) if side_u == "SELL" else ref_price * (1.0 - eff_sl_pct)
+            tp_target = ref_price * (1.0 - eff_tp_pct) if side_u == "SELL" else ref_price * (1.0 + eff_tp_pct)
+            lots_to_send = self._compute_mt5_lots(
+                eff_amount_usdt,
+                ref_price,
+                float(mt5_live_cfg.get("default_lot", 0.01)),
+                sl_pct=eff_sl_pct,
+                side=side_u,
+                strict=True,
+            )
+            if lots_to_send is None or lots_to_send <= 0:
+                logger.warning(
+                    f"   🛡️ [RISK] Ordem Live bloqueada em {self.symbol}: alocação ${eff_amount_usdt:.2f} "
+                    "abaixo do lote mínimo da corretora."
+                )
+                return False
             self._set_order_in_flight(True)
             try:
                 mt5_res = mt5_broker.execute_mt5_market_order(
@@ -377,24 +515,54 @@ class PositionManager:
                 logger.error("   " + err_txt)
                 alerts.send_alert(err_txt, level="TRADE_FAIL")
                 return False
-            entry_price = float(mt5_res.get("price") or current_price)
+            raw_oid = str(mt5_res.get("order_id") or "").strip()
+            if not (raw_oid.isdigit() and int(raw_oid) > 0):
+                logger.critical(
+                    f"   🆘 [MT5 LIVE] Ordem executada sem ticket numérico válido ('{raw_oid}') em {self.symbol}!"
+                )
+                alerts.send_alert(
+                    f"🆘 ORDEM MT5 SEM TICKET VÁLIDO ({self.symbol}): order_id='{raw_oid}' — verifique terminal!",
+                    level="CRITICAL",
+                )
+                return False
+            entry_price = float(mt5_res.get("price") or ref_price)
             qty = float(mt5_res.get("lots") or lots_to_send)
-            order_id = f"MT5_{mt5_res['order_id']}"
+            order_id = f"MT5_{raw_oid}"
+            mt5_sl_filled = mt5_res.get("sl_price")
+            mt5_tp_filled = mt5_res.get("tp_price")
         elif route_mt5_demo:
-            sl_target = current_price * (1.0 + eff_sl_pct) if side_u == "SELL" else current_price * (1.0 - eff_sl_pct)
-            tp_target = current_price * (1.0 - eff_tp_pct) if side_u == "SELL" else current_price * (1.0 + eff_tp_pct)
+            live_tick = mt5_broker.fetch_mt5_ticker(self.symbol) or {}
+            ref_price = float(
+                (live_tick.get("ask") if side_u == "BUY" else live_tick.get("bid"))
+                or live_tick.get("price")
+                or current_price
+            )
+            if not (math.isfinite(ref_price) and ref_price > 0):
+                ref_price = current_price
+            sl_target = ref_price * (1.0 + eff_sl_pct) if side_u == "SELL" else ref_price * (1.0 - eff_sl_pct)
+            tp_target = ref_price * (1.0 - eff_tp_pct) if side_u == "SELL" else ref_price * (1.0 + eff_tp_pct)
+            demo_lots = self._compute_mt5_lots(
+                eff_amount_usdt,
+                ref_price,
+                float(mt5_demo_cfg.get("default_lot", 0.01)),
+                sl_pct=eff_sl_pct,
+                side=side_u,
+                strict=False,
+            ) or float(mt5_demo_cfg.get("default_lot", 0.01))
             mt5_res = mt5_broker.execute_mt5_market_order(
                 symbol=self.symbol,
                 side=side_u,
-                volume_lots=float(mt5_demo_cfg.get("default_lot", 0.01)),
+                volume_lots=demo_lots,
                 sl_price=sl_target,
                 tp_price=tp_target,
                 comment=f"FyNex DEMO v{model_version}",
             )
-            if mt5_res.get("success"):
-                entry_price = float(mt5_res.get("price") or current_price)
-                qty = float(mt5_res.get("lots") or mt5_demo_cfg.get("default_lot", 0.01))
-                order_id = f"MT5_{mt5_res['order_id']}"
+            if mt5_res.get("success") and str(mt5_res.get("order_id") or "").strip().isdigit():
+                entry_price = float(mt5_res.get("price") or ref_price)
+                qty = float(mt5_res.get("lots") or demo_lots)
+                order_id = f"MT5_{str(mt5_res['order_id']).strip()}"
+                mt5_sl_filled = mt5_res.get("sl_price")
+                mt5_tp_filled = mt5_res.get("tp_price")
                 logger.info(f"   ✅ [EXNESS MT5 DEMO] Ordem {side_u} executada: {order_id} ({self.symbol} @ ${entry_price:,.4f} | {qty} lote)")
             else:
                 logger.warning(
@@ -409,6 +577,17 @@ class PositionManager:
             qty = eff_amount_usdt / current_price
             order_id = f"PAPER_{int(parse_utc_str(utc_now_str()).timestamp()) if parse_utc_str(utc_now_str()) else 0}"
 
+        final_sl = (
+            float(mt5_sl_filled)
+            if (mt5_sl_filled is not None and math.isfinite(float(mt5_sl_filled)) and float(mt5_sl_filled) > 0)
+            else (entry_price * (1.0 + eff_sl_pct) if side_u == "SELL" else entry_price * (1.0 - eff_sl_pct))
+        )
+        final_tp = (
+            float(mt5_tp_filled)
+            if (mt5_tp_filled is not None and math.isfinite(float(mt5_tp_filled)) and float(mt5_tp_filled) > 0)
+            else (entry_price * (1.0 - eff_tp_pct) if side_u == "SELL" else entry_price * (1.0 + eff_tp_pct))
+        )
+
         self.position = Position(
             symbol=self.symbol,
             timeframe=self.timeframe,
@@ -418,8 +597,8 @@ class PositionManager:
             entry_price=entry_price,
             quantity=qty,
             order_id=order_id,
-            sl_price=entry_price * (1.0 + eff_sl_pct) if side_u == "SELL" else entry_price * (1.0 - eff_sl_pct),
-            tp_price=entry_price * (1.0 - eff_tp_pct) if side_u == "SELL" else entry_price * (1.0 + eff_tp_pct),
+            sl_price=final_sl,
+            tp_price=final_tp,
             oco_list_id="",
             base_balance_before=0.0,
             status="OPEN",
@@ -436,7 +615,7 @@ class PositionManager:
                     timeframe=self.timeframe,
                     features_row=feats,
                     macro_snapshot=macro,
-                    prob_up=float(prob_up),
+                    prob_up=float(confidence),
                     model_version=int(model_version),
                     candle_timestamp=entry_context.get("candle_timestamp"),
                     prediction_id=entry_context.get("prediction_id"),
@@ -485,22 +664,43 @@ class PositionManager:
 
             if close_res.get("success"):
                 final_p = float(close_res.get("close_price") or current_price)
+                if close_res.get("partial") and float(close_res.get("remaining_volume") or 0.0) > 0.0:
+                    closed_vol = float(close_res.get("closed_volume") or 0.0)
+                    rem_vol = float(close_res["remaining_volume"])
+                    if closed_vol > 0:
+                        self._record_exit(
+                            final_p,
+                            f"{reason}_PARTIAL",
+                            pos.order_id,
+                            closed_vol,
+                            clear_position=False,
+                        )
+                    pos.quantity = rem_vol
+                    self.store.save(pos)
+                    logger.warning(
+                        f"   ⚠️ [MT5 PARTIAL CLOSE] Ticket #{ticket_str} ({self.symbol}): "
+                        f"fechado {closed_vol}, restante {rem_vol} mantido aberto no SQLite."
+                    )
+                    return False
                 self._record_exit(final_p, reason, pos.order_id, pos.quantity)
                 return True
 
-            # Falhou ao fechar: verifica se o ticket ainda existe aberto na corretora antes de apagar localmente
+            # Falhou ao fechar: só sincroniza saída se connected=True AND positions_ok=True e ticket ausente
             still_open = True
             try:
                 from core import mt5 as mt5_broker
 
                 acct = mt5_broker.get_mt5_account_summary()
-                if acct.get("connected"):
+                if acct.get("connected") and acct.get("positions_ok", True):
                     open_tickets = {int(p.get("ticket", 0)) for p in (acct.get("positions") or [])}
                     still_open = int(ticket_str) in open_tickets
             except Exception:
                 still_open = True
 
             if not still_open:
+                reconciled = self._reconcile_mt5_closed_position(pos, current_price, f"{reason}_MT5_SYNC")
+                if reconciled is not None:
+                    return True
                 logger.info(f"   ✅ [MT5] Ticket #{ticket_str} já encerrado na corretora — sincronizando saída local.")
                 self._record_exit(current_price, f"{reason}_MT5_SYNC", pos.order_id, pos.quantity)
                 return True
@@ -524,8 +724,28 @@ class PositionManager:
                     from core import mt5 as mt5_broker
 
                     close_res = mt5_broker.close_mt5_position(int(ticket_str))
-                    if close_res.get("success") and close_res.get("close_price"):
-                        current_price = float(close_res["close_price"])
+                    if close_res.get("success"):
+                        final_p = float(close_res.get("close_price") or current_price)
+                        if close_res.get("partial") and float(close_res.get("remaining_volume") or 0.0) > 0.0:
+                            closed_vol = float(close_res.get("closed_volume") or 0.0)
+                            rem_vol = float(close_res["remaining_volume"])
+                            if closed_vol > 0:
+                                self._record_exit(final_p, f"{reason}_PARTIAL", pos.order_id, closed_vol, clear_position=False)
+                            pos.quantity = rem_vol
+                            self.store.save(pos)
+                            return False
+                        self._record_exit(final_p, reason)
+                        return True
+                    # Se falhou em Demo, verifica se ticket continua aberto no MT5 antes de remover localmente
+                    acct = mt5_broker.get_mt5_account_summary()
+                    if acct.get("connected") and acct.get("positions_ok", True):
+                        open_tickets = {int(p.get("ticket", 0)) for p in (acct.get("positions") or [])}
+                        if int(ticket_str) in open_tickets:
+                            logger.warning(
+                                f"   ⚠️ [MT5 DEMO] Ticket #{ticket_str} permanece aberto na corretora "
+                                f"({close_res.get('message')}) — mantendo no SQLite."
+                            )
+                            return False
                 except Exception as exc:
                     logger.warning(f"   ⚠️ [MT5 DEMO] Falha ao fechar ticket #{ticket_str}: {exc}")
             self._record_exit(current_price, reason)
@@ -534,17 +754,24 @@ class PositionManager:
         self._record_exit(current_price, reason)
         return True
 
-    def _apply_profit_protection(self, current_price: float) -> None:
+    def _apply_profit_protection(
+        self,
+        current_price: float,
+        *,
+        high_check: Optional[float] = None,
+    ) -> None:
         pos = self.position
         if pos is None or current_price <= 0:
             return
         side_u = (getattr(pos, "side", "BUY") or "BUY").strip().upper()
+        eff_high_check = float(high_check) if (high_check is not None and high_check > 0) else current_price
         decision = compute_profit_protection_stop(
             entry_price=pos.entry_price,
             tp_price=pos.tp_price,
             current_sl=pos.sl_price,
-            high_check=current_price,
+            high_check=eff_high_check,
             current_price=current_price,
+            is_real_with_oco=self._is_mt5_position(pos),
             side=side_u,
         )
         if not decision.should_update:
@@ -589,6 +816,21 @@ class PositionManager:
             f"(SL=${pos.sl_price:,.4f} | TP=${pos.tp_price:,.4f})"
         )
 
+    def _is_market_open_for_time_barrier(self) -> bool:
+        """Evita disparar TIME_BARRIER durante fins de semana ou pregão fechado (Ações EUA / Forex)."""
+        try:
+            inst = MARKET_INSTRUMENTS.get(self.symbol.upper(), {})
+            cat = str(inst.get("category", "crypto")).lower()
+            if cat == "crypto":
+                return True
+            if cat == "stocks":
+                from core.stock_ai_trader import is_us_stock_market_open
+                return bool(is_us_stock_market_open()[0])
+            from core.forex_ai_trader import is_forex_market_open
+            return bool(is_forex_market_open()[0])
+        except Exception:
+            return True
+
     def check_exits(
         self,
         current_price: float,
@@ -597,53 +839,82 @@ class PositionManager:
         candle_high: Optional[float] = None,
         candle_low: Optional[float] = None,
         candle_open_ts_ms: Optional[int] = None,
+        now_utc: Optional[Any] = None,
     ) -> Optional[str]:
         if not self.in_position:
             return None
         pos = self.position
         assert pos is not None
 
-        if self._is_mt5_position(pos) and self.is_real:
-            # Verifica se SL/TP nativo já encerrou a posição na corretora
-            ticket_str = str(pos.order_id).split("_", 1)[1]
-            if ticket_str.isdigit():
-                try:
-                    from core import mt5 as mt5_broker
+        eff_tf_seconds = int(tf_seconds or 0)
+        if eff_tf_seconds <= 0 and self.horizon_candles > 0:
+            try:
+                from core.database import timeframe_to_seconds
+                eff_tf_seconds = int(timeframe_to_seconds(self.timeframe))
+            except Exception:
+                eff_tf_seconds = 0
 
-                    acct = mt5_broker.get_mt5_account_summary()
-                    if acct.get("connected"):
-                        open_tickets = {int(p.get("ticket", 0)) for p in (acct.get("positions") or [])}
-                        if int(ticket_str) not in open_tickets:
-                            self._record_exit(current_price, "MT5_SL_TP", pos.order_id, pos.quantity)
-                            return "MT5_SL_TP"
-                except Exception:
-                    pass
+        is_mt5 = self._is_mt5_position(pos)
+        if is_mt5:
+            # Reconcilia fechamento nativo (SL/TP ou manual) na corretora MT5 (Live e Demo)
+            reconciled = self._reconcile_mt5_closed_position(pos, current_price, "MT5_SL_TP")
+            if reconciled is not None:
+                return reconciled
 
-        self._apply_profit_protection(current_price)
+            # Em posições MT5 com SL/TP nativos na corretora, usa apenas cotação MT5 para trailing
+            # e NÃO liquida a mercado por pavio/close de OHLCV (que pode vir do Yahoo Futuros).
+            mt5_mark = current_price
+            try:
+                from core import mt5 as mt5_broker
 
-        # Usa pavios intrabar apenas se o candle abriu após a entrada (evita stop fantasma em candle da entrada)
+                tick = mt5_broker.fetch_mt5_ticker(self.symbol)
+                if tick:
+                    side_u = (getattr(pos, "side", "BUY") or "BUY").strip().upper()
+                    px = float((tick.get("ask") if side_u == "SELL" else tick.get("bid")) or tick.get("price") or 0.0)
+                    if math.isfinite(px) and px > 0:
+                        mt5_mark = px
+            except Exception:
+                pass
+            self._apply_profit_protection(mt5_mark)
+
+            if self.horizon_candles > 0 and eff_tf_seconds > 0 and self._is_market_open_for_time_barrier():
+                entry_dt = parse_utc_str(pos.entry_time)
+                now_dt = now_utc if now_utc is not None else parse_utc_str(utc_now_str())
+                if entry_dt is not None and now_dt is not None:
+                    elapsed_sec = (now_dt - entry_dt).total_seconds()
+                    if elapsed_sec >= (self.horizon_candles * eff_tf_seconds):
+                        if self.close("TIME_BARRIER", mt5_mark):
+                            return "TIME_BARRIER"
+            return None
+
+        # Usa pavios intrabar quando candle_high/low fornecidos (se candle_open_ts_ms informado,
+        # exige candle aberto após a entrada para evitar stop fantasma por pavio pré-entrada).
         use_wicks = False
-        if candle_high is not None and candle_low is not None and candle_open_ts_ms is not None:
-            entry_dt = parse_utc_str(pos.entry_time)
-            if entry_dt is not None:
-                entry_ms = int(entry_dt.timestamp() * 1000)
-                if int(candle_open_ts_ms) >= entry_ms:
-                    use_wicks = True
+        if candle_high is not None and candle_low is not None:
+            if candle_open_ts_ms is None:
+                use_wicks = True
+            else:
+                entry_dt = parse_utc_str(pos.entry_time)
+                if entry_dt is not None:
+                    entry_ms = int(entry_dt.timestamp() * 1000)
+                    if int(candle_open_ts_ms) >= entry_ms:
+                        use_wicks = True
 
+        # 1) Checa SL/TP contra o stop ATUAL ANTES de atualizar breakeven/trailing (evita look-ahead intracandle)
         side_u = (getattr(pos, "side", "BUY") or "BUY").strip().upper()
         if side_u == "SELL":
             sl_check_price = max(current_price, float(candle_high)) if (use_wicks and candle_high is not None) else current_price
             tp_check_price = min(current_price, float(candle_low)) if (use_wicks and candle_low is not None) else current_price
             if sl_check_price >= pos.sl_price:
-                reason = "TRAILING_STOP" if pos.sl_price < pos.entry_price * 0.997 else (
+                reason = "TRAILING_PROFIT" if pos.sl_price < pos.entry_price * 0.997 else (
                     "BREAKEVEN" if pos.sl_price <= pos.entry_price else "STOP_LOSS"
                 )
-                exec_exit = pos.sl_price if (use_wicks and not self.is_real and not self._is_mt5_position(pos)) else current_price
+                exec_exit = pos.sl_price if (use_wicks and current_price < pos.sl_price) else current_price
                 if self.close(reason, exec_exit):
                     return reason
                 return None
             if tp_check_price <= pos.tp_price:
-                exec_exit = pos.tp_price if (use_wicks and not self.is_real and not self._is_mt5_position(pos)) else current_price
+                exec_exit = pos.tp_price if (use_wicks and not self.is_real and not is_mt5) else current_price
                 if self.close("TAKE_PROFIT", exec_exit):
                     return "TAKE_PROFIT"
                 return None
@@ -651,26 +922,34 @@ class PositionManager:
             sl_check_price = min(current_price, float(candle_low)) if (use_wicks and candle_low is not None) else current_price
             tp_check_price = max(current_price, float(candle_high)) if (use_wicks and candle_high is not None) else current_price
             if sl_check_price <= pos.sl_price:
-                reason = "TRAILING_STOP" if pos.sl_price > pos.entry_price * 1.003 else (
+                reason = "TRAILING_PROFIT" if pos.sl_price > pos.entry_price * 1.003 else (
                     "BREAKEVEN" if pos.sl_price >= pos.entry_price else "STOP_LOSS"
                 )
-                exec_exit = pos.sl_price if (use_wicks and not self.is_real and not self._is_mt5_position(pos)) else current_price
+                exec_exit = pos.sl_price if (use_wicks and current_price > pos.sl_price) else current_price
                 if self.close(reason, exec_exit):
                     return reason
                 return None
 
             if tp_check_price >= pos.tp_price:
-                exec_exit = pos.tp_price if (use_wicks and not self.is_real and not self._is_mt5_position(pos)) else current_price
+                exec_exit = pos.tp_price if (use_wicks and not self.is_real and not is_mt5) else current_price
                 if self.close("TAKE_PROFIT", exec_exit):
                     return "TAKE_PROFIT"
                 return None
 
-        if self.horizon_candles > 0 and tf_seconds > 0:
+        # 2) Atualiza Breakeven / Trailing para velas futuras após validar a vela atual
+        prot_check = (
+            min(current_price, float(candle_low))
+            if (side_u == "SELL" and use_wicks and candle_low is not None)
+            else (max(current_price, float(candle_high)) if (side_u == "BUY" and use_wicks and candle_high is not None) else current_price)
+        )
+        self._apply_profit_protection(current_price, high_check=prot_check)
+
+        if self.horizon_candles > 0 and eff_tf_seconds > 0 and self._is_market_open_for_time_barrier():
             entry_dt = parse_utc_str(pos.entry_time)
-            now_dt = parse_utc_str(utc_now_str())
+            now_dt = now_utc if now_utc is not None else parse_utc_str(utc_now_str())
             if entry_dt is not None and now_dt is not None:
                 elapsed_sec = (now_dt - entry_dt).total_seconds()
-                if elapsed_sec >= (self.horizon_candles * tf_seconds):
+                if elapsed_sec >= (self.horizon_candles * eff_tf_seconds):
                     if self.close("TIME_BARRIER", current_price):
                         return "TIME_BARRIER"
         return None

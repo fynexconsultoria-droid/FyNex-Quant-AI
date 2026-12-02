@@ -50,8 +50,11 @@ class RiskManager:
                     (self.mode, today),
                 ).fetchone()
                 open_today = int(orow["n"] or 0) if orow else 0
-            except Exception:
-                open_today = 0
+            except Exception as exc:
+                if "no such table" in str(exc).lower():
+                    open_today = 0
+                else:
+                    raise
         return int(row["n"] or 0) + open_today, float(row["pnl"] or 0.0)
 
     def consecutive_losses(self, window_hours: Optional[float] = 24.0) -> int:
@@ -101,7 +104,10 @@ class RiskManager:
                 f"Valor por ordem ${amt:.2f} acima do máximo permitido "
                 f"${self.max_trade_amount_usdt:.2f} (MAX_TRADE_AMOUNT_USDT)."
             )
-        trades_today, pnl_today = self._today_stats()
+        try:
+            trades_today, pnl_today = self._today_stats()
+        except Exception as exc:
+            return False, f"Falha ao consultar estatísticas diárias de risco (fail-closed): {exc}"
         if trades_today >= self.max_trades_per_day:
             return False, f"Limite diário de trades atingido ({trades_today}/{self.max_trades_per_day})."
         effective_pnl = pnl_today + min(0.0, unr)

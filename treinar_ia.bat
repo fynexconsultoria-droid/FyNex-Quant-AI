@@ -15,7 +15,7 @@ if exist ".venv\Scripts\python.exe" (
     set "PY_EXE=python"
 )
 
-echo Baixando 5000 candles de 1h da Binance e treinando o melhor modelo...
+echo Baixando 5000 candles de 1h (Exness MT5 / Yahoo Finance) e treinando o melhor modelo...
 echo.
 "%PY_EXE%" train_ai.py --timeframe 1h --candles 5000
 echo.

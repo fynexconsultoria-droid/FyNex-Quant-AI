@@ -166,10 +166,20 @@ def test_xtb_desk_auto_close_and_breakeven_sync_mt5_ticket(tmp_path, monkeypatch
         lambda ticket: (closed_calls.append(ticket) or {"success": True}),
     )
 
-    # 1) Preço atinge 70% do caminho até o TP (1.0870) -> deve acionar Breakeven e sincronizar MT5
+    # 0) Cotação Yahoo (não-MT5) NÃO deve alterar SL nem fechar ticket MT5 (evita liquidação por Futuros vs Spot)
     monkeypatch.setattr(
         "core.markets.xtb_desk._resolve_fetch_any_quote",
-        lambda: (lambda sym: {"price": 1.0870, "bid": 1.0870, "ask": 1.0871}),
+        lambda: (lambda sym: {"price": 1.0905, "bid": 1.0905, "ask": 1.0906, "source": "yahoo"}),
+    )
+    snap0 = store.get_account_snapshot()
+    assert len(snap0["open_positions"]) == 1
+    assert modified_calls == []
+    assert closed_calls == []
+
+    # 1) Preço MT5 atinge 70% do caminho até o TP (1.0870) -> deve acionar Breakeven e sincronizar MT5
+    monkeypatch.setattr(
+        "core.markets.xtb_desk._resolve_fetch_any_quote",
+        lambda: (lambda sym: {"price": 1.0870, "bid": 1.0870, "ask": 1.0871, "source": "mt5"}),
     )
     snap1 = store.get_account_snapshot()
     assert len(snap1["open_positions"]) == 1
@@ -177,10 +187,10 @@ def test_xtb_desk_auto_close_and_breakeven_sync_mt5_ticket(tmp_path, monkeypatch
     assert modified_calls[0][0] == 555111
     assert modified_calls[0][1] > 1.0800
 
-    # 2) Preço bate o TP (1.0905) -> auto-fechamento DEVE fechar o ticket no MT5 mesmo passando quote_override
+    # 2) Preço MT5 bate o TP (1.0905) -> auto-fechamento DEVE fechar o ticket no MT5
     monkeypatch.setattr(
         "core.markets.xtb_desk._resolve_fetch_any_quote",
-        lambda: (lambda sym: {"price": 1.0905, "bid": 1.0905, "ask": 1.0906}),
+        lambda: (lambda sym: {"price": 1.0905, "bid": 1.0905, "ask": 1.0906, "source": "mt5"}),
     )
     snap2 = store.get_account_snapshot()
     assert len(snap2["open_positions"]) == 0

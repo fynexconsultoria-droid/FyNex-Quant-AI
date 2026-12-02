@@ -28,10 +28,10 @@ def test_post_without_csrf_token_returns_403(client):
     r1 = client.post("/api/bot/stop")
     assert r1.status_code == 403
 
-    r2 = client.post("/api/binance/save", json={"trading_mode": "paper"})
+    r2 = client.post("/api/broker/save", json={"trading_mode": "paper"})
     assert r2.status_code == 403
 
-    r3 = client.post("/api/binance/test")
+    r3 = client.post("/api/broker/test")
     assert r3.status_code == 403
 
 

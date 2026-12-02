@@ -26,15 +26,17 @@ def _evaluate_triple_barrier_row(
     pred = row["prediction"]
     entry_p = float(row["entry_price"])
     prob_up = float(row["prob_up"])
-    horizon_int = int(row["horizon_candles"])
-    end_ts = pred_ts + horizon_int * tf_ms
+    horizon_int = max(1, int(row["horizon_candles"]))
 
+    # A-13: Busca os próximos `horizon_int` candles reais (suporta mercados com pregão fechado
+    # à noite e fins de semana como Ações EUA e Forex, sem encerrar prematuramente por wall-clock).
     c_rows = cursor.execute("""
         SELECT timestamp, high, low, close
         FROM ohlcv_candles
-        WHERE symbol = ? AND timeframe = ? AND timestamp > ? AND timestamp <= ?
+        WHERE symbol = ? AND timeframe = ? AND timestamp > ?
         ORDER BY timestamp ASC
-    """, (symbol, timeframe, pred_ts, end_ts)).fetchall()
+        LIMIT ?
+    """, (symbol, timeframe, pred_ts, horizon_int)).fetchall()
     if not c_rows:
         return None
 
@@ -58,8 +60,7 @@ def _evaluate_triple_barrier_row(
             break
 
     if outcome is None:
-        last_ts = int(c_rows[-1]["timestamp"])
-        if last_ts >= end_ts or current_closed_ts >= end_ts:
+        if len(c_rows) >= horizon_int:
             outcome = "TIME"
             actual_dir = 0
             target_close = float(c_rows[-1]["close"])
@@ -108,8 +109,8 @@ def _evaluate_next_candle_row(
         target_close: Optional[float] = float(current_closed_close)
     else:
         c_row = cursor.execute(
-            "SELECT close FROM ohlcv_candles WHERE symbol = ? AND timeframe = ? AND timestamp = ?",
-            (symbol, timeframe, target_ts),
+            "SELECT close FROM ohlcv_candles WHERE symbol = ? AND timeframe = ? AND timestamp > ? ORDER BY timestamp ASC LIMIT 1",
+            (symbol, timeframe, pred_ts),
         ).fetchone()
         target_close = float(c_row["close"]) if c_row else None
 

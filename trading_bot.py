@@ -182,14 +182,14 @@ def main() -> None:
         "--trading-mode",
         type=str,
         default=None,
-        choices=["paper", "testnet", "live"],
-        help="Modo de execução (paper: simulado, testnet: ordens de teste, live: ordens reais)",
+        choices=["paper", "demo", "testnet", "live"],
+        help="Modo de execução (paper: simulado, demo: Exness MT5 Demo, live: ordens reais Exness MT5)",
     )
     parser.add_argument(
         "--trade-amount",
         type=float,
         default=None,
-        help="Valor em USDT alocado para cada compra na Binance (padrão: do .env ou 50.0)",
+        help="Valor em USD alocado para cada operação (padrão: do .env ou 50.0)",
     )
     parser.add_argument(
         "--account",

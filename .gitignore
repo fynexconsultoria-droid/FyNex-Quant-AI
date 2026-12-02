@@ -8,6 +8,10 @@
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
+*.sqlite*
+*.lock
+*.bak
 *.log
 *.log.*
 logs/
@@ -19,9 +23,15 @@ bot_*.pid
 bot_*.stop
 STOP
 
-# Python
+# Python / QA / IDEs
 __pycache__/
 *.pyc
 .venv/
 venv/
 .pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+.vscode/
+.idea/

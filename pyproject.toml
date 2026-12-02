@@ -1,0 +1,15 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --no-header"
+filterwarnings = [
+    "ignore::UserWarning:joblib",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+exclude = ["logs", "models", ".venv", "venv", "__pycache__"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W"]
+ignore = ["E501", "E402"]

@@ -45,9 +45,15 @@ def apply_low_cpu_env(env: Optional[Dict[str, str]] = None, threads: str = "2") 
     return child_env
 
 
-def is_pid_alive_bot(pid: int, expected_create_time: Optional[float] = None) -> bool:
+def is_pid_alive_bot(
+    pid: int,
+    expected_create_time: Optional[float] = None,
+    *,
+    allow_supervisor: bool = False,
+) -> bool:
     """
-    Verifica se `pid` pertence a um processo Python ativo rodando `trading_bot.py`.
+    Verifica se `pid` pertence a um processo Python ativo rodando `trading_bot.py`
+    (ou `supervisor.py` quando `allow_supervisor=True`).
     Quando `expected_create_time` é fornecido, valida também contra reuso de PID no Windows.
     Em `AccessDenied` assume processo vivo por segurança para não apagar lock ativo.
     """
@@ -68,7 +74,8 @@ def is_pid_alive_bot(pid: int, expected_create_time: Optional[float] = None) -> 
         if "python" not in name:
             return False
         cmdline = proc.cmdline() or []
-        return any(os.path.basename(str(arg).strip('"').strip("'")).lower() == "trading_bot.py" for arg in cmdline)
+        valid_scripts = {"trading_bot.py", "supervisor.py"} if allow_supervisor else {"trading_bot.py"}
+        return any(os.path.basename(str(arg).strip('"').strip("'")).lower() in valid_scripts for arg in cmdline)
     except Exception as exc:
         if exc.__class__.__name__ == "AccessDenied":
             return True

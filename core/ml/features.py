@@ -84,9 +84,13 @@ def build_features(df: pd.DataFrame) -> Tuple[pd.DataFrame, List[str]]:
     bb_high = bb.bollinger_hband()
     bb_low = bb.bollinger_lband()
     bb_mid = bb.bollinger_mavg().replace(0, np.nan)
-    bb_span = (bb_high - bb_low).replace(0, np.nan)
-    df["bb_pos"] = ((df["close"] - bb_low) / bb_span).clip(-0.5, 1.5)
-    df["bb_width"] = (bb_high - bb_low) / bb_mid
+    bb_span_raw = bb_high - bb_low
+    bb_span = bb_span_raw.replace(0, np.nan)
+    # M-07: Em velas planas (bb_span == 0 após warm-up), define bb_pos=0.5 para evitar NaN intermediário quebrando TimeSeriesSplit(gap)
+    bb_pos = ((df["close"] - bb_low) / bb_span).clip(-0.5, 1.5)
+    flat_after_warmup = (bb_span_raw == 0) & bb_mid.notna()
+    df["bb_pos"] = bb_pos.mask(flat_after_warmup, 0.5)
+    df["bb_width"] = (bb_span_raw / bb_mid).mask(flat_after_warmup, 0.0)
 
     # 6. ADX 14 (força da tendência, normalizado em 0..1)
     if len(df) >= 28:

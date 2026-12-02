@@ -95,9 +95,9 @@ class BrokerTestPayload(BaseModel):
 
 
 class BrokerOrderPayload(BaseModel):
-    symbol: str
-    side: str
-    lots: float = Field(default=0.05, gt=0, le=50, allow_inf_nan=False)
+    symbol: str = Field(..., min_length=3, max_length=24)
+    side: str = Field(..., min_length=3, max_length=4)
+    lots: float = Field(default=0.05, gt=0, le=5.0, allow_inf_nan=False)
     sl_price: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
     tp_price: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
-    comment: str = "FyNex Quant AI"
+    comment: str = Field(default="FyNex Quant AI", max_length=31)

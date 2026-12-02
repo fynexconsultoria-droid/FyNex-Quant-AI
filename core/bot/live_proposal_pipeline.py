@@ -46,7 +46,13 @@ def fetch_live_free_usdt() -> Optional[float]:
     try:
         acct = mt5_broker.get_mt5_account_summary()
         if acct and acct.get("connected"):
-            return float(acct.get("free_margin") or acct.get("balance") or 0.0)
+            fm = acct.get("free_margin")
+            if fm is not None:
+                return float(fm)
+            bal = acct.get("balance")
+            if bal is not None:
+                return float(bal)
+            return 0.0
     except Exception:
         pass
     return None

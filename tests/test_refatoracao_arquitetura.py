@@ -139,15 +139,14 @@ def test_shared_profit_protection_breakeven_trailing_and_oco_clearance():
 
 def test_modular_packages_and_root_facades_exports():
     import alerts
-    import binance_client
     import position_manager
     import trading_bot
-    from core import error_learning, forex_market, ml
+    from core import error_learning, forex_market, ml, mt5
     from dashboard import server
 
     assert hasattr(ml, "build_features") and hasattr(ml, "PlattCalibratedModel")
     assert hasattr(error_learning, "ErrorLearningStore") and hasattr(error_learning, "compute_hard_example_multipliers")
-    assert hasattr(binance_client, "execute_spot_buy") and hasattr(binance_client, "place_protective_oco")
+    assert hasattr(mt5, "execute_mt5_market_order") and hasattr(mt5, "modify_mt5_position_sl_tp")
     assert hasattr(position_manager, "PositionManager") and hasattr(position_manager, "RiskManager")
     assert hasattr(alerts, "send_alert") and hasattr(alerts, "build_daily_summary")
     assert hasattr(forex_market, "XTBDeskStore") and hasattr(forex_market, "fetch_watchlist")

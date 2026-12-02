@@ -258,21 +258,24 @@ def test_dedup_trade_loss_and_prediction_miss_and_oco_before_alert(tmp_path, mon
     assert prof["total_errors_analyzed"] == 1
     assert prof["cause_counts"].get("LOW_VOLUME_BREAKOUT") == 1
 
-    # Em modo real/testnet, OCO deve ser colocada ANTES de alerts.send_alert
-    import binance_client as bc
+    # Em modo real MT5, execução na corretora (com SL/TP nativos) deve ocorrer ANTES de alerts.send_alert
+    from core import mt5 as mt5_broker
     call_order = []
     db = tb.TradingDatabase(db_path=db_path)
     mgr = pm.PositionManager(
-        db, object(), mode="testnet", symbol="BTC/USDT", timeframe="1h",
-        stop_loss_pct=0.01, take_profit_pct=0.02, trade_amount_usdt=50.0, use_exchange_oco=True,
+        db, None, mode="live", symbol="BTC/USDT", timeframe="1h",
+        stop_loss_pct=0.01, take_profit_pct=0.02, trade_amount_usdt=1000.0, use_exchange_oco=False,
     )
-    monkeypatch.setattr(bc, "get_asset_balances", lambda *a, **k: (0.0, 0.0, 0.0))
+    monkeypatch.setattr(mt5_broker, "should_route_to_mt5", lambda *a, **k: (True, {"default_lot": 0.01}))
+    monkeypatch.setattr(mt5_broker, "get_mt5_account_summary", lambda *a, **k: {"connected": True, "positions_ok": True, "floating_pnl_usd": 0.0, "positions": []})
+    monkeypatch.setattr(mt5_broker, "fetch_mt5_ticker", lambda *a, **k: {"bid": 90000.0, "ask": 90000.0, "price": 90000.0})
+    monkeypatch.setattr(mt5_broker, "get_mt5_symbol_spec", lambda *a, **k: {"trade_contract_size": 1.0, "volume_min": 0.01, "volume_max": 50.0, "volume_step": 0.01})
+    monkeypatch.setattr(mt5_broker, "calc_mt5_margin", lambda *a, **k: None)
     monkeypatch.setattr(
-        bc, "execute_spot_buy",
-        lambda *a, **k: {"success": True, "price": 90000.0, "quantity": 0.001, "order_id": "ORD123"},
+        mt5_broker, "execute_mt5_market_order",
+        lambda *a, **k: (call_order.append("MT5_EXEC") or {"success": True, "price": 90000.0, "lots": 0.01, "order_id": "123456", "sl_price": 89100.0, "tp_price": 91800.0}),
     )
-    monkeypatch.setattr(mgr, "_place_oco", lambda: call_order.append("OCO"))
     monkeypatch.setattr(alerts, "send_alert", lambda *a, **k: (call_order.append("ALERT") or True))
 
     assert mgr.try_open(90000.0, 1, 0.72) is True
-    assert call_order == ["OCO", "ALERT"]
+    assert call_order == ["MT5_EXEC", "ALERT"]

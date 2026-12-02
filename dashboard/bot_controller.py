@@ -434,9 +434,14 @@ def stop_bot_process(account: Optional[str] = None) -> Dict[str, Any]:
         if not running or not pid:
             return {"status": "not_running", "account": eff_account, "message": "O robô não está em execução."}
 
-        # Se o PID estiver no arquivo legado `bot.pid`, escreve também no STOP_SIGNAL_PATH legado
+        # Garante gravação de todos os arquivos .stop relevantes (evita respawn pelo supervisor)
         stop_paths = [stop_path]
-        if eff_account and get_running_bot_pid(PID_FILE_PATH) == pid and STOP_SIGNAL_PATH not in stop_paths:
+        if eff_account is None:
+            for acc_cand in ("demo", "live"):
+                acc_sp = get_account_stop_path(acc_cand)
+                if acc_sp not in stop_paths:
+                    stop_paths.append(acc_sp)
+        elif get_running_bot_pid(PID_FILE_PATH) == pid and STOP_SIGNAL_PATH not in stop_paths:
             stop_paths.append(STOP_SIGNAL_PATH)
 
         p: Optional[psutil.Process] = None
@@ -446,7 +451,8 @@ def stop_bot_process(account: Optional[str] = None) -> Dict[str, Any]:
                 request_bot_stop(sp)
             p = psutil.Process(pid)
             orig_create_time = p.create_time()
-            for _ in range(180):
+            # Aguarda até 12s (48 × 0.25s) no handler HTTP para parada limpa
+            for _ in range(48):
                 if not p.is_running():
                     invalidate_bot_status_cache(eff_account)
                     return {"status": "stopped", "account": eff_account, "message": f"Robô (PID {pid}) encerrado de forma limpa."}
@@ -456,14 +462,26 @@ def stop_bot_process(account: Optional[str] = None) -> Dict[str, Any]:
                 return {
                     "status": "order_in_flight",
                     "account": eff_account,
-                    "message": "Há uma ordem em andamento na exchange. A parada limpa foi solicitada e aguardará a conclusão.",
+                    "message": "Há uma ordem em andamento na corretora. A parada limpa foi solicitada e aguardará a conclusão.",
                 }
 
             for sp in stop_paths:
                 request_bot_stop(sp)
-            if is_pid_alive_bot(pid, expected_create_time=orig_create_time):
+            if is_pid_alive_bot(pid, expected_create_time=orig_create_time, allow_supervisor=True):
+                # Encerra filhos primeiro apenas após supervisor ou supervisor primeiro para evitar respawn
+                children = []
+                try:
+                    children = p.children(recursive=True)
+                except Exception:
+                    children = []
                 p.terminate()
                 p.wait(timeout=3.0)
+                for ch in children:
+                    try:
+                        if ch.is_running():
+                            ch.terminate()
+                    except Exception:
+                        pass
             invalidate_bot_status_cache(eff_account)
             return {"status": "stopped", "account": eff_account, "message": f"Robô (PID {pid}) encerrado com sucesso."}
         except psutil.NoSuchProcess:
@@ -479,7 +497,7 @@ def stop_bot_process(account: Optional[str] = None) -> Dict[str, Any]:
             try:
                 for sp in stop_paths:
                     request_bot_stop(sp)
-                if p is not None and is_pid_alive_bot(pid, expected_create_time=orig_create_time):
+                if p is not None and is_pid_alive_bot(pid, expected_create_time=orig_create_time, allow_supervisor=True):
                     p.kill()
                     try:
                         p.wait(timeout=2.0)

@@ -244,40 +244,43 @@ def test_dynamic_atr_barriers_training_and_trailing_profit(tmp_path):
     assert t["pnl_usd"] > 0
 
 
-def test_real_mode_updates_binance_oco_on_trailing_profit(tmp_path, monkeypatch):
-    import binance_client
+def test_real_mode_updates_mt5_sl_on_trailing_profit(tmp_path, monkeypatch):
+    from core import mt5 as mt5_broker
     import position_manager as pm
     import trading_bot as tb
 
-    db = tb.TradingDatabase(db_path=str(tmp_path / "real_oco_trail.db"))
+    db = tb.TradingDatabase(db_path=str(tmp_path / "real_mt5_trail.db"))
     mgr = pm.PositionManager(
-        db, object(), mode="testnet", symbol="BTC/USDT", timeframe="1h",
-        stop_loss_pct=0.011, take_profit_pct=0.018, trade_amount_usdt=50.0, use_exchange_oco=True,
+        db, None, mode="live", symbol="BTC/USDT", timeframe="1h",
+        stop_loss_pct=0.011, take_profit_pct=0.018, trade_amount_usdt=50.0, use_exchange_oco=False,
     )
     mgr.position = pm.Position(
-        symbol="BTC/USDT", timeframe="1h", mode="testnet", model_version=1,
-        entry_time="2026-11-22 10:00:00", entry_price=100_000.0, quantity=0.0005,
-        order_id="B1", sl_price=99_000.0, tp_price=101_500.0, oco_list_id="OCO_OLD",
+        symbol="BTC/USDT", timeframe="1h", mode="live", model_version=1,
+        entry_time="2026-11-22 10:00:00", entry_price=100_000.0, quantity=0.01,
+        order_id="MT5_777001", sl_price=99_000.0, tp_price=101_500.0, oco_list_id="",
     )
 
     events = []
     monkeypatch.setattr(
-        binance_client, "get_oco_status",
-        lambda *a, **k: {"success": True, "list_status": "EXECUTING", "filled": False},
+        mt5_broker, "get_mt5_account_summary",
+        lambda *a, **k: {"connected": True, "positions_ok": True, "positions": [{"ticket": 777001}]},
     )
     monkeypatch.setattr(
-        binance_client, "cancel_oco",
-        lambda ex, sym, oid: (events.append(("cancel", oid)) or {"success": True}),
+        mt5_broker, "fetch_mt5_ticker",
+        lambda *a, **k: {"bid": 101_275.0, "ask": 101_280.0, "price": 101_275.0},
     )
     monkeypatch.setattr(
-        binance_client, "place_protective_oco",
-        lambda ex, sym, qty, tp, sl: (events.append(("place", round(sl, 2))) or {"success": True, "order_list_id": "OCO_NEW"}),
+        mt5_broker, "modify_mt5_position_sl_tp",
+        lambda ticket, sl_price=None, tp_price=None: (
+            events.append(("modify", ticket, round(float(sl_price), 2))) or {"success": True, "sl_price": sl_price}
+        ),
     )
 
-    # Preço avança 85% do alvo (101.275) -> cancela OCO antiga e envia nova OCO com stop protegido no lucro!
+    # Preço avança 85% do alvo (101.275) -> atualiza SL nativo no MT5 protegendo lucro!
     mgr.check_exits(101_275.0, candle_high=101_275.0, candle_low=100_800.0)
-    assert ("cancel", "OCO_OLD") in events
-    assert mgr.position.oco_list_id == "OCO_NEW"
+    assert len(events) == 1
+    assert events[0][0] == "modify" and events[0][1] == 777001
+    assert mgr.position.sl_price > 100_400.0
     assert mgr.position.sl_price > 100_600.0
 
 

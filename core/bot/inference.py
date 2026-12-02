@@ -7,6 +7,7 @@ macro e lições aprendidas, gera previsão e despacha para Demo ou Live.
 
 from __future__ import annotations
 
+import os
 import sys
 import threading
 from typing import Any
@@ -39,7 +40,8 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
 
     raw_history_df = runner.db.get_recent_candles(runner.symbol, runner.timeframe, limit=600)
     full_history_df = get_latest_contiguous_segment(raw_history_df, runner.timeframe)
-    if len(full_history_df) < 35 and len(raw_history_df) >= 35:
+    # A-11: Exige >= 250 candles para aquecer EMA200/EMA104 (em Ações/Forex com fechamento noturno/fds, usa allow_weekend_gaps=True)
+    if len(full_history_df) < 250 and len(raw_history_df) > len(full_history_df):
         full_history_df = prepare_training_history(raw_history_df, runner.timeframe, allow_weekend_gaps=True)
     if len(full_history_df) >= 35:
         feat_full_df, _ = build_fn(full_history_df)
@@ -230,6 +232,20 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
         and float(feat_dict.get("ema_trend_ratio", 0.0) or 0.0) < -0.001
         and float(feat_dict.get("htf_ema_trend_ratio", 0.0) or 0.0) <= 0.0
     ):
+        # C-08: O classificador atual é treinado exclusivamente para Triple Barrier LONG
+        # (Target=0 engloba SL long OU timeout lateral). Usar 1 - prob_up para abrir SELL
+        # gera probabilidades artificialmente infladas (~70%) sem validação em backtest.
+        # Bloqueia entradas SELL por padrão até existir classificador/backtest SHORT dedicado.
+        allow_inverted_short = (
+            os.environ.get("FYNEX_ALLOW_INVERTED_SHORT", "false").strip().lower() in ("1", "true", "yes", "on")
+            and not (runner.account == "live" or runner.final_mode == "live")
+        )
+        if not allow_inverted_short:
+            logger.info(
+                f"   🛡️ [VENDA BLOQUEADA] Modelo atual é LONG-only (Target=0 inclui lateralidade; "
+                f"1-P(BUY)={prob_down:.1%}). Operações SELL desativadas até haver modelo SHORT dedicado."
+            )
+            return
         last_trade = None
         try:
             with runner.db._get_connection() as conn:

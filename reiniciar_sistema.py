@@ -19,6 +19,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 from typing import Dict, List, Tuple
 
@@ -106,23 +107,54 @@ def _find_port_listeners(port: int) -> List[psutil.Process]:
     return found
 
 
+def _cleanup_all_stop_files() -> None:
+    """Remove todos os arquivos de sinal `.stop` (legado, demo e live) para não bloquear próximos starts."""
+    for sp in (
+        STOP_SIGNAL_PATH,
+        os.path.join(BASE_DIR, "bot_demo.stop"),
+        os.path.join(BASE_DIR, "bot_live.stop"),
+    ):
+        if os.path.exists(sp):
+            try:
+                os.remove(sp)
+            except OSError:
+                pass
+
+
+def _has_active_live_execution() -> bool:
+    """Verifica se há ordem em voo no banco ou proposta Live em status EXECUTING."""
+    if not os.path.exists(DEFAULT_DB_PATH):
+        return False
+    try:
+        db = tb.TradingDatabase(DEFAULT_DB_PATH)
+        if db.is_order_in_flight():
+            return True
+        with db._get_connection() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='live_order_approvals'"
+            ).fetchone()
+            if row:
+                ex = conn.execute(
+                    "SELECT 1 FROM live_order_approvals WHERE status = 'EXECUTING' LIMIT 1"
+                ).fetchone()
+                if ex is not None:
+                    return True
+    except Exception:
+        return False
+    return False
+
+
 def _stop_bot_safely(timeout_sec: float = 20.0) -> str:
     bot_procs = _find_matching_processes(("trading_bot.py", "supervisor.py"))
     if not bot_procs:
-        if os.path.exists(STOP_SIGNAL_PATH):
-            try:
-                os.remove(STOP_SIGNAL_PATH)
-            except OSError:
-                pass
+        _cleanup_all_stop_files()
         return "Robô não estava em execução."
 
     # 1. Aguarda qualquer ordem em andamento antes de interromper
-    if os.path.exists(DEFAULT_DB_PATH):
-        db = tb.TradingDatabase(DEFAULT_DB_PATH)
-        wait_flight = 0.0
-        while db.is_order_in_flight() and wait_flight < 30.0:
-            time.sleep(0.5)
-            wait_flight += 0.5
+    wait_flight = 0.0
+    while _has_active_live_execution() and wait_flight < 30.0:
+        time.sleep(0.5)
+        wait_flight += 0.5
 
     # 2. Envia sinal limpo bot.stop / bot_demo.stop / bot_live.stop
     tb.request_bot_stop()
@@ -142,12 +174,7 @@ def _stop_bot_safely(timeout_sec: float = 20.0) -> str:
 
     # 3. Se algum processo ainda restou e NÃO há ordem em andamento, encerra graciosamente
     remaining = _find_matching_processes(("trading_bot.py", "supervisor.py"))
-    in_flight = False
-    if remaining and os.path.exists(DEFAULT_DB_PATH):
-        try:
-            in_flight = tb.TradingDatabase(DEFAULT_DB_PATH).is_order_in_flight()
-        except Exception:
-            in_flight = False
+    in_flight = _has_active_live_execution() if remaining else False
 
     if remaining and not in_flight:
         # Encerra supervisores primeiro para evitar respawn, depois trading_bot
@@ -165,15 +192,17 @@ def _stop_bot_safely(timeout_sec: float = 20.0) -> str:
                 pass
         psutil.wait_procs(still_alive, timeout=3.0)
 
-    if os.path.exists(STOP_SIGNAL_PATH):
-        try:
-            os.remove(STOP_SIGNAL_PATH)
-        except OSError:
-            pass
+    _cleanup_all_stop_files()
     return f"Robô/supervisor encerrado com segurança ({len(bot_procs)} processo(s))."
 
 
 def _stop_dashboard_safely(port: int = 8000) -> str:
+    # Aguarda qualquer ordem em voo/aprovação EXECUTING antes de derrubar Uvicorn
+    wait_flight = 0.0
+    while _has_active_live_execution() and wait_flight < 30.0:
+        time.sleep(0.5)
+        wait_flight += 0.5
+
     procs_by_pid: Dict[int, psutil.Process] = {}
     for p in _find_matching_processes(("dashboard.server", "dashboard/server.py", "dashboard\\server.py")):
         procs_by_pid[p.pid] = p
@@ -212,6 +241,15 @@ def _detached_flags() -> int:
 def _start_dashboard(py_exe: str, host: str = "127.0.0.1", port: int = 8000) -> Tuple[int, bool]:
     os.makedirs(os.path.join(BASE_DIR, "logs"), exist_ok=True)
     log_path = os.path.join(BASE_DIR, "logs", "dashboard.log")
+    # Rotaciona dashboard.log se ultrapassar 5 MB para evitar crescimento ilimitado
+    try:
+        if os.path.exists(log_path) and os.path.getsize(log_path) > 5 * 1024 * 1024:
+            bak_path = log_path + ".1"
+            if os.path.exists(bak_path):
+                os.remove(bak_path)
+            os.replace(log_path, bak_path)
+    except OSError:
+        pass
     log_fh = open(log_path, "a", encoding="utf-8")
     try:
         env = os.environ.copy()
@@ -238,25 +276,31 @@ def _start_dashboard(py_exe: str, host: str = "127.0.0.1", port: int = 8000) -> 
                 if resp.status == 200:
                     healthy = True
                     break
+        except urllib.error.HTTPError as http_err:
+            # HTTP 401 indica que o servidor está ativo e protegido por Basic Auth
+            if http_err.code == 401:
+                healthy = True
+                break
+            continue
         except Exception:
             continue
     return proc.pid, healthy
 
 
-def _start_bot(pyw_exe: str, timeframe: str = "1h") -> Tuple[int, bool]:
-    if os.path.exists(STOP_SIGNAL_PATH):
-        try:
-            os.remove(STOP_SIGNAL_PATH)
-        except OSError:
-            pass
+def _start_bot(pyw_exe: str, timeframe: str = "1h", account: str = "demo", symbol: str = "") -> Tuple[int, bool]:
+    _cleanup_all_stop_files()
     os.makedirs(os.path.join(BASE_DIR, "logs"), exist_ok=True)
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
     for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS", "LOKY_MAX_CPU_COUNT"):
         env.setdefault(var, "2")
 
+    cmd = [pyw_exe, os.path.join(BASE_DIR, "supervisor.py"), "--account", account, "--timeframe", timeframe]
+    if symbol:
+        cmd.extend(["--symbol", symbol])
+
     proc = subprocess.Popen(
-        [pyw_exe, os.path.join(BASE_DIR, "supervisor.py"), "--timeframe", timeframe],
+        cmd,
         cwd=BASE_DIR,
         env=env,
         stdout=subprocess.DEVNULL,

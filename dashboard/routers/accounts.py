@@ -126,11 +126,13 @@ def get_live_pre_order_intel(
 ):
     """Pesquisa ao vivo de informações relevantes (Bolsas Globais, Macro e Notícias) antes de uma ordem real."""
     from core import macro_intelligence
+    from dashboard.bot_controller import allow_forced_refresh
 
+    do_force = refresh and allow_forced_refresh("live_pre_order_intel", cooldown_sec=10.0)
     return macro_intelligence.build_live_pre_order_intelligence(
         symbol=symbol,
         side="BUY",
-        refresh_ttl_seconds=0.0 if refresh else 60.0,
+        refresh_ttl_seconds=0.0 if do_force else 60.0,
     )
 
 

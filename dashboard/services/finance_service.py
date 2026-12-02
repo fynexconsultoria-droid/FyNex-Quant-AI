@@ -162,7 +162,7 @@ def load_unified_trades(
                     "source": "bot",
                     "source_label": f"Robô ({mode_tag})",
                     "symbol": sym,
-                    "category": infer_category(sym, "crypto"),
+                    "category": infer_category(sym, None),
                     "side": "BUY",
                     "size_label": f"{qty:.5f} un." if qty > 0 else f"${entry_p:,.2f}",
                     "notional_margin_usd": round(qty * entry_p, 2) if qty > 0 and entry_p > 0 else 50.0,
@@ -239,15 +239,18 @@ def compute_open_positions_metrics(
         try:
             mode_sql = account_mode_clause(account if account in ("demo", "live") else None)
             mode_filter = f" AND {mode_sql}" if mode_sql else ""
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(open_positions)").fetchall()}
+            side_sel = ", side" if "side" in cols else ", 'BUY' AS side"
             rows = conn.execute(
                 f"""
-                SELECT symbol, mode, entry_price, quantity, entry_time
+                SELECT symbol, mode, entry_price, quantity, entry_time{side_sel}
                 FROM open_positions
                 WHERE status = 'OPEN'{mode_filter}
                 """
             ).fetchall()
             for r in rows:
                 sym = str(r["symbol"] or "BTC/USDT")
+                side_u = str(r["side"] or "BUY").upper()
                 entry = _safe_float(r["entry_price"], 0.0)
                 qty = _safe_float(r["quantity"], 0.0)
                 cost = qty * entry
@@ -255,16 +258,16 @@ def compute_open_positions_metrics(
                 cur_price = entry
                 hit, tq = FOREX_QUOTE_CACHE.peek(sym)
                 if hit and isinstance(tq, dict):
-                    cand = _safe_float(tq.get("bid"), 0.0) or _safe_float(tq.get("price"), 0.0)
+                    cand = _safe_float(tq.get("ask") if side_u == "SELL" else tq.get("bid"), 0.0) or _safe_float(tq.get("price"), 0.0)
                     if cand > 0:
                         cur_price = cand
-                pnl = (cur_price - entry) * qty
+                pnl = ((entry - cur_price) if side_u == "SELL" else (cur_price - entry)) * qty
                 floating_pnl += pnl
                 open_items.append({
                     "source": "bot",
                     "symbol": sym,
-                    "category": infer_category(sym, "crypto"),
-                    "side": "BUY",
+                    "category": infer_category(sym, None),
+                    "side": side_u,
                     "margin_usd": round(cost, 2),
                     "entry_price": entry,
                     "current_price": cur_price,

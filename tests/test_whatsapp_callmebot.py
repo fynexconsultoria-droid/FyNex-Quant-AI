@@ -20,7 +20,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 import alerts  # noqa: E402
-import binance_client  # noqa: E402
+from core import mt5 as mt5_broker  # noqa: E402
 import position_manager as pm  # noqa: E402
 import trading_bot as tb  # noqa: E402
 from core import forex_market  # noqa: E402
@@ -141,19 +141,23 @@ def test_trade_entry_exit_fail_alerts_crypto_and_xtb(tmp_path, monkeypatch):
     assert mgr.close("TAKE_PROFIT", 102_500.0) is True
     assert any(lvl == "TRADE_EXIT" and "DEU RESULTADO (LUCRO)" in msg for lvl, msg in sent_events)
 
-    # 2. Cripto Real/Testnet: Falha na ordem de compra gera TRADE_FAIL
+    # 2. Cripto Real MT5: Falha na ordem de compra gera TRADE_FAIL
     sent_events.clear()
     mgr_real = pm.PositionManager(
-        db, object(), mode="testnet", symbol="ETH/USDT", timeframe="1h",
-        stop_loss_pct=0.01, take_profit_pct=0.02, trade_amount_usdt=50.0, use_exchange_oco=False,
+        db, None, mode="live", symbol="ETH/USDT", timeframe="1h",
+        stop_loss_pct=0.01, take_profit_pct=0.02, trade_amount_usdt=100.0, use_exchange_oco=False,
     )
-    monkeypatch.setattr(binance_client, "get_asset_balances", lambda *a, **k: (0.0, 0.0, 0.0))
+    monkeypatch.setattr(mt5_broker, "should_route_to_mt5", lambda *a, **k: (True, {"default_lot": 0.01}))
+    monkeypatch.setattr(mt5_broker, "get_mt5_account_summary", lambda *a, **k: {"connected": True, "positions_ok": True, "floating_pnl_usd": 0.0, "positions": []})
+    monkeypatch.setattr(mt5_broker, "fetch_mt5_ticker", lambda *a, **k: {"bid": 3000.0, "ask": 3000.0, "price": 3000.0})
+    monkeypatch.setattr(mt5_broker, "get_mt5_symbol_spec", lambda *a, **k: {"trade_contract_size": 1.0, "volume_min": 0.01, "volume_max": 50.0, "volume_step": 0.01})
+    monkeypatch.setattr(mt5_broker, "calc_mt5_margin", lambda *a, **k: None)
     monkeypatch.setattr(
-        binance_client, "execute_spot_buy",
-        lambda *a, **k: {"success": False, "message": "Saldo USDT insuficiente"},
+        mt5_broker, "execute_mt5_market_order",
+        lambda *a, **k: {"success": False, "message": "Saldo USD insuficiente"},
     )
     assert mgr_real.try_open(3000.0, 1, 0.70) is False
-    assert any(lvl == "TRADE_FAIL" and "Saldo USDT insuficiente" in msg for lvl, msg in sent_events)
+    assert any(lvl == "TRADE_FAIL" and "Saldo USD insuficiente" in msg for lvl, msg in sent_events)
 
     # 3. Forex/XTB: Fechamento no prejuízo gera TRADE_EXIT com PREJUÍZO
     sent_events.clear()

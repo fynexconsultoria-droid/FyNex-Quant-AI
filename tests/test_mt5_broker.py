@@ -110,6 +110,8 @@ class _FakeMT5:
         return SimpleNamespace(volume_min=0.01, volume_max=50.0, volume_step=0.01, digits=2, filling_mode=2)
 
     def symbol_info_tick(self, sym):
+        if "EUR" in sym:
+            return SimpleNamespace(bid=1.0800, ask=1.0802, last=1.0801)
         return SimpleNamespace(bid=60000.0, ask=60005.0, last=60002.0)
 
     def order_send(self, req):
@@ -178,6 +180,7 @@ def test_broker_api_endpoints_config_test_save_and_order(monkeypatch, tmp_path):
     fake = _FakeMT5()
     env_file = str(tmp_path / ".env")
     monkeypatch.setattr(mt5_cfg, "ENV_PATH", env_file)
+    monkeypatch.setattr(server, "DB_PATH", str(tmp_path / "broker_api.db"))
     monkeypatch.setattr(mt5_client, "_import_mt5", lambda: fake)
     mt5_client._MT5_HEALTH_CACHE.clear()
 

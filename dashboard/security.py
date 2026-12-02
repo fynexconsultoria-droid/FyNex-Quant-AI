@@ -182,6 +182,13 @@ def _record_auth_failure(client_ip: str) -> None:
         return
     now = time.monotonic()
     with _AUTH_FAIL_LOCK:
+        # Limita tamanho máximo em memória (evita exaustão sob varredura distribuída)
+        if len(_AUTH_FAIL_TRACKER) >= 2048 and client_ip not in _AUTH_FAIL_TRACKER:
+            expired = [ip for ip, ts_list in _AUTH_FAIL_TRACKER.items() if not any((now - t) < _AUTH_WINDOW_SEC for t in ts_list)]
+            for ip in expired:
+                _AUTH_FAIL_TRACKER.pop(ip, None)
+            if len(_AUTH_FAIL_TRACKER) >= 2048:
+                _AUTH_FAIL_TRACKER.pop(next(iter(_AUTH_FAIL_TRACKER)), None)
         stamps = [t for t in _AUTH_FAIL_TRACKER.get(client_ip, []) if (now - t) < _AUTH_WINDOW_SEC]
         stamps.append(now)
         _AUTH_FAIL_TRACKER[client_ip] = stamps
@@ -256,7 +263,7 @@ def _apply_security_headers(response, *, is_api: bool = False, is_static: bool =
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
-    if _PUBLIC_HOSTS_REGISTERED:
+    if bool(_resolve_server_attr("_PUBLIC_HOSTS_REGISTERED", _PUBLIC_HOSTS_REGISTERED)):
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     if is_api and "Cache-Control" not in response.headers:
         response.headers["Cache-Control"] = "no-store, max-age=0"
@@ -271,11 +278,16 @@ async def security_middleware(request: Request, call_next):
 
     host = (request.headers.get("host") or "").lower().strip()
     host_no_port = _parse_host_header(host)
-    if not host or (host not in ALLOWED_HOSTS and host_no_port not in ALLOWED_HOSTS):
+    has_explicit_port = bool(host and host_no_port and host != host_no_port and ":" in host.rsplit("]", 1)[-1])
+    if has_explicit_port:
+        host_allowed = host in ALLOWED_HOSTS
+    else:
+        host_allowed = bool(host_no_port) and (host in ALLOWED_HOSTS or host_no_port in ALLOWED_HOSTS)
+    if not host or not host_allowed:
         return _apply_security_headers(
             JSONResponse(
                 status_code=403,
-                content={"detail": f"Host '{host}' não autorizado (proteção contra DNS Rebinding)."},
+                content={"detail": "Host não autorizado (proteção contra DNS Rebinding)."},
             )
         )
 
@@ -284,7 +296,7 @@ async def security_middleware(request: Request, call_next):
         return _apply_security_headers(
             JSONResponse(
                 status_code=403,
-                content={"detail": f"Origem '{origin}' bloqueada (mesma origem exigida)."},
+                content={"detail": "Origem bloqueada (mesma origem exigida)."},
             )
         )
 

@@ -9,35 +9,36 @@ import pytest
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, ROOT)
 
-import binance_client  # noqa: E402
+from core import mt5 as mt5_broker  # noqa: E402
 import position_manager as pm  # noqa: E402
 from trading_bot import TradingDatabase  # noqa: E402
 
 
-def test_failed_sell_after_oco_cancel_replaces_oco(tmp_path, monkeypatch):
+def test_failed_mt5_close_keeps_position_open_in_sqlite(tmp_path, monkeypatch):
     db = TradingDatabase(db_path=str(tmp_path / "m5.db"))
-    placed_oco = []
 
-    monkeypatch.setattr(binance_client, "cancel_oco", lambda *a, **k: {"success": True})
-    monkeypatch.setattr(binance_client, "execute_spot_sell_with_retry",
-                        lambda *a, **k: {"success": False, "message": "network error"})
-    monkeypatch.setattr(binance_client, "place_protective_oco",
-                        lambda *a, **k: (placed_oco.append(1) or {"success": True, "order_list_id": "NEW_OCO_99"}))
+    monkeypatch.setattr(
+        mt5_broker, "close_mt5_position",
+        lambda *a, **k: {"success": False, "message": "network error"},
+    )
+    monkeypatch.setattr(
+        mt5_broker, "get_mt5_account_summary",
+        lambda *a, **k: {"connected": True, "positions_ok": True, "positions": [{"ticket": 12345}]},
+    )
 
     manager = pm.PositionManager(
-        db, object(), mode="testnet", symbol="BTC/USDT", timeframe="5m",
+        db, None, mode="live", symbol="BTC/USDT", timeframe="1h",
         stop_loss_pct=0.01, take_profit_pct=0.02, trade_amount_usdt=50.0,
-        use_exchange_oco=True,
+        use_exchange_oco=False,
     )
     manager.position = pm.Position(
-        "BTC/USDT", "5m", "testnet", 1, "2026-01-01 00:00:00",
-        100_000.0, 0.0005, "B1", 99_000.0, 102_000.0, oco_list_id="OLD_OCO_1",
+        "BTC/USDT", "1h", "live", 1, "2026-01-01 00:00:00",
+        100_000.0, 0.01, "MT5_12345", 99_000.0, 102_000.0,
     )
 
     assert manager.close("STOP_LOSS_FALLBACK", 98_000.0) is False
     assert manager.in_position
-    assert len(placed_oco) == 1
-    assert manager.position.oco_list_id == "NEW_OCO_99"
+    assert manager.consecutive_sell_failures == 1
 
 
 def test_paper_stop_loss_gap_fills_at_worse_current_price(tmp_path):
@@ -73,26 +74,30 @@ def test_risk_manager_counts_unrealized_loss(tmp_path):
     assert "perda diária" in reason
 
 
-def test_restore_uses_base_balance_before_for_reconciliation(tmp_path):
+def test_restore_reconciles_mt5_closed_position_with_history_deal(tmp_path, monkeypatch):
     db = TradingDatabase(db_path=str(tmp_path / "b10.db"))
-
-    class DummyExchange:
-        def fetch_balance(self):
-            # Usuário tinha 0.01 BTC antes e comprou 0.0005, mas vendeu manualmente os 0.0005
-            # ficando exatamente com os 0.01 BTC originais!
-            return {"total": {"BTC": 0.0100}}
+    monkeypatch.setattr(
+        mt5_broker, "get_mt5_account_summary",
+        lambda *a, **k: {"connected": True, "positions_ok": True, "positions": []},
+    )
+    monkeypatch.setattr(
+        mt5_broker, "get_mt5_position_close_deal",
+        lambda ticket, **k: {"ticket": ticket, "exit_price": 99_000.0, "net_pnl_usd": -10.0, "reason": "MT5_STOP_LOSS"},
+    )
 
     store = pm.PositionStore(db)
     store.save(pm.Position(
-        "BTC/USDT", "5m", "testnet", 1, "2026-01-01 00:00:00",
-        100_000.0, 0.0005, "B1", 99_000.0, 102_000.0,
-        base_balance_before=0.0100,
+        "BTC/USDT", "1h", "live", 1, "2026-01-01 00:00:00",
+        100_000.0, 0.01, "MT5_98765", 99_000.0, 102_000.0,
     ))
     manager = pm.PositionManager(
-        db, DummyExchange(), mode="testnet", symbol="BTC/USDT", timeframe="5m",
+        db, None, mode="live", symbol="BTC/USDT", timeframe="1h",
         stop_loss_pct=0.01, take_profit_pct=0.02, trade_amount_usdt=50.0,
         use_exchange_oco=False,
     )
     manager.restore()
-    # 0.0100 < (0.0100 + 0.0005) * 0.98 = 0.01029 -> detecta encerramento manual!
     assert not manager.in_position
+    with db._get_connection() as conn:
+        t = dict(conn.execute("SELECT reason, exit_price, pnl_usd FROM simulated_trades ORDER BY id DESC LIMIT 1").fetchone())
+    assert t["reason"] == "MT5_STOP_LOSS"
+    assert t["pnl_usd"] == pytest.approx(-10.0)

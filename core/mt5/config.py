@@ -155,6 +155,9 @@ def validate_mt5_terminal_path(path: str) -> str:
         raise ValueError("Caminho do Terminal MT5 inválido: o executável deve ser 'terminal64.exe' ou 'terminal.exe'.")
     if os.path.islink(clean):
         raise ValueError("Caminho do Terminal MT5 inválido: symlinks não são permitidos.")
+    resolved = os.path.realpath(clean)
+    if os.path.basename(resolved).lower() not in _ALLOWED_MT5_EXES:
+        raise ValueError("Caminho real do Terminal MT5 inválido (possível symlink/junction).")
     return clean
 
 
@@ -170,7 +173,7 @@ def load_mt5_config(env_path: Optional[str] = None) -> Dict[str, Any]:
     env_data = read_env_file(path)
 
     broker_provider = get_env_value(env_data, "BROKER_PROVIDER", "mt5").lower()
-    if broker_provider not in ("mt5", "binance"):
+    if broker_provider != "mt5":
         broker_provider = "mt5"
 
     login_raw = get_env_value(env_data, "MT5_LOGIN", "").strip()
@@ -284,5 +287,5 @@ def save_mt5_config(
         "MT5_TERMINAL_PATH": term_clean,
         "MT5_SYMBOL_SUFFIX": suf_clean,
     }
-    update_env_keys(managed, path)
+    update_env_keys(managed, path, sync_environ=(env_path is None))
     return load_mt5_config(env_path=path)

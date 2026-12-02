@@ -165,6 +165,8 @@ def get_recent_logs(
     if not os.path.exists(target_log):
         return {"logs": ["Arquivo de log ainda não encontrado."], "account": account or "demo"}
     try:
-        return {"logs": tail_lines(target_log, max_lines=lines), "account": account or "demo"}
+        from core.infra.env_store import scrub_secrets
+        raw_lines = tail_lines(target_log, max_lines=lines)
+        return {"logs": [scrub_secrets(ln, max_len=600) for ln in raw_lines], "account": account or "demo"}
     except Exception:
         return {"logs": ["Erro interno ao ler arquivo de log."], "account": account or "demo"}

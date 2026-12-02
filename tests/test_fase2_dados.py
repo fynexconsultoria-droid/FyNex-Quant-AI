@@ -84,24 +84,17 @@ def test_get_latest_contiguous_segment_cuts_at_time_gap():
 
 
 def test_backfill_paginates_from_last_timestamp(db, monkeypatch):
+    from core import market_data as md_mod
+
     base = 1_700_000_000_000
     initial = make_candles_df([base, base + 60_000])
     db.save_candles("BTC/USDT", "1m", initial, drop_last_open=False)
 
-    class DummyExchange:
-        def fetch_ohlcv(self, symbol, timeframe, since=None, limit=1000):
-            # Na Binance, `since` é inclusivo: retorna a partir de `since` + os novos + o aberto
-            start = since or base
-            return [
-                [start, 80000, 80010, 79990, 80005, 3.0],
-                [start + 60_000, 80005, 80020, 80000, 80015, 4.0],
-                [start + 120_000, 80015, 80025, 80010, 80020, 0.2],  # em formação
-            ]
-
-    monkeypatch.setattr("time.time", lambda: (base + 180_000) / 1000.0)
-    backfill_candles(db, DummyExchange(), symbol="BTC/USDT", timeframe="1m")
+    fake_live_df = make_candles_df([base, base + 60_000, base + 120_000, base + 180_000])
+    monkeypatch.setattr(md_mod, "fetch_live_ohlcv", lambda *a, **k: fake_live_df.iloc[:-1])
+    backfill_candles(db, None, symbol="BTC/USDT", timeframe="1m")
     saved = db.get_recent_candles("BTC/USDT", "1m", limit=10)
-    # Deve ter 3 candles fechados: base, base+60k, base+120k (base+180k descartado)
+    # Deve ter 3 candles fechados: base, base+60k, base+120k
     assert len(saved) == 3
 
 

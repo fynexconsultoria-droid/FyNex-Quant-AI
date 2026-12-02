@@ -61,7 +61,7 @@ def load_telegram_credentials(
 
 def get_telegram_config(env_path: Optional[str] = None) -> Dict[str, Any]:
     """Retorna status e configuração do Telegram com token mascarado."""
-    token, chat_id = load_telegram_credentials(env_path=env_path, prefer_environ=True)
+    token, chat_id = load_telegram_credentials(env_path=env_path, prefer_environ=False)
     return {
         "configured": bool(token and chat_id),
         "bot_token_masked": mask_secret(token, head=6, tail=4) if token else "",
@@ -142,7 +142,7 @@ def send_telegram_message(
     env_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Envia mensagem via Telegram retornando `{"sent": bool, "error": str | None}`."""
-    token, chat_id = load_telegram_credentials(env_path=env_path, prefer_environ=True)
+    token, chat_id = load_telegram_credentials(env_path=env_path, prefer_environ=False)
     if not token or not chat_id:
         return {"sent": False, "error": "Telegram não configurado (defina TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID)."}
     if not TELEGRAM_TOKEN_RE.match(token) or not TELEGRAM_CHAT_ID_RE.match(chat_id):
@@ -165,7 +165,7 @@ def send_telegram_message(
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _urlopen()(req, timeout=timeout) as resp:
             raw_bytes = resp.read(65536)
             body = json.loads(raw_bytes.decode("utf-8", errors="ignore") or "{}")
             ok = bool(body.get("ok"))
@@ -174,7 +174,7 @@ def send_telegram_message(
                 "error": None if ok else scrub_secrets(body.get("description") or "Erro Telegram", (token,)),
             }
     except urllib.error.HTTPError as e:
-        return {"sent": False, "error": f"HTTP {e.code}: {e.reason}"}
+        return {"sent": False, "error": scrub_secrets(f"HTTP {e.code}: {e.reason}", (token,))}
     except Exception as e:
         return {"sent": False, "error": scrub_secrets(e, (token,))}
 
@@ -186,7 +186,7 @@ def send_telegram_approval_prompt(
     env_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Envia pedido de aprovação de ordem na Conta Real com botões inline no Telegram."""
-    token, chat_id = load_telegram_credentials(env_path=env_path, prefer_environ=True)
+    token, chat_id = load_telegram_credentials(env_path=env_path, prefer_environ=False)
     if not token or not chat_id:
         return {"sent": False, "error": "Telegram não configurado."}
     if not TELEGRAM_TOKEN_RE.match(token) or not TELEGRAM_CHAT_ID_RE.match(chat_id):
@@ -226,7 +226,7 @@ def send_telegram_approval_prompt(
                 "error": None if ok else scrub_secrets(body.get("description") or "Erro Telegram", (token,)),
             }
     except urllib.error.HTTPError as e:
-        return {"sent": False, "error": f"HTTP {e.code}: {e.reason}"}
+        return {"sent": False, "error": scrub_secrets(f"HTTP {e.code}: {e.reason}", (token,))}
     except Exception as e:
         return {"sent": False, "error": scrub_secrets(e, (token,))}
 
@@ -237,7 +237,7 @@ def fetch_telegram_updates(
     env_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Busca atualizações pendentes (`getUpdates`) apenas quando Telegram está configurado."""
-    token, chat_id = load_telegram_credentials(env_path=env_path, prefer_environ=True)
+    token, chat_id = load_telegram_credentials(env_path=env_path, prefer_environ=False)
     if not token or not chat_id:
         return {"ok": False, "updates": [], "chat_id": "", "error": "Telegram não configurado."}
     if not TELEGRAM_TOKEN_RE.match(token) or not TELEGRAM_CHAT_ID_RE.match(chat_id):
@@ -264,7 +264,7 @@ def answer_telegram_callback(
     timeout: float = 4.0,
     env_path: Optional[str] = None,
 ) -> bool:
-    token, _ = load_telegram_credentials(env_path=env_path, prefer_environ=True)
+    token, _ = load_telegram_credentials(env_path=env_path, prefer_environ=False)
     if not token or not callback_query_id:
         return False
     url = f"https://api.telegram.org/bot{token}/answerCallbackQuery"

@@ -8,4 +8,4 @@ echo =========================================================
 echo Pressione Ctrl + C para sair desta visualização.
 echo (O robô continuará rodando normalmente em segundo plano).
 echo.
-powershell -Command "if (Test-Path logs\trading_bot.log) { Get-Content logs\trading_bot.log -Encoding UTF8 -Wait -Tail 35 } elseif (Test-Path trading_bot.log) { Get-Content trading_bot.log -Encoding UTF8 -Wait -Tail 35 } else { Write-Host 'Arquivo de log ainda não gerado. Inicie o robô primeiro.' }"
+powershell -Command "$cands = @('logs\trading_bot_live.log','logs\trading_bot_demo.log','logs\trading_bot.log','trading_bot.log') | Where-Object { Test-Path $_ } | Sort-Object { (Get-Item $_).LastWriteTime } -Descending; if ($cands) { $f = $cands[0]; Write-Host ('Acompanhando: ' + $f); Get-Content $f -Encoding UTF8 -Wait -Tail 35 } else { Write-Host 'Arquivo de log ainda não gerado. Inicie o robô primeiro.' }"

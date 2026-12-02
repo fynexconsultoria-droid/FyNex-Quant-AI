@@ -24,9 +24,14 @@ class TTLCache(Generic[K, V]):
         self.default_ttl = float(default_ttl)
         self._lock = threading.Lock()
         self._store: "OrderedDict[K, Tuple[float, V]]" = OrderedDict()
+        self._shard_locks = [threading.Lock() for _ in range(64)]
 
     def get(self, key: K, ttl_seconds: Optional[float] = None) -> Tuple[bool, Optional[V]]:
-        """Retorna `(True, valor)` em cache hit válido ou `(False, None)` se ausente/expirado."""
+        """
+        Retorna `(True, valor)` em cache hit válido ou `(False, None)` se ausente/expirado.
+        Preserva entradas expiradas no store (eviction apenas via LRU `max_size`) para que
+        `peek()` funcione como fallback offline/stale em instabilidades de rede.
+        """
         ttl = self.default_ttl if ttl_seconds is None else float(ttl_seconds)
         if ttl <= 0:
             return False, None
@@ -37,7 +42,6 @@ class TTLCache(Generic[K, V]):
                 return False, None
             ts, val = entry
             if (now - ts) >= ttl:
-                self._store.pop(key, None)
                 return False, None
             self._store.move_to_end(key)
             return True, val
@@ -62,19 +66,11 @@ class TTLCache(Generic[K, V]):
         return value
 
     def get_or_compute(self, key: K, factory: Callable[[], V], ttl_seconds: Optional[float] = None) -> V:
-        """Retorna do cache se válido; caso contrário executa `factory()` com lock single-flight por chave."""
+        """Retorna do cache se válido; caso contrário executa `factory()` sob lock single-flight sharded."""
         hit, val = self.get(key, ttl_seconds=ttl_seconds)
         if hit:
             return val  # type: ignore[return-value]
-        with self._lock:
-            inflight = getattr(self, "_inflight_locks", None)
-            if inflight is None:
-                inflight = {}
-                self._inflight_locks = inflight
-            key_lock = inflight.get(key)
-            if key_lock is None:
-                key_lock = threading.Lock()
-                inflight[key] = key_lock
+        key_lock = self._shard_locks[hash(key) % len(self._shard_locks)]
         with key_lock:
             hit2, val2 = self.get(key, ttl_seconds=ttl_seconds)
             if hit2:

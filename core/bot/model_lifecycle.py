@@ -306,9 +306,12 @@ def maybe_trigger_retrain(runner: Any) -> None:
         return
     retrain_raw = runner.db.get_recent_candles(runner.symbol, runner.timeframe, limit=1500)
     retrain_df = get_latest_contiguous_segment(retrain_raw, runner.timeframe)
+    if len(retrain_df) < 200 and len(retrain_raw) >= 200:
+        from core.market_data import prepare_training_history
+        retrain_df = prepare_training_history(retrain_raw, runner.timeframe, allow_weekend_gaps=True)
     if len(retrain_df) < 200:
         logger.warning(
-            f"Segmento contíguo ({len(retrain_df)} candles) ainda curto para retreino; aguardando mais dados."
+            f"Segmento histórico ({len(retrain_df)} candles) ainda curto para retreino; aguardando mais dados."
         )
         return
     runner.retrain_in_progress = True

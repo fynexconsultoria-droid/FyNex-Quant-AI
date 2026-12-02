@@ -105,9 +105,25 @@ def detect_risk_factors(params: Dict[str, Any]) -> List[Dict[str, Any]]:
     if not isinstance(params, dict):
         return findings
 
+    side_u = str(params.get("side") or "BUY").strip().upper()
+    is_sell = side_u == "SELL"
+
     rsi = finite_float(params.get("rsi_14"))
     bb_pos = finite_float(params.get("bb_pos"))
-    if (rsi is not None and rsi >= 64.0) or (bb_pos is not None and bb_pos >= 0.85):
+    if is_sell:
+        if (rsi is not None and rsi <= 36.0) or (bb_pos is not None and bb_pos <= 0.15):
+            parts = []
+            if rsi is not None and rsi <= 36.0:
+                parts.append(f"RSI={rsi:.1f}")
+            if bb_pos is not None and bb_pos <= 0.15:
+                parts.append(f"%B={bb_pos:.2f}")
+            findings.append({
+                "code": "OVERBOUGHT_ENTRY",
+                "label": CAUSE_CATALOG["OVERBOUGHT_ENTRY"]["label"],
+                "detail": f"Venda esticada em sobrevenda ({', '.join(parts)})",
+                "weight": 1.3 if (rsi is not None and rsi <= 33.0) else 1.0,
+            })
+    elif (rsi is not None and rsi >= 64.0) or (bb_pos is not None and bb_pos >= 0.85):
         parts = []
         if rsi is not None and rsi >= 64.0:
             parts.append(f"RSI={rsi:.1f}")
@@ -124,9 +140,12 @@ def detect_risk_factors(params: Dict[str, Any]) -> List[Dict[str, Any]]:
     ret_10 = finite_float(params.get("return_10"))
     if ret_10 is None:
         ret_10 = finite_float(params.get("roc_12"))
-    if (ema_ratio is not None and ema_ratio <= -0.0015) or (
-        ema_ratio is not None and ema_ratio < 0.0 and ret_10 is not None and ret_10 <= -0.006
-    ):
+    against_trend = (
+        ((ema_ratio is not None and ema_ratio >= 0.0015) or (ema_ratio is not None and ema_ratio > 0.0 and ret_10 is not None and ret_10 >= 0.006))
+        if is_sell
+        else ((ema_ratio is not None and ema_ratio <= -0.0015) or (ema_ratio is not None and ema_ratio < 0.0 and ret_10 is not None and ret_10 <= -0.006))
+    )
+    if against_trend:
         findings.append({
             "code": "AGAINST_TREND",
             "label": CAUSE_CATALOG["AGAINST_TREND"]["label"],

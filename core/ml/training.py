@@ -444,6 +444,13 @@ def should_promote_challenger(
             return False
         if "profit_factor" in challenger_metrics and chal_pf < min_profit_factor:
             return False
+        if challenger_metrics.get("roc_auc") is not None and float(challenger_metrics["roc_auc"]) < 0.52:
+            return False
+        if (
+            challenger_metrics.get("holdout_precision_buy") is not None
+            and float(challenger_metrics["holdout_precision_buy"]) <= 0.0
+        ):
+            return False
         if not champion_metrics or "sim_pnl_pct" not in champion_metrics:
             return True
         champ_prec = float(champion_metrics.get("precision_buy", 0.0))

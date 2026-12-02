@@ -13,7 +13,8 @@ import re
 import tempfile
 import threading
 import time
-from typing import Dict, List, Optional, Sequence
+from contextlib import contextmanager
+from typing import Dict, Iterator, List, Optional, Sequence
 
 from dotenv import dotenv_values
 
@@ -22,8 +23,59 @@ ENV_WRITE_LOCK = threading.Lock()
 _KEY_LINE_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=")
 _VALID_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _TELEGRAM_TOKEN_SCRUB_RE = re.compile(r"bot\d{6,15}:[A-Za-z0-9_-]{10,}")
-_APIKEY_SCRUB_RE = re.compile(r"((?:apikey|api_key|signature|secret)=)[^&\s]+", re.IGNORECASE)
+_APIKEY_SCRUB_RE = re.compile(
+    r"((?:apikey|api_key|signature|secret|password|passwd|pwd|mt5_password|token)=)[^&\s]+",
+    re.IGNORECASE,
+)
 _HEADER_SECRET_SCRUB_RE = re.compile(r"((?:X-MBX-APIKEY|Authorization)\s*[:=]\s*(?:Bearer\s+)?)[A-Za-z0-9._\-+/=]{8,}", re.IGNORECASE)
+
+
+@contextmanager
+def _interprocess_env_lock(env_path: str) -> Iterator[None]:
+    """Lock inter-processo via arquivo `.lock` (Windows `msvcrt` / POSIX `fcntl`) sob `ENV_WRITE_LOCK`."""
+    lock_path = os.path.abspath(env_path) + ".lock"
+    os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
+    with ENV_WRITE_LOCK:
+        fh = None
+        locked = False
+        try:
+            fh = open(lock_path, "a+b")
+            if os.name == "nt":
+                import msvcrt
+                fh.seek(0)
+                if os.path.getsize(lock_path) == 0:
+                    fh.write(b"0")
+                    fh.flush()
+                for _ in range(40):
+                    try:
+                        fh.seek(0)
+                        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                        locked = True
+                        break
+                    except OSError:
+                        time.sleep(0.05)
+            else:
+                import fcntl
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                locked = True
+            yield
+        finally:
+            if fh is not None:
+                if locked:
+                    try:
+                        if os.name == "nt":
+                            import msvcrt
+                            fh.seek(0)
+                            msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                        else:
+                            import fcntl
+                            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
+                try:
+                    fh.close()
+                except OSError:
+                    pass
 
 
 def atomic_write_text(path: str, content: str, prefix: str = ".env.") -> None:
@@ -115,7 +167,7 @@ def update_env_keys(
             raise ValueError(f"Valor da variável {key_s} não pode conter quebras de linha.")
         clean_updates[key_s] = val_s
 
-    with ENV_WRITE_LOCK:
+    with _interprocess_env_lock(env_path):
         lines: List[str] = []
         if os.path.exists(env_path):
             with open(env_path, "r", encoding="utf-8") as f:

@@ -334,7 +334,8 @@ def _run_ai_training_job(
                     fallback_accuracy=float(winner.get("precision_buy", 0.0)),
                 )
                 auto_promoted = True
-        except Exception:
+        except Exception as promo_err:
+            logger.info(f"[AUTO-TRAIN] Auto-promoção para Conta Real rejeitada/ignorada: {promo_err}")
             auto_promoted = False
         summary["auto_promoted_to_live"] = auto_promoted
         summary["trigger"] = trigger
@@ -353,11 +354,12 @@ def _run_ai_training_job(
         )
         _record_training_completion(final_stage, trigger=trigger, db_path=db_path)
     except Exception as e:
+        from core.infra.env_store import scrub_secrets
         _set_train_state(
             running=False,
             progress_pct=0,
             stage="Falha no treinamento",
-            error=str(e),
+            error=scrub_secrets(str(e), max_len=240),
             last_result=None,
         )
         # Reagenda próxima tentativa mesmo após erro temporário de rede

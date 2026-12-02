@@ -5,6 +5,7 @@ Repositório de Candles OHLCV (FyNex Quant AI)
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -43,7 +44,20 @@ class CandlesRepoMixin:
             work_df["close"],
             work_df["volume"],
         ):
+            try:
+                o_f, h_f, l_f, c_f, v_f = float(o), float(h), float(l), float(c), float(v)
+            except (TypeError, ValueError):
+                continue
+            if not (
+                math.isfinite(o_f) and math.isfinite(h_f) and math.isfinite(l_f)
+                and math.isfinite(c_f) and math.isfinite(v_f)
+                and o_f > 0.0 and h_f > 0.0 and l_f > 0.0 and c_f > 0.0
+                and h_f >= l_f and v_f >= 0.0
+            ):
+                continue
             if isinstance(ts_raw, pd.Timestamp):
+                if pd.isna(ts_raw):
+                    continue
                 ts = int(ts_raw.timestamp() * 1000)
             elif isinstance(ts_raw, datetime):
                 dt_obj = ts_raw if ts_raw.tzinfo is not None else ts_raw.replace(tzinfo=timezone.utc)
@@ -52,7 +66,10 @@ class CandlesRepoMixin:
                 ts_val = int(ts_raw)
                 ts = ts_val * 1000 if 0 < ts_val < 100_000_000_000 else ts_val
             dt_str = datetime.fromtimestamp(ts / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-            rows.append((symbol, timeframe, ts, dt_str, float(o), float(h), float(l), float(c), float(v)))
+            rows.append((symbol, timeframe, ts, dt_str, o_f, h_f, l_f, c_f, v_f))
+
+        if not rows:
+            return 0
 
         with self._get_connection() as conn:  # type: ignore[attr-defined]
             cursor = conn.cursor()

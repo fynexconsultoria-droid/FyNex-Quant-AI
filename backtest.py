@@ -71,6 +71,7 @@ def _compute_backtest_metrics(
     final_capital: float,
     equity_curve: List[float],
     trades: List[Dict[str, Any]],
+    symbol: str = "BTC/USDT",
 ) -> Dict[str, Any]:
     total_trades = len(trades)
     wins = sum(1 for t in trades if t["pnl_usd"] > 0)
@@ -102,13 +103,25 @@ def _compute_backtest_metrics(
         profit_factor = 0.0
         profit_factor_display = "0.00"
 
-    # Sharpe Ratio anualizado sobre os retornos periódicos da curva de equity
+    # Sharpe Ratio anualizado respeitando horas de pregão por classe de ativo (evita inflar Sharpe 2.3x em Ações EUA)
     if len(equity_curve) >= 3:
         eq_arr = np.array(equity_curve, dtype=float)
         eq_rets = np.diff(eq_arr) / np.maximum(eq_arr[:-1], 1e-9)
         std = float(np.std(eq_rets, ddof=1))
         tf_sec = max(60, timeframe_to_seconds(timeframe))
-        candles_per_year = (365.0 * 86400.0) / tf_sec
+        sym_u = str(symbol or "").upper()
+        try:
+            from core.markets.catalog import MARKET_INSTRUMENTS
+            cat = str((MARKET_INSTRUMENTS.get(sym_u) or {}).get("category", "crypto")).lower()
+        except Exception:
+            cat = "crypto"
+        if cat == "stocks":
+            trading_seconds_per_year = 252.0 * 6.5 * 3600.0
+        elif cat in ("forex", "commodities", "indices"):
+            trading_seconds_per_year = 260.0 * 24.0 * 3600.0
+        else:
+            trading_seconds_per_year = 365.0 * 86400.0
+        candles_per_year = max(1.0, trading_seconds_per_year / tf_sec)
         sharpe = float((np.mean(eq_rets) / std) * math.sqrt(candles_per_year)) if std > 1e-9 else 0.0
     else:
         sharpe = 0.0
@@ -147,6 +160,7 @@ def run_walk_forward_backtest(
     slippage_pct: float = PAPER_SLIPPAGE_PCT,
     target_mode: str = "triple_barrier",
     allow_weekend_gaps: bool = True,
+    symbol: str = "BTC/USDT",
 ) -> Dict[str, Any]:
     """
     Executa simulação walk-forward alinhada ao robô real:
@@ -301,7 +315,8 @@ def run_walk_forward_backtest(
                     )
                     last_train_idx = i
                 except InsufficientLabelsError:
-                    pass
+                    # Evita tentar retreinar em todo candle subsequente quando janela está degenerada
+                    last_train_idx = i
 
         # 3. Avalia sinal de entrada no fechamento do candle i (sem reentrada no mesmo candle de saída)
         if not in_pos and not exited_this_candle and model is not None and capital >= min(10.0, trade_amount_usdt):
@@ -342,6 +357,7 @@ def run_walk_forward_backtest(
         final_capital=capital,
         equity_curve=equity_curve,
         trades=trades,
+        symbol=symbol,
     )
 
 

@@ -132,10 +132,19 @@ class ModelPersistence:
         return versioned
 
     def next_version(self, symbol: str, timeframe: str) -> int:
-        """Retorna a próxima versão monotonicamente crescente (nunca volta para v1)."""
+        """Retorna a próxima versão monotonicamente crescente, considerando também `models/archive/`."""
         clean_symbol = self._sanitize_token(symbol, "symbol")
         clean_tf = self._sanitize_token(timeframe, "timeframe")
         disk_versions = [v for v, _, _ in self._list_versioned_files(clean_symbol, clean_tf)]
+        archive_dir = self._safe_model_path("archive")
+        if os.path.isdir(archive_dir):
+            prefix = "model_v"
+            suffix = f"_{clean_symbol}_{clean_tf}.joblib"
+            for fname in os.listdir(archive_dir):
+                if fname.startswith(prefix) and fname.endswith(suffix):
+                    ver_str = fname[len(prefix):-len(suffix)]
+                    if ver_str.isdigit():
+                        disk_versions.append(int(ver_str))
         meta = self.load_metadata(symbol, timeframe)
         meta_ver = int(meta.get("version", 0)) if meta else 0
         highest = max(disk_versions + [meta_ver, 0])
@@ -303,6 +312,11 @@ class ModelPersistence:
                         f"Integridade SHA-256 violada em '{load_target}' — carregamento bloqueado por segurança."
                     )
                     return None
+            else:
+                logger.warning(
+                    f"Modelo '{load_target}' sem checksum artifact_sha256 no metadata — carregamento bloqueado por segurança."
+                )
+                return None
             model = joblib.load(load_target)
             version = int(meta.get("version", 1))
             acc = float(meta.get("accuracy", 0.5))
@@ -352,6 +366,73 @@ class ModelPersistence:
             return None
         return None
 
+    @staticmethod
+    def _validate_live_promotion_gate(
+        val_metrics: Dict[str, Any],
+        current_champ_metrics: Optional[Dict[str, Any]],
+        *,
+        promoted_by: str,
+        target_ver: int,
+    ) -> None:
+        """
+        Gate quantitativo obrigatório para promoção à Conta Real (Live).
+        Impede que modelos perdedores, mudos ou com AUC pior que aleatório sejam promovidos.
+        """
+        is_auto = str(promoted_by or "").strip().lower() == "auto"
+        has_quant_metrics = any(
+            k in val_metrics for k in ("sim_pnl_pct", "profit_factor", "roc_auc", "precision_buy", "buy_signals")
+        )
+        if not has_quant_metrics:
+            if is_auto:
+                raise ValueError(
+                    f"Auto-promoção do modelo v{target_ver} bloqueada: ausentes métricas quantitativas de validação OOF."
+                )
+            return
+
+        reasons: List[str] = []
+        if val_metrics.get("roc_auc") is not None:
+            roc_auc = float(val_metrics["roc_auc"])
+            if roc_auc < 0.52:
+                reasons.append(f"roc_auc={roc_auc:.4f} < 0.52")
+        if val_metrics.get("profit_factor") is not None:
+            pf = float(val_metrics["profit_factor"])
+            if pf < 1.15:
+                reasons.append(f"profit_factor={pf:.2f} < 1.15")
+        if val_metrics.get("sim_pnl_pct") is not None:
+            pnl = float(val_metrics["sim_pnl_pct"])
+            if pnl <= 0.0:
+                reasons.append(f"sim_pnl_pct={pnl:+.2f}% <= 0%")
+        if val_metrics.get("precision_buy") is not None:
+            pb = float(val_metrics["precision_buy"])
+            if pb <= 0.0:
+                reasons.append(f"precision_buy={pb:.2%} <= 0%")
+        if val_metrics.get("holdout_precision_buy") is not None:
+            hpb = float(val_metrics["holdout_precision_buy"])
+            if hpb <= 0.0:
+                reasons.append(f"holdout_precision_buy={hpb:.2%} <= 0%")
+        if val_metrics.get("buy_signals") is not None:
+            bs = int(val_metrics["buy_signals"])
+            if bs < 5:
+                reasons.append(f"buy_signals={bs} < 5")
+
+        if reasons:
+            raise ValueError(
+                f"Modelo v{target_ver} rejeitado pelo gate da Conta Real: {', '.join(reasons)}."
+            )
+
+        # Em auto-promoção, se já existe um Campeão Live válido, exige aprovação do challenger gate
+        if is_auto and isinstance(current_champ_metrics, dict) and current_champ_metrics:
+            try:
+                from core.ml.training import should_promote_challenger
+
+                approved, reason = should_promote_challenger(val_metrics, current_champ_metrics)
+                if not approved:
+                    raise ValueError(f"Auto-promoção do modelo v{target_ver} rejeitada vs Campeão atual: {reason}")
+            except ValueError:
+                raise
+            except Exception:
+                pass
+
     def promote_to_live(
         self,
         symbol: str,
@@ -359,14 +440,17 @@ class ModelPersistence:
         version: Optional[int] = None,
         promoted_by: str = "manual",
         notes: str = "",
+        force: bool = False,
     ) -> Dict[str, Any]:
         """
         Promove um modelo treinado na Conta Demo/Treino para ser o Campeão oficial da Conta Real (Live).
-        Copia atomicamente o artefato `.joblib` para `live_champion_{sym}_{tf}.joblib` e grava o manifesto JSON.
+        Aplica gate quantitativo (a menos que `force=True`), grava artefato versionado imutável +
+        checksum SHA-256 e atualiza o manifesto JSON atomicamente (eliminando torn reads).
         """
         clean_symbol = self._sanitize_token(symbol, "symbol")
         clean_tf = self._sanitize_token(timeframe, "timeframe")
         latest_meta = self.load_metadata(symbol, timeframe) or {}
+        existing_champ_meta = self.load_live_champion_metadata(symbol, timeframe) or {}
 
         target_ver = int(version) if version is not None else int(latest_meta.get("version", 0) or 0)
         if target_ver <= 0:
@@ -389,6 +473,14 @@ class ModelPersistence:
                     f"Arquivo do modelo v{target_ver} ({src_filename}) não encontrado em '{self.models_dir}'."
                 )
 
+        # Valida checksum do arquivo fonte se corresponder à versão em latest_meta
+        if int(latest_meta.get("version", 0) or 0) == target_ver and latest_meta.get("artifact_sha256"):
+            src_sha = self.file_sha256(src_path)
+            if src_sha != latest_meta.get("artifact_sha256"):
+                raise ValueError(
+                    f"Integridade SHA-256 violada no modelo fonte v{target_ver} — promoção para Conta Real bloqueada."
+                )
+
         # Valida integridade carregando o modelo antes de promover para dinheiro real
         model = joblib.load(src_path)
         classes = list(getattr(model, "classes_", []))
@@ -399,36 +491,67 @@ class ModelPersistence:
 
         val_metrics = getattr(model, "validation_metrics_", None)
         if not isinstance(val_metrics, dict):
-            val_metrics = latest_meta.get("validation") if isinstance(latest_meta.get("validation"), dict) else {}
+            if int(latest_meta.get("version", 0) or 0) == target_ver and isinstance(latest_meta.get("validation"), dict):
+                val_metrics = latest_meta["validation"]
+            else:
+                val_metrics = {}
 
-        feature_cols = list(latest_meta.get("feature_cols", []))
-        accuracy = float(
-            val_metrics.get("precision_buy")
-            or val_metrics.get("accuracy")
-            or latest_meta.get("accuracy", 0.5)
-        )
+        if not force:
+            cur_champ_val = (
+                existing_champ_meta.get("validation")
+                if isinstance(existing_champ_meta.get("validation"), dict)
+                else None
+            )
+            self._validate_live_promotion_gate(
+                val_metrics,
+                cur_champ_val,
+                promoted_by=promoted_by,
+                target_ver=target_ver,
+            )
 
-        champ_model_path = self.get_live_champion_model_path(symbol, timeframe)
+        # Preferir feature_cols do próprio artefato/modelo (evita herdar schema errado ao promover versão anterior)
+        model_feats = getattr(model, "feature_names_in_", None)
+        if model_feats is not None and len(model_feats) > 0:
+            feature_cols = [str(c) for c in list(model_feats)]
+        else:
+            feature_cols = list(latest_meta.get("feature_cols", []))
+
+        # A-09: nunca usar `or` pois precision_buy == 0.0 é falsy e caía para accuracy da classe majoritária
+        if val_metrics.get("precision_buy") is not None:
+            accuracy = float(val_metrics["precision_buy"])
+        elif val_metrics.get("accuracy") is not None:
+            accuracy = float(val_metrics["accuracy"])
+        elif latest_meta.get("accuracy") is not None:
+            accuracy = float(latest_meta["accuracy"])
+        else:
+            accuracy = 0.0
+
+        # A-10: grava arquivo versionado imutável antes de atualizar o manifesto JSON (zero torn reads no hot-reload)
+        versioned_champ_filename = f"live_champion_v{target_ver}_{clean_symbol}_{clean_tf}.joblib"
+        champ_model_path = self._safe_model_path(versioned_champ_filename)
         champ_meta_path = self.get_live_champion_meta_path(symbol, timeframe)
 
-        # Grava o modelo campeão primeiro, depois o manifesto JSON (evita torn reads)
         self._atomic_dump_joblib(model, champ_model_path)
+        champ_sha256 = self.file_sha256(champ_model_path)
 
         champ_meta: Dict[str, Any] = {
             "symbol": symbol,
             "timeframe": timeframe,
             "version": target_ver,
             "accuracy": accuracy,
+            "precision_buy": float(val_metrics["precision_buy"]) if val_metrics.get("precision_buy") is not None else None,
             "feature_cols": feature_cols,
             "feature_schema_hash": self.feature_schema_hash(feature_cols) if feature_cols else latest_meta.get("feature_schema_hash"),
-            "file": os.path.basename(champ_model_path),
+            "artifact_sha256": champ_sha256,
+            "file": versioned_champ_filename,
             "source_file": src_filename,
             "model_type": str(val_metrics.get("model_type", latest_meta.get("model_type", "ensemble"))),
             "validation": val_metrics,
             "promoted_at": utc_now_str(),
             "promoted_by": str(promoted_by or "manual"),
+            "forced": bool(force),
             "notes": str(notes or ""),
-            "saved_at": latest_meta.get("saved_at") or utc_now_str(),
+            "saved_at": utc_now_str(),
         }
         self._atomic_dump_json(champ_meta, champ_meta_path)
         logger.info(
@@ -444,31 +567,52 @@ class ModelPersistence:
         allow_fallback_to_latest: bool = True,
     ) -> Optional[Tuple[RandomForestClassifier, int, float, List[str]]]:
         """
-        Carrega o modelo Campeão explicitamente promovido para a Conta Real.
-        Se ainda não houver promoção explícita e `allow_fallback_to_latest=True`,
-        faz fallback seguro para o modelo mais recente validado em disco.
+        Carrega o modelo Campeão explicitamente promovido para a Conta Real,
+        exigindo obrigatoriamente verificação de integridade `artifact_sha256` (fail-closed).
         """
         meta = self.load_live_champion_metadata(symbol, timeframe)
-        champ_model_path = self.get_live_champion_model_path(symbol, timeframe)
-        if meta and os.path.exists(champ_model_path):
-            try:
-                features = list(meta.get("feature_cols", []))
-                expected_hash = meta.get("feature_schema_hash")
-                if expected_hash and features and self.feature_schema_hash(features) != expected_hash:
-                    logger.warning(f"Hash divergente no Campeão Live de {symbol} {timeframe}; ignorando.")
+        if meta:
+            referenced = str(meta.get("file") or "").strip()
+            champ_model_path = self.get_live_champion_model_path(symbol, timeframe)
+            if referenced:
+                try:
+                    cand = self._safe_model_path(referenced)
+                    if os.path.exists(cand):
+                        champ_model_path = cand
+                except ValueError:
+                    logger.error(f"Caminho inválido no manifesto do Campeão Live ('{referenced}'); bloqueado.")
                     return None
-                model = joblib.load(champ_model_path)
-                version = int(meta.get("version", 1))
-                acc = float(meta.get("accuracy", 0.5))
-                logger.info(
-                    f"💎 [CAMPEÃO LIVE CARREGADO] Modelo v{version} ({symbol} {timeframe}) "
-                    f"(Acurácia: {acc * 100:.2f}%, promovido em {meta.get('promoted_at')})"
-                )
-                return model, version, acc, features
-            except Exception as e:
-                logger.warning(f"Falha ao carregar Campeão Live ({symbol} {timeframe}): {e}")
-                if not allow_fallback_to_latest:
-                    return None
+            if os.path.exists(champ_model_path):
+                try:
+                    features = list(meta.get("feature_cols", []))
+                    expected_hash = meta.get("feature_schema_hash")
+                    if expected_hash and features and self.feature_schema_hash(features) != expected_hash:
+                        logger.warning(f"Hash divergente no Campeão Live de {symbol} {timeframe}; ignorando.")
+                        return None
+                    expected_sha = meta.get("artifact_sha256")
+                    if not expected_sha:
+                        logger.error(
+                            f"Campeão Live de {symbol} {timeframe} sem artifact_sha256 — carregamento bloqueado por segurança."
+                        )
+                        return None
+                    actual_sha = self.file_sha256(champ_model_path)
+                    if actual_sha != expected_sha:
+                        logger.error(
+                            f"Integridade SHA-256 violada no Campeão Live '{champ_model_path}' — bloqueado por segurança."
+                        )
+                        return None
+                    model = joblib.load(champ_model_path)
+                    version = int(meta.get("version", 1))
+                    acc = float(meta.get("accuracy", 0.0))
+                    logger.info(
+                        f"💎 [CAMPEÃO LIVE CARREGADO] Modelo v{version} ({symbol} {timeframe}) "
+                        f"(Precisão: {acc * 100:.2f}%, promovido em {meta.get('promoted_at')})"
+                    )
+                    return model, version, acc, features
+                except Exception as e:
+                    logger.warning(f"Falha ao carregar Campeão Live ({symbol} {timeframe}): {e}")
+                    if not allow_fallback_to_latest:
+                        return None
         if allow_fallback_to_latest:
             return self.load_latest_model(symbol, timeframe)
         return None
@@ -485,6 +629,7 @@ def promote_and_record_champion(
     notes: str = "",
     metrics: Optional[Dict[str, Any]] = None,
     fallback_accuracy: float = 0.0,
+    force: bool = False,
 ) -> Dict[str, Any]:
     """Promove o modelo para Campeão Live em disco e registra o evento no histórico SQLite."""
     champ_info = storage.promote_to_live(
@@ -493,16 +638,20 @@ def promote_and_record_champion(
         version=version,
         promoted_by=promoted_by,
         notes=notes,
+        force=force,
     )
     m = metrics if isinstance(metrics, dict) else (champ_info.get("validation") or {})
+    acc_val = champ_info.get("accuracy")
+    if acc_val is None:
+        acc_val = fallback_accuracy if fallback_accuracy is not None else m.get("precision_buy", 0.0)
     db.record_model_promotion(
         symbol=symbol,
         timeframe=timeframe,
         model_version=int(champ_info.get("version", version or 1)),
         model_type=str(champ_info.get("model_type", m.get("model_type", "ensemble"))),
-        accuracy=float(champ_info.get("accuracy", fallback_accuracy or m.get("precision_buy", 0.0))),
-        precision_buy=float(m.get("precision_buy", 0.0)),
-        profit_factor=float(m.get("profit_factor", 0.0)),
+        accuracy=float(acc_val),
+        precision_buy=float(m.get("precision_buy", 0.0) or 0.0),
+        profit_factor=float(m.get("profit_factor", 0.0) or 0.0),
         promoted_by=promoted_by,
         notes=notes,
     )

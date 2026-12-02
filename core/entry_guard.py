@@ -476,12 +476,12 @@ def compute_micro_bankroll_amount(
     reserve = max(0.0, _finite_float(safety_reserve_usdt) or 0.0)
     bal = _finite_float(free_usdt_balance)
 
-    if bal is None or bal <= 0.0:
+    if bal is None:
         fb = round(max(min_ord, min(max_amt, _finite_float(fallback_base_amount) or min_ord)), 2)
-        return fb, f"Base configurada (${fb:.2f} USDT)"
+        return fb, f"Base configurada (${fb:.2f} USD)"
 
-    if bal < min_ord:
-        return 0.0, f"Saldo USDT livre (${bal:.2f}) abaixo do mínimo Binance (${min_ord:.2f})"
+    if bal <= 0.0 or bal < min_ord:
+        return 0.0, f"Margem/saldo livre (${bal:.2f}) abaixo do mínimo operacional (${min_ord:.2f})"
 
     spendable = max(min_ord, bal - reserve) if bal >= (min_ord + reserve) else bal
     target = max(min_ord, bal * pct)

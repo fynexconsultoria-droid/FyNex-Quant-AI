@@ -1,7 +1,7 @@
 """
-Testes da Fase 1 (Segurança do dinheiro).
+Testes da Fase 1 (Segurança do dinheiro — portados para Exness MT5).
 Rodar com:  python -m pytest -q
-Nenhum teste acessa a rede: as chamadas à Binance são substituídas por mocks.
+Nenhum teste acessa a rede: as chamadas ao MT5 são substituídas por mocks.
 """
 import os
 import sys
@@ -11,7 +11,8 @@ import pytest
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, ROOT)
 
-import binance_client  # noqa: E402
+from core import mt5 as mt5_broker  # noqa: E402
+from core.mt5 import config as mt5_cfg  # noqa: E402
 import position_manager as pm  # noqa: E402
 from trading_bot import TradingDatabase  # noqa: E402
 
@@ -50,65 +51,35 @@ def trades(db):
         return [dict(r) for r in conn.execute("SELECT * FROM simulated_trades").fetchall()]
 
 
-# ------------------------------------------------- 1.1 modo x ambiente (C2)
-def test_testnet_mode_always_uses_sandbox():
-    assert binance_client.resolve_environment("testnet", True) is True
+# ------------------------------------------------- 1.1 modo x ambiente MT5 (C2)
+def test_mt5_demo_mode_never_routes_live_and_live_never_routes_demo(tmp_path):
+    demo_env = str(tmp_path / "demo.env")
+    mt5_cfg.save_mt5_config(
+        login="12345", password="SecretPassword123", server="Exness-MT5Trial",
+        is_demo=True, trading_mode="demo", env_path=demo_env,
+    )
+    assert mt5_broker.should_route_to_mt5(account_mode="demo", env_path=demo_env)[0] is True
+    assert mt5_broker.should_route_to_mt5(account_mode="live", env_path=demo_env)[0] is False
 
-
-def test_testnet_mode_with_production_keys_is_refused():
-    with pytest.raises(binance_client.EnvironmentConfigError):
-        binance_client.resolve_environment("testnet", False)
-
-
-def test_live_mode_with_testnet_keys_is_refused():
-    with pytest.raises(binance_client.EnvironmentConfigError):
-        binance_client.resolve_environment("live", True)
-
-
-def test_live_mode_uses_production_and_paper_uses_real_data():
-    assert binance_client.resolve_environment("live", False) is False
-    assert binance_client.resolve_environment("paper", True) is False
-
-
-def test_sandbox_exchange_points_to_testnet():
-    ex = binance_client.get_binance_exchange(testnet=True)
-    assert "testnet" in str(ex.urls["api"]["public"])
+    live_env = str(tmp_path / "live.env")
+    mt5_cfg.save_mt5_config(
+        login="67890", password="RealPassword123", server="Exness-MT5Real",
+        is_demo=False, trading_mode="live", env_path=live_env,
+    )
+    assert mt5_broker.should_route_to_mt5(account_mode="live", env_path=live_env)[0] is True
+    assert mt5_broker.should_route_to_mt5(account_mode="demo", env_path=live_env)[0] is False
 
 
 # ----------------------------------------------------- 1.7 validação .env (A6)
-def test_credential_with_newline_is_rejected():
-    with pytest.raises(ValueError):
-        binance_client.validate_api_credential("abcdefghijklmnop\nTRADING_MODE=live", "API Key")
-
-
-def test_save_config_rejects_injection_and_keeps_file(tmp_path, monkeypatch):
+def test_save_mt5_config_rejects_newline_injection_and_keeps_file(tmp_path):
     env = tmp_path / ".env"
     env.write_text("TRADING_MODE=paper\n", encoding="utf-8")
-    monkeypatch.setattr(binance_client, "ENV_PATH", str(env))
     with pytest.raises(ValueError):
-        binance_client.save_binance_config("A" * 20 + "\nTRADING_MODE=live", "", False, "paper", 50)
+        mt5_cfg.save_mt5_config(
+            login="12345", password="Secret\nTRADING_MODE=live",
+            server="Exness-MT5Trial", env_path=str(env),
+        )
     assert env.read_text(encoding="utf-8") == "TRADING_MODE=paper\n"
-
-
-def test_save_config_derives_environment_from_mode(tmp_path, monkeypatch):
-    env = tmp_path / ".env"
-    monkeypatch.setattr(binance_client, "ENV_PATH", str(env))
-    for var in ["BINANCE_API_KEY", "BINANCE_API_SECRET", "BINANCE_TESTNET", "TRADING_MODE"]:
-        monkeypatch.delenv(var, raising=False)
-    binance_client.save_binance_config("A" * 20, "B" * 20, False, "testnet", 50)
-    cfg = binance_client.load_binance_config()
-    assert cfg["trading_mode"] == "testnet" and cfg["testnet"] is True
-
-
-# ------------------------------------------------ 1.3 quantidade líquida (C4)
-def test_net_quantity_discounts_base_fee():
-    order = {"filled": 0.001, "fees": [{"currency": "BTC", "cost": 0.000001}, {"currency": "USDT", "cost": 0.05}]}
-    assert binance_client.net_filled_quantity(order, "BTC", 0.001) == pytest.approx(0.000999)
-
-
-def test_net_quantity_without_base_fee_is_gross():
-    order = {"filled": 0.001, "fees": [{"currency": "BNB", "cost": 0.0001}]}
-    assert binance_client.net_filled_quantity(order, "BTC", 0.001) == pytest.approx(0.001)
 
 
 # ----------------------------------------------------------- paper trading
@@ -137,68 +108,92 @@ def test_position_survives_restart(db, no_kill_switch):
     assert second.position.sl_price == pytest.approx(98_500.0)
 
 
-# ------------------------------------------------- 1.2 venda robusta (C3)
-def test_failed_sell_keeps_position_open_and_records_nothing(db, monkeypatch):
-    monkeypatch.setattr(binance_client, "execute_spot_sell_with_retry",
-                        lambda *a, **k: {"success": False, "message": "insufficient balance"})
-    manager = make_pm(db, mode="testnet")
-    manager.position = pm.Position("BTC/USDT", "1m", "testnet", 1, "2026-01-01 00:00:00",
-                                   100_000.0, 0.0005, "1", 98_500.0, 103_000.0)
-    manager.check_exits(98_000.0)
+# ------------------------------------------------- 1.2 fechamento robusto MT5 (C3)
+def test_failed_close_keeps_position_open_and_records_nothing(db, monkeypatch):
+    monkeypatch.setattr(
+        mt5_broker, "close_mt5_position",
+        lambda *a, **k: {"success": False, "message": "market closed"},
+    )
+    monkeypatch.setattr(
+        mt5_broker, "get_mt5_account_summary",
+        lambda *a, **k: {"connected": True, "positions_ok": True, "positions": [{"ticket": 1001}]},
+    )
+    manager = make_pm(db, mode="live")
+    manager.position = pm.Position("BTC/USDT", "1m", "live", 1, "2026-01-01 00:00:00",
+                                   100_000.0, 0.01, "MT5_1001", 98_500.0, 103_000.0)
+    assert manager.close("STOP_LOSS", 98_000.0) is False
     assert manager.in_position
     assert trades(db) == []
     assert manager.consecutive_sell_failures == 1
 
 
-def test_successful_sell_records_real_exit_price(db, monkeypatch):
-    monkeypatch.setattr(binance_client, "execute_spot_sell_with_retry",
-                        lambda *a, **k: {"success": True, "price": 98_400.0, "order_id": "S1", "quantity": 0.0005})
-    manager = make_pm(db, mode="testnet")
-    manager.position = pm.Position("BTC/USDT", "1m", "testnet", 1, "2026-01-01 00:00:00",
-                                   100_000.0, 0.0005, "1", 98_500.0, 103_000.0)
-    manager.check_exits(98_450.0)
+def test_successful_close_records_real_exit_price(db, monkeypatch):
+    monkeypatch.setattr(
+        mt5_broker, "close_mt5_position",
+        lambda *a, **k: {"success": True, "close_price": 98_400.0, "ticket": 1002},
+    )
+    manager = make_pm(db, mode="live")
+    manager.position = pm.Position("BTC/USDT", "1m", "live", 1, "2026-01-01 00:00:00",
+                                   100_000.0, 0.01, "MT5_1002", 98_500.0, 103_000.0)
+    assert manager.close("STOP_LOSS", 98_450.0) is True
     assert not manager.in_position
     t = trades(db)[0]
     assert t["exit_price"] == pytest.approx(98_400.0)
-    assert t["pnl_pct"] == pytest.approx(-1.6)  # calculado com o preço REAL de saída
+    assert t["pnl_pct"] == pytest.approx(-1.6)
 
 
-# ---------------------------------------------------------------- 1.5 OCO
-def test_oco_fill_is_recorded_as_exit(db, monkeypatch):
-    monkeypatch.setattr(binance_client, "get_oco_status", lambda *a, **k: {
-        "success": True, "list_status": "ALL_DONE", "filled": True,
-        "order_id": "TP1", "price": 103_000.0, "quantity": 0.0005, "reason": "TAKE_PROFIT"})
-    manager = make_pm(db, mode="testnet", use_oco=True)
-    manager.position = pm.Position("BTC/USDT", "1m", "testnet", 1, "2026-01-01 00:00:00",
-                                   100_000.0, 0.0005, "1", 98_500.0, 103_000.0, oco_list_id="77")
+# ---------------------------------------------------------------- 1.5 SL/TP nativo MT5
+def test_mt5_native_sl_tp_fill_is_recorded_as_exit(db, monkeypatch):
+    monkeypatch.setattr(
+        mt5_broker, "get_mt5_account_summary",
+        lambda *a, **k: {"connected": True, "positions_ok": True, "positions": []},
+    )
+    monkeypatch.setattr(
+        mt5_broker, "get_mt5_position_close_deal",
+        lambda ticket, **k: {"ticket": ticket, "exit_price": 103_000.0, "net_pnl_usd": 30.0, "reason": "MT5_TAKE_PROFIT"},
+    )
+    manager = make_pm(db, mode="live")
+    manager.position = pm.Position("BTC/USDT", "1m", "live", 1, "2026-01-01 00:00:00",
+                                   100_000.0, 0.01, "MT5_77", 98_500.0, 103_000.0)
     manager.check_exits(103_100.0)
     assert not manager.in_position
-    assert trades(db)[0]["reason"] == "TAKE_PROFIT"
+    assert trades(db)[0]["reason"] == "MT5_TAKE_PROFIT"
 
 
-def test_active_oco_prevents_bot_side_sell(db, monkeypatch):
-    monkeypatch.setattr(binance_client, "get_oco_status",
-                        lambda *a, **k: {"success": True, "list_status": "EXECUTING", "filled": False})
+def test_active_mt5_position_prevents_bot_side_wick_close(db, monkeypatch):
+    monkeypatch.setattr(
+        mt5_broker, "get_mt5_account_summary",
+        lambda *a, **k: {"connected": True, "positions_ok": True, "positions": [{"ticket": 77}]},
+    )
+    monkeypatch.setattr(
+        mt5_broker, "fetch_mt5_ticker",
+        lambda *a, **k: {"bid": 99_500.0, "ask": 99_505.0, "price": 99_500.0},
+    )
     called = []
-    monkeypatch.setattr(binance_client, "execute_spot_sell_with_retry", lambda *a, **k: called.append(1))
-    manager = make_pm(db, mode="testnet", use_oco=True)
-    manager.position = pm.Position("BTC/USDT", "1m", "testnet", 1, "2026-01-01 00:00:00",
-                                   100_000.0, 0.0005, "1", 98_500.0, 103_000.0, oco_list_id="77")
-    manager.check_exits(98_490.0)  # abaixo do SL, mas a OCO é a responsável
+    monkeypatch.setattr(mt5_broker, "close_mt5_position", lambda *a, **k: called.append(1))
+    manager = make_pm(db, mode="live")
+    manager.position = pm.Position("BTC/USDT", "1m", "live", 1, "2026-01-01 00:00:00",
+                                   100_000.0, 0.01, "MT5_77", 98_500.0, 103_000.0)
+    manager.check_exits(98_490.0, candle_low=98_000.0, candle_high=100_000.0)
     assert manager.in_position and called == []
 
 
-def test_restore_detects_oco_filled_while_offline(db, monkeypatch):
-    monkeypatch.setattr(binance_client, "get_oco_status", lambda *a, **k: {
-        "success": True, "list_status": "ALL_DONE", "filled": True,
-        "order_id": "SL1", "price": 98_400.0, "quantity": 0.0005, "reason": "STOP_LOSS"})
+def test_restore_detects_mt5_sl_filled_while_offline(db, monkeypatch):
+    monkeypatch.setattr(
+        mt5_broker, "get_mt5_account_summary",
+        lambda *a, **k: {"connected": True, "positions_ok": True, "positions": []},
+    )
+    monkeypatch.setattr(
+        mt5_broker, "get_mt5_position_close_deal",
+        lambda ticket, **k: {"ticket": ticket, "exit_price": 98_400.0, "net_pnl_usd": -16.0, "reason": "MT5_STOP_LOSS"},
+    )
     store = pm.PositionStore(db)
-    store.save(pm.Position("BTC/USDT", "1m", "testnet", 1, "2026-01-01 00:00:00",
-                           100_000.0, 0.0005, "1", 98_500.0, 103_000.0, oco_list_id="77"))
-    manager = make_pm(db, mode="testnet", use_oco=True)
+    store.save(pm.Position("BTC/USDT", "1m", "live", 1, "2026-01-01 00:00:00",
+                           100_000.0, 0.01, "MT5_77", 98_500.0, 103_000.0))
+    manager = make_pm(db, mode="live")
     manager.restore()
     assert not manager.in_position
-    assert trades(db)[0]["reason"] == "STOP_LOSS"
+    assert trades(db)[0]["reason"] == "MT5_STOP_LOSS"
 
 
 # ----------------------------------------------------- 1.8 limites de risco

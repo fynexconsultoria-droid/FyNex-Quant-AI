@@ -94,8 +94,8 @@ class TradingBotRunner:
         self._testnet_override = testnet
         self._account_override = normalize_account(account) if account else None
         self.account = self._account_override or ("live" if (trading_mode or "").lower() == "live" else "demo")
-        self.pid_path = get_account_pid_path(self._account_override) if self._account_override else PID_FILE_PATH
-        self.stop_path = get_account_stop_path(self._account_override) if self._account_override else STOP_SIGNAL_PATH
+        self.pid_path = get_account_pid_path(self.account)
+        self.stop_path = get_account_stop_path(self.account)
         self._loaded_champion_promoted_at: Optional[str] = None
 
         profile = get_strategy_profile(
@@ -172,10 +172,16 @@ class TradingBotRunner:
             final_mode = "live"
         elif self._account_override == "demo":
             cand = (self._trading_mode_override or "paper").lower()
+            if cand == "testnet":
+                cand = "demo"
             final_mode = cand if cand in ("paper", "demo") else "paper"
         else:
             final_mode = (self._trading_mode_override or mt5_cfg["trading_mode"]).lower()
+            if final_mode == "testnet":
+                final_mode = "demo"
         self.account = self._account_override or ("live" if final_mode == "live" else "demo")
+        self.pid_path = get_account_pid_path(self.account)
+        self.stop_path = get_account_stop_path(self.account)
         final_amount = (
             self._trade_amount_override
             if self._trade_amount_override is not None

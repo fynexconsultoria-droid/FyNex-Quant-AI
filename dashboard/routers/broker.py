@@ -7,12 +7,17 @@ de ordens em Forex, Criptomoedas, Metais Preciosos, Energia e Índices Globais.
 
 from __future__ import annotations
 
+import logging
+import os
 import re
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
 from core import mt5 as mt5_broker
+from core.database import TradingDatabase
+from core.logging_setup import BASE_DIR
+from core.trading.risk import RiskManager
 from dashboard.bot_controller import _check_is_bot_running, allow_forced_refresh
 from dashboard.schemas import (
     SYMBOL_PATTERN,
@@ -21,7 +26,9 @@ from dashboard.schemas import (
     BrokerTestPayload,
 )
 from dashboard.security import require_csrf
+from dashboard.services.runtime import get_db_path as _db_path
 
+logger = logging.getLogger("QuantTradingBot.BrokerAPI")
 router = APIRouter(tags=["broker"])
 _SYMBOL_RE = re.compile(SYMBOL_PATTERN)
 
@@ -65,6 +72,25 @@ def save_broker_config(payload: BrokerConfigPayload):
             "connected": False,
             "message": "Configurações salvas. Preencha Login, Senha e Servidor para conectar ao terminal MT5.",
         }
+        # C-01: Detecta e alerta/rejeita divergência entre is_demo salvo e o tipo REAL retornado pelo terminal MT5
+        if test_res.get("connected") and saved.get("is_demo", True) and test_res.get("account_type") == "REAL":
+            mt5_broker.save_mt5_config(
+                login=payload.login or "",
+                password="",
+                server=payload.server or "",
+                is_demo=False,
+                trading_mode="paper",
+                default_lot=payload.default_lot,
+                terminal_path=payload.terminal_path or "",
+                symbol_suffix=payload.symbol_suffix or "",
+            )
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Divergência de segurança detectada: a conta conectada no terminal MT5 é REAL, "
+                    "mas foi marcada como DEMO. Modo revertido para PAPER por segurança — corrija o ambiente."
+                ),
+            )
         running, _ = _check_is_bot_running()
         msg = "Configurações da Corretora MetaTrader 5 salvas com sucesso!"
         if running:
@@ -105,46 +131,108 @@ def get_broker_account():
     return mt5_broker.get_mt5_account_summary()
 
 
-def _ensure_broker_live_allowed() -> None:
-    """Bloqueia execução manual em Conta Real se a trava global LIVE_TRADING_ENABLED estiver desligada."""
+def _ensure_broker_live_allowed(*, allow_close: bool = False) -> dict:
+    """
+    Bloqueia execução manual na corretora MT5 quando:
+    - modo de operação está em `paper` (apenas para novas aberturas);
+    - kill-switch `STOP` existe (para novas aberturas);
+    - conta configurada ou conectada é Real e `LIVE_TRADING_ENABLED=False` ou
+      `FYNEX_ALLOW_DIRECT_LIVE_BROKER_API` não está explicitamente habilitado.
+    """
     cfg = mt5_broker.load_mt5_config()
-    if not cfg.get("is_demo", True):
+    mode = str(cfg.get("trading_mode", "paper") or "paper").strip().lower()
+    if not allow_close and mode == "paper":
+        raise HTTPException(
+            status_code=403,
+            detail="Execução bloqueada: corretora MT5 está em modo PAPER (simulação).",
+        )
+    if not allow_close and os.path.exists(os.path.join(BASE_DIR, "STOP")):
+        raise HTTPException(
+            status_code=403,
+            detail="Execução bloqueada: kill-switch STOP ativo na pasta do projeto.",
+        )
+    is_demo = bool(cfg.get("is_demo", True))
+    if not is_demo or mode == "live":
         import trading_bot
         if not getattr(trading_bot, "LIVE_TRADING_ENABLED", False):
             raise HTTPException(
                 status_code=403,
                 detail="Execução em Conta Real bloqueada pela trava de segurança global (LIVE_TRADING_ENABLED=False).",
             )
+        if not allow_close:
+            direct_live = os.environ.get("FYNEX_ALLOW_DIRECT_LIVE_BROKER_API", "false").strip().lower() in (
+                "1", "true", "yes", "on"
+            )
+            if not direct_live:
+                raise HTTPException(
+                    status_code=403,
+                    detail=(
+                        "Envio direto de ordens em Conta Real via /api/broker/order está desabilitado por segurança. "
+                        "Use a fila de aprovação da Conta Real ou habilite FYNEX_ALLOW_DIRECT_LIVE_BROKER_API=true."
+                    ),
+                )
+    return cfg
 
 
 @router.post("/api/broker/order", dependencies=[Depends(require_csrf)])
 def open_broker_order(payload: BrokerOrderPayload):
-    """Envia ordem a mercado (Forex, Cripto, Ouro, Índices) com SL/TP nativos na corretora MT5."""
-    _ensure_broker_live_allowed()
+    """Envia ordem a mercado com SL/TP nativos na corretora MT5 sob validação de risco e auditoria."""
+    cfg = _ensure_broker_live_allowed(allow_close=False)
     sym = (payload.symbol or "").strip().upper()
     if not _SYMBOL_RE.match(sym):
         raise HTTPException(status_code=400, detail=f"Símbolo inválido: '{sym}'.")
     side = (payload.side or "").strip().upper()
     if side not in ("BUY", "SELL"):
         raise HTTPException(status_code=400, detail="Direção inválida: use BUY ou SELL.")
+
+    lots_f = float(payload.lots)
+    if lots_f > 5.0:
+        raise HTTPException(status_code=400, detail="Volume máximo permitido por ordem manual via API é 5.0 lotes.")
+
+    # Aplica RiskManager (limite diário, contagem de trades e kill-switch) antes de rotear
+    mode = "live" if (not cfg.get("is_demo", True) or cfg.get("trading_mode") == "live") else "demo"
+    try:
+        db = TradingDatabase(db_path=_db_path())
+        risk = RiskManager(
+            db,
+            mode=mode,
+            max_daily_loss_usdt=float(cfg.get("max_daily_loss_usd", 20.0) or 20.0),
+            max_trades_per_day=int(cfg.get("max_trades_per_day", 10) or 10),
+            max_trade_amount_usdt=float(cfg.get("max_trade_amount_usd", 200.0) or 200.0),
+        )
+        est_amount = float(cfg.get("trade_amount_usd", 50.0) or 50.0)
+        allowed, reason = risk.can_open(est_amount)
+        if not allowed:
+            raise HTTPException(status_code=403, detail=f"Ordem bloqueada pela gestão de risco: {reason}")
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.warning(f"[BROKER API] Falha ao validar RiskManager: {exc}")
+        raise HTTPException(status_code=503, detail="Falha ao validar limites de risco antes da ordem.")
+
     res = mt5_broker.execute_mt5_market_order(
         symbol=sym,
         side=side,
-        volume_lots=float(payload.lots),
+        volume_lots=lots_f,
         sl_price=payload.sl_price,
         tp_price=payload.tp_price,
         comment=payload.comment or "FyNex Quant AI",
     )
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=res.get("message", "Falha ao enviar ordem MT5."))
+    logger.info(
+        f"[BROKER API AUDIT] Ordem {side} {lots_f} lote(s) em {sym} ({mode.upper()}) "
+        f"ticket={res.get('order_id')} @ {res.get('price')}"
+    )
     return res
 
 
 @router.post("/api/broker/close/{ticket}", dependencies=[Depends(require_csrf)])
-def close_broker_order(ticket: int):
+def close_broker_order(ticket: int = Path(..., ge=1)):
     """Encerra uma posição aberta na corretora MT5 pelo número do ticket."""
-    _ensure_broker_live_allowed()
+    _ensure_broker_live_allowed(allow_close=True)
     res = mt5_broker.close_mt5_position(ticket)
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=res.get("message", f"Falha ao encerrar posição #{ticket}."))
+    logger.info(f"[BROKER API AUDIT] Fechamento ticket={ticket} @ {res.get('close_price')}")
     return res

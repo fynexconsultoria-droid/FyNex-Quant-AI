@@ -503,7 +503,7 @@ export async function controlAccountBot(targetAccount) {
 
   if (!isOnline && acc === "live") {
     const ok = window.confirm(
-      "⚠️ ATENÇÃO — DINHEIRO REAL!\n\nDeseja iniciar o robô na CONTA REAL (Binance Spot Live) usando o Modelo Campeão promovido?"
+      "⚠️ ATENÇÃO — DINHEIRO REAL!\n\nDeseja iniciar o robô na CONTA REAL (Exness MetaTrader 5 Live) usando o Modelo Campeão promovido?"
     );
     if (!ok) return;
   }
@@ -513,7 +513,7 @@ export async function controlAccountBot(targetAccount) {
     if (isOnline) {
       res = await fetch(`/api/bot/stop?account=${acc}`, { method: "POST", headers: csrfHeaders() });
     } else {
-      const targetSymbol = isActiveForex() ? "BTC/USDT" : state.activeSymbol || "BTC/USDT";
+      const targetSymbol = state.activeSymbol || "AAPL/USD";
       const q = new URLSearchParams({
         symbol: targetSymbol,
         timeframe: state.activeTimeframe || "1h",

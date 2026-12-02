@@ -296,11 +296,16 @@ def evaluate_intermarket_and_policy(
         if vix >= 28.0:
             im_score -= 18.0
         if fg is not None:
-            fg_i = int(fg)
-            if fg_i <= 20:
-                im_score -= 10.0
-            elif 45 <= fg_i <= 72:
-                im_score += 8.0
+            try:
+                fg_f = float(fg)
+                fg_i = int(fg_f) if (fg_f == fg_f and abs(fg_f) < 1e9) else None
+            except (TypeError, ValueError):
+                fg_i = None
+            if fg_i is not None:
+                if fg_i <= 20:
+                    im_score -= 10.0
+                elif 45 <= fg_i <= 72:
+                    im_score += 8.0
         if fed_m > 0:
             pol_score += _clamp(fed_bias * 35.0, -35.0, 35.0)
         if reg_m > 0:

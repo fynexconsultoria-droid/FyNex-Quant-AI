@@ -490,6 +490,41 @@ class LiveOrderApprovalStore:
                     (now_iso, int(order_id)),
                 )
                 raise ValueError(f"Ordem #{order_id} expirou antes da aprovação.")
+            # A-02: Recupera propostas presas em EXECUTING há >5 min (ex.: crash do processo)
+            stale_cutoff = (datetime.now(timezone.utc) - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
+            stale_exec = conn.execute(
+                """
+                SELECT id, symbol, timeframe FROM live_order_approvals
+                WHERE status = 'EXECUTING' AND decided_at IS NOT NULL AND decided_at <= ?
+                """,
+                (stale_cutoff,),
+            ).fetchall()
+            for srow in stale_exec:
+                open_pos = conn.execute(
+                    "SELECT order_id, entry_price FROM open_positions WHERE symbol = ? AND timeframe = ? AND mode = 'live' LIMIT 1",
+                    (srow["symbol"], srow["timeframe"]),
+                ).fetchone()
+                if open_pos is not None:
+                    conn.execute(
+                        """
+                        UPDATE live_order_approvals
+                        SET status = 'EXECUTED', execution_order_id = ?, execution_price = ?,
+                            execution_error = 'Reconciliado após recuperação de EXECUTING'
+                        WHERE id = ?
+                        """,
+                        (str(open_pos["order_id"] or ""), float(open_pos["entry_price"] or 0.0), int(srow["id"])),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE live_order_approvals
+                        SET status = 'FAILED',
+                            execution_error = 'Timeout em EXECUTING (>5 min) — reconcilie no terminal MT5'
+                        WHERE id = ?
+                        """,
+                        (int(srow["id"]),),
+                    )
+
             in_flight = conn.execute(
                 """
                 SELECT id FROM live_order_approvals
@@ -571,6 +606,7 @@ class LiveOrderApprovalStore:
             except Exception:
                 ctx = {}
 
+            order_opened = False
             opened = pm.try_open(
                 exec_price,
                 int(proposal["model_version"]),
@@ -585,51 +621,101 @@ class LiveOrderApprovalStore:
                 raise RuntimeError(
                     "Ordem aprovada não pôde ser aberta na Exness MT5 (verifique margem, limites diários ou logs)."
                 )
+            order_opened = True
 
-            with self._connect(write_immediate=True) as conn:
-                conn.execute(
-                    """
-                    UPDATE live_order_approvals
-                    SET status = 'EXECUTED', execution_order_id = ?, execution_price = ?, execution_error = ''
-                    WHERE id = ?
-                    """,
-                    (str(pm.position.order_id or ""), float(pm.position.entry_price), int(order_id)),
+            res_dict: Dict[str, Any] = dict(proposal)
+            try:
+                with self._connect(write_immediate=True) as conn:
+                    conn.execute(
+                        """
+                        UPDATE live_order_approvals
+                        SET status = 'EXECUTED', execution_order_id = ?, execution_price = ?, execution_error = ''
+                        WHERE id = ?
+                        """,
+                        (str(pm.position.order_id or ""), float(pm.position.entry_price), int(order_id)),
+                    )
+                    updated = conn.execute("SELECT * FROM live_order_approvals WHERE id = ?", (int(order_id),)).fetchone()
+                if updated is not None:
+                    res_dict = dict(updated)
+            except Exception as db_upd_err:
+                logger.critical(
+                    f"🆘 [LIVE APPROVALS] Ordem #{order_id} ABERTA no MT5 ({pm.position.order_id}), "
+                    f"mas falhou ao marcar EXECUTED no SQLite: {db_upd_err}"
                 )
-                updated = conn.execute("SELECT * FROM live_order_approvals WHERE id = ?", (int(order_id),)).fetchone()
+                res_dict["status"] = "EXECUTED"
+                res_dict["execution_order_id"] = str(pm.position.order_id or "")
+                res_dict["execution_price"] = float(pm.position.entry_price)
 
-            res_dict = dict(updated)
             header_title = (
                 f"🚀 ORDEM REAL #{order_id} ABERTA AUTOMATICAMENTE (EXNESS MT5)!"
                 if str(decided_by) == "auto_live_engine"
                 else f"✅ ORDEM REAL #{order_id} APROVADA E EXECUTADA (EXNESS MT5)!"
             )
-            alerts.send_alert(
-                (
-                    f"{header_title}\n"
-                    f"Ativo: {proposal['symbol']} ({proposal['timeframe']})\n"
-                    f"Preço Executado: ${pm.position.entry_price:,.4f} | Lotes: {pm.position.quantity:.4f}\n"
-                    f"TP: ${pm.position.tp_price:,.4f} | SL: ${pm.position.sl_price:,.4f}\n"
-                    f"Order ID: {pm.position.order_id or 'N/A'}"
-                ),
-                level="LIVE_EXECUTED",
-            )
+            try:
+                alerts.send_alert(
+                    (
+                        f"{header_title}\n"
+                        f"Ativo: {proposal['symbol']} ({proposal['timeframe']})\n"
+                        f"Preço Executado: ${pm.position.entry_price:,.4f} | Lotes: {pm.position.quantity:.4f}\n"
+                        f"TP: ${pm.position.tp_price:,.4f} | SL: ${pm.position.sl_price:,.4f}\n"
+                        f"Order ID: {pm.position.order_id or 'N/A'}"
+                    ),
+                    level="LIVE_EXECUTED",
+                )
+            except Exception as alert_err:
+                logger.warning(f"⚠️ [LIVE APPROVALS] Ordem #{order_id} executada, mas falha ao enviar alerta: {alert_err}")
             return res_dict
 
         except Exception as exc:
             err_msg = scrub_secrets(str(exc), (mt5_cfg.get("password") or "",))[:300]
-            with self._connect(write_immediate=True) as conn:
-                conn.execute(
-                    "UPDATE live_order_approvals SET status = 'FAILED', execution_error = ? WHERE id = ?",
-                    (err_msg, int(order_id)),
-                )
+            if not locals().get("order_opened", False):
+                with self._connect(write_immediate=True) as conn:
+                    conn.execute(
+                        "UPDATE live_order_approvals SET status = 'FAILED', execution_error = ? WHERE id = ?",
+                        (err_msg, int(order_id)),
+                    )
             raise RuntimeError(f"Falha ao executar ordem real #{order_id}: {err_msg}") from exc
 
     def poll_telegram_admin_commands(self) -> List[Dict[str, Any]]:
         """
         Verifica comandos `/aprovar <id>`, `/rejeitar <id>` ou cliques nos botões inline
         enviados exclusivamente pelo `TELEGRAM_CHAT_ID` autorizado do administrador.
+        Usa lease inter-processo no SQLite e atualização monotônica de `telegram_last_update_id`.
         """
         db = TradingDatabase(db_path=self.db_path)
+        now_ts = datetime.now(timezone.utc).timestamp()
+        # Lease inter-processo (15s) para evitar concorrência entre Bot Live e Dashboard
+        try:
+            with self._connect(write_immediate=True) as conn:
+                lease_row = conn.execute(
+                    "SELECT value FROM account_settings WHERE key = 'telegram_poll_lease_until'"
+                ).fetchone()
+                lease_until = float(lease_row["value"]) if lease_row else 0.0
+                if lease_until > now_ts:
+                    return []
+                conn.execute(
+                    """
+                    INSERT INTO account_settings (key, value, updated_at)
+                    VALUES ('telegram_poll_lease_until', ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                    """,
+                    (f"{now_ts + 15.0:.3f}", utc_now_str()),
+                )
+        except Exception:
+            pass
+
+        try:
+            return self._poll_telegram_admin_commands_locked(db)
+        finally:
+            try:
+                with self._connect(write_immediate=True) as conn:
+                    conn.execute(
+                        "UPDATE account_settings SET value = '0' WHERE key = 'telegram_poll_lease_until'"
+                    )
+            except Exception:
+                pass
+
+    def _poll_telegram_admin_commands_locked(self, db: TradingDatabase) -> List[Dict[str, Any]]:
         raw_offset = db.get_account_setting("telegram_last_update_id", "0")
         try:
             offset = int(raw_offset) + 1 if int(raw_offset) > 0 else 0
@@ -705,5 +791,22 @@ class LiveOrderApprovalStore:
             send_telegram_message(reply)
 
         if max_update_id > 0:
-            db.set_account_setting("telegram_last_update_id", str(max_update_id))
+            # Atualização estritamente monotônica (nunca regride telegram_last_update_id)
+            with self._connect(write_immediate=True) as conn:
+                cur_row = conn.execute(
+                    "SELECT value FROM account_settings WHERE key = 'telegram_last_update_id'"
+                ).fetchone()
+                try:
+                    cur_val = int(cur_row["value"]) if cur_row else 0
+                except (TypeError, ValueError):
+                    cur_val = 0
+                new_val = max(cur_val, max_update_id)
+                conn.execute(
+                    """
+                    INSERT INTO account_settings (key, value, updated_at)
+                    VALUES ('telegram_last_update_id', ?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+                    """,
+                    (str(new_val), utc_now_str()),
+                )
         return actions

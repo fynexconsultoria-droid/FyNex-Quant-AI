@@ -128,15 +128,20 @@ def compute_macro_decision(snapshot: Dict[str, Any]) -> Dict[str, Any]:
 
     fg = snapshot.get("fear_greed_value")
     if fg is not None:
-        fg_int = int(fg)
-        if fg_int <= 22:
-            score -= 8.0
-            drivers.append(f"Medo Extremo ({fg_int})")
-        elif fg_int >= 82:
-            score -= 6.0
-            drivers.append(f"Ganância Extrema ({fg_int})")
-        elif 45 <= fg_int <= 70:
-            score += 5.0
+        try:
+            fg_f = float(fg)
+            fg_int = int(fg_f) if (fg_f == fg_f and abs(fg_f) < 1e9) else None
+        except (TypeError, ValueError):
+            fg_int = None
+        if fg_int is not None:
+            if fg_int <= 22:
+                score -= 8.0
+                drivers.append(f"Medo Extremo ({fg_int})")
+            elif fg_int >= 82:
+                score -= 6.0
+                drivers.append(f"Ganância Extrema ({fg_int})")
+            elif 45 <= fg_int <= 70:
+                score += 5.0
 
     macro_score = round(max(-100.0, min(100.0, score)), 1)
 
@@ -250,28 +255,46 @@ def build_live_pre_order_intelligence(
 
     risk_flags: List[str] = []
     block_flags: List[str] = []
+    side_u = str(side or "BUY").strip().upper()
+    is_defensive_asset = sym in ("XAU/USD", "XAG/USD", "USD/JPY", "USD/CHF", "USD/BRL")
 
-    if regime.upper() == "RISK-OFF SEVERO" or macro_score <= -45.0:
-        block_flags.append(f"Regime macro adverso ({regime}, score {macro_score:+.1f})")
+    # Pânico extremo de volatilidade (VIX >= 32) afeta liquidez/spreads em ambas as direções
     if vix_val >= 32.0:
         block_flags.append(f"VIX em pânico extremo ({vix_val:.1f})")
     elif vix_val >= 24.0:
         risk_flags.append(f"VIX elevado ({vix_val:.1f}, {vix_chg:+.1f}%)")
-    if sp_chg <= -2.5 or (sp_chg <= -1.8 and ndx_chg <= -2.2):
-        block_flags.append(f"Queda severa em Wall Street (S&P {sp_chg:+.2f}%, Nasdaq {ndx_chg:+.2f}%)")
-    elif sp_chg <= -1.0 or ndx_chg <= -1.3:
-        risk_flags.append(f"Pressão nas bolsas EUA (S&P {sp_chg:+.2f}%, Nasdaq {ndx_chg:+.2f}%)")
-    if war_m >= 3:
-        risk_flags.append(f"Tensão geopolítica em destaque ({war_m} manchetes)")
-    if neg_headlines >= 3:
-        risk_flags.append(f"Fluxo de notícias predominantemente negativo ({neg_headlines}/{len(selected_headlines)})")
-    if dxy_chg >= 0.65:
-        risk_flags.append(f"Dólar DXY em alta forte ({dxy_chg:+.2f}%)")
+
+    if side_u == "SELL":
+        # A-15: Em ordens SELL, forte rali RISK-ON das bolsas atua CONTRA a venda
+        if macro_score >= 45.0:
+            block_flags.append(f"Regime RISK-ON forte contra venda ({regime}, score {macro_score:+.1f})")
+        elif macro_score >= 25.0:
+            risk_flags.append(f"Ambiente pró-risco contra venda (score {macro_score:+.1f})")
+        if sp_chg >= 2.2 or (sp_chg >= 1.5 and ndx_chg >= 2.0):
+            block_flags.append(f"Rali forte em Wall Street contra venda (S&P {sp_chg:+.2f}%, Nasdaq {ndx_chg:+.2f}%)")
+        elif sp_chg >= 1.0 or ndx_chg >= 1.3:
+            risk_flags.append(f"Pressão compradora nas bolsas EUA (S&P {sp_chg:+.2f}%, Nasdaq {ndx_chg:+.2f}%)")
+        if dxy_chg <= -0.65 and not is_defensive_asset:
+            risk_flags.append(f"Dólar DXY em queda forte ({dxy_chg:+.2f}%) apoiando ativos de risco")
+    else:
+        if not is_defensive_asset:
+            if regime.upper() == "RISK-OFF SEVERO" or macro_score <= -45.0:
+                block_flags.append(f"Regime macro adverso ({regime}, score {macro_score:+.1f})")
+            if sp_chg <= -2.5 or (sp_chg <= -1.8 and ndx_chg <= -2.2):
+                block_flags.append(f"Queda severa em Wall Street (S&P {sp_chg:+.2f}%, Nasdaq {ndx_chg:+.2f}%)")
+            elif sp_chg <= -1.0 or ndx_chg <= -1.3:
+                risk_flags.append(f"Pressão nas bolsas EUA (S&P {sp_chg:+.2f}%, Nasdaq {ndx_chg:+.2f}%)")
+            if dxy_chg >= 0.65:
+                risk_flags.append(f"Dólar DXY em alta forte ({dxy_chg:+.2f}%)")
+        if war_m >= 3 and not is_defensive_asset:
+            risk_flags.append(f"Tensão geopolítica em destaque ({war_m} manchetes)")
+        if neg_headlines >= 3 and not is_defensive_asset:
+            risk_flags.append(f"Fluxo de notícias predominantemente negativo ({neg_headlines}/{len(selected_headlines)})")
 
     if block_flags:
         verdict = "BLOQUEADO_RISCO"
         verdict_badge = "🔴 ALERTA / RISCO ELEVADO"
-    elif risk_flags or regime.upper() == "CAUTELA MACRO":
+    elif risk_flags or (side_u == "BUY" and not is_defensive_asset and regime.upper() == "CAUTELA MACRO"):
         verdict = "CAUTELA"
         verdict_badge = "🟡 CAUTELA (REVISAR)"
     else:

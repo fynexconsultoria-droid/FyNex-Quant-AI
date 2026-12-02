@@ -636,7 +636,9 @@ class StockAITrader:
                         or live_quote.get("price")
                     )
                 else:
-                    price = float(opp["close"])
+                    # M-12: Nunca abre posição com fechamento defasado (`opp["close"]`) sem cotação ao vivo fresca
+                    logger.warning(f"🏛️ [AÇÕES IA] Cotação ao vivo indisponível para {sym} — entrada abortada por segurança.")
+                    continue
                 atr_pct = float(opp["atr_pct"])
 
                 is_swing_only = opp.get("primary_tf") == "1d"
@@ -650,11 +652,6 @@ class StockAITrader:
                     sl_price = round(price * (1.0 + sl_dist), decimals)
                     tp_price = round(price * (1.0 - tp_dist), decimals)
 
-                quote_for_open = live_quote if (live_quote and (live_quote.get("ask") or live_quote.get("price"))) else {
-                    "price": price,
-                    "bid": price,
-                    "ask": price,
-                }
                 try:
                     pos = self.store.open_position(
                         symbol=sym,
@@ -663,7 +660,8 @@ class StockAITrader:
                         leverage=lev,
                         sl_price=sl_price,
                         tp_price=tp_price,
-                        quote_override=quote_for_open,
+                        quote_override=live_quote,
+                        route_mt5=True,
                     )
                     open_stocks.append(pos)
                     last_action = {

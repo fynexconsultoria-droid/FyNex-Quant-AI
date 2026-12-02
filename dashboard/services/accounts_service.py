@@ -346,7 +346,8 @@ def update_account_policy_service(
                         fallback_accuracy=0.5,
                     )
                     synced_version = d_ver
-                except Exception:
+                except Exception as sync_err:
+                    logger.warning(f"[ACCOUNTS] Auto-promoção imediata rejeitada pelo gate: {sync_err}")
                     synced_version = None
 
     demo_always = db.is_demo_always_on_enabled()

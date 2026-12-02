@@ -48,6 +48,65 @@ def should_route_to_mt5(
 
 _MT5_LOCK = threading.Lock()
 _MT5_HEALTH_CACHE: TTLCache[str, Dict[str, Any]] = TTLCache(max_size=4, default_ttl=8.0)
+_MT5_SYMBOLS_CACHE: TTLCache[str, List[str]] = TTLCache(max_size=4, default_ttl=300.0)
+
+
+def _is_stop_killswitch_active() -> bool:
+    """Retorna True se o arquivo kill-switch `STOP` existir na raiz do projeto."""
+    try:
+        from core.logging_setup import BASE_DIR
+        return os.path.exists(os.path.join(BASE_DIR, "STOP"))
+    except Exception:
+        return os.path.exists("STOP")
+
+
+def _check_live_safety_guard(
+    mt5: Any,
+    cfg: Dict[str, Any],
+    *,
+    allow_close_on_stop: bool = False,
+) -> Tuple[bool, str]:
+    """
+    Defesa em profundidade sob `_MT5_LOCK`: valida o `trade_mode` REAL retornado pelo terminal MT5.
+    Impede execução em conta REAL quando:
+    - a configuração local exige conta Demo (`is_demo=True`),
+    - a trava global `LIVE_TRADING_ENABLED` está desligada, ou
+    - o kill-switch `STOP` está ativo (para novas entradas).
+    """
+    info = mt5.account_info() if hasattr(mt5, "account_info") else None
+    if info is None:
+        return False, "Nenhuma conta MT5 logada no terminal."
+
+    if hasattr(mt5, "terminal_info"):
+        ti = mt5.terminal_info()
+        if ti is None or not bool(getattr(ti, "connected", False)):
+            return False, "Terminal MetaTrader 5 desconectado da corretora."
+
+    real_const = getattr(mt5, "ACCOUNT_TRADE_MODE_REAL", 2)
+    is_real_terminal = getattr(info, "trade_mode", None) == real_const
+    if is_real_terminal:
+        if bool(cfg.get("is_demo", True)):
+            return (
+                False,
+                "BLOQUEIO DE SEGURANÇA: Terminal MT5 conectado em conta REAL, mas a configuração está em modo DEMO.",
+            )
+        live_enabled = False
+        try:
+            import trading_bot
+            live_enabled = bool(getattr(trading_bot, "LIVE_TRADING_ENABLED", False))
+        except Exception:
+            live_enabled = False
+        if not live_enabled:
+            return (
+                False,
+                "BLOQUEIO DE SEGURANÇA: Conta REAL MT5 bloqueada porque LIVE_TRADING_ENABLED=False.",
+            )
+        if not allow_close_on_stop and _is_stop_killswitch_active():
+            return (
+                False,
+                "BLOQUEIO DE SEGURANÇA: Kill-switch STOP ativo — novas entradas em conta REAL bloqueadas.",
+            )
+    return True, "OK"
 
 _TF_ATTR_MAP: Dict[str, str] = {
     "1m": "TIMEFRAME_M1",
@@ -111,6 +170,12 @@ def _ensure_initialized(
         kwargs["server"] = str(server)
 
     ok = mt5.initialize(**kwargs) if kwargs else mt5.initialize()
+    if not ok and hasattr(mt5, "shutdown"):
+        try:
+            mt5.shutdown()
+        except Exception:
+            pass
+        ok = mt5.initialize(**kwargs) if kwargs else mt5.initialize()
     if not ok:
         err = mt5.last_error() if hasattr(mt5, "last_error") else ("?", "Falha ao inicializar MT5")
         return False, (
@@ -129,6 +194,10 @@ def _ensure_initialized(
             if not logged:
                 err = mt5.last_error() if hasattr(mt5, "last_error") else ("?", "Falha de login")
                 return False, f"Login recusado pela corretora MT5 ({err}). Confira número da conta, senha e servidor."
+    if hasattr(mt5, "terminal_info"):
+        ti_after = mt5.terminal_info()
+        if ti_after is None or not bool(getattr(ti_after, "connected", False)):
+            return False, "Terminal MetaTrader 5 inicializado, mas sem conexão ativa com o servidor da corretora."
     return True, "OK"
 
 
@@ -217,7 +286,17 @@ def test_mt5_connection(
                 "latency_ms": latency_ms,
                 "message": "Terminal MT5 abriu, mas nenhuma conta está logada. Faça login na sua conta Demo ou Real.",
             }
-        syms = mt5.symbols_get() or []
+        if hasattr(mt5, "terminal_info"):
+            ti = mt5.terminal_info()
+            if ti is None or not bool(getattr(ti, "connected", False)):
+                return {
+                    "success": False,
+                    "connected": False,
+                    "package_installed": True,
+                    "latency_ms": latency_ms,
+                    "message": "Terminal MT5 offline (sem conexão com o servidor da corretora).",
+                }
+        syms = _available_symbol_names(mt5, force_refresh=True)
         acc_type = _account_type_label(mt5, getattr(info, "trade_mode", 0))
         res = {
             "success": True,
@@ -273,9 +352,82 @@ def get_mt5_health(ttl_seconds: float = 8.0, env_path: Optional[str] = None) -> 
     return res
 
 
-def _available_symbol_names(mt5: Any) -> List[str]:
+def _available_symbol_names(mt5: Any, *, force_refresh: bool = False) -> List[str]:
+    cache_key = str(id(mt5))
+    if not force_refresh:
+        hit, cached = _MT5_SYMBOLS_CACHE.get(cache_key)
+        if hit and cached is not None:
+            return list(cached)
     syms = mt5.symbols_get() or []
-    return [str(getattr(s, "name", "")) for s in syms if getattr(s, "name", "")]
+    names = [str(getattr(s, "name", "")) for s in syms if getattr(s, "name", "")]
+    if names:
+        _MT5_SYMBOLS_CACHE.set(cache_key, names)
+    return names
+
+
+def get_mt5_symbol_spec(symbol: str, env_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Retorna especificações reais do instrumento na corretora MT5 (`contract_size`, `volume_min/max/step`, `digits`)."""
+    cfg = load_mt5_config(env_path=env_path)
+    with _MT5_LOCK:
+        mt5, _ = connect_mt5(env_path=env_path)
+        if mt5 is None:
+            return None
+        mt5_sym = resolve_mt5_symbol(symbol, _available_symbol_names(mt5), suffix=cfg["symbol_suffix"])
+        if not mt5.symbol_select(mt5_sym, True):
+            return None
+        info = mt5.symbol_info(mt5_sym)
+        if info is None:
+            return None
+        tick = mt5.symbol_info_tick(mt5_sym)
+        return {
+            "symbol": symbol,
+            "mt5_symbol": mt5_sym,
+            "trade_contract_size": float(getattr(info, "trade_contract_size", 0.0) or 0.0),
+            "volume_min": float(getattr(info, "volume_min", 0.01) or 0.01),
+            "volume_max": float(getattr(info, "volume_max", 100.0) or 100.0),
+            "volume_step": float(getattr(info, "volume_step", 0.01) or 0.01),
+            "digits": int(getattr(info, "digits", 5) or 5),
+            "point": float(getattr(info, "point", 0.0) or 0.0),
+            "trade_stops_level": int(getattr(info, "trade_stops_level", 0) or 0),
+            "trade_mode": getattr(info, "trade_mode", None),
+            "trade_tick_value": float(getattr(info, "trade_tick_value", 0.0) or 0.0),
+            "trade_tick_size": float(getattr(info, "trade_tick_size", 0.0) or 0.0),
+            "bid": float(getattr(tick, "bid", 0.0) or 0.0) if tick is not None else 0.0,
+            "ask": float(getattr(tick, "ask", 0.0) or 0.0) if tick is not None else 0.0,
+        }
+
+
+def calc_mt5_margin(
+    symbol: str,
+    side: str,
+    volume_lots: float,
+    price: float,
+    env_path: Optional[str] = None,
+) -> Optional[float]:
+    """Consulta a margem real exigida pela corretora via `mt5.order_calc_margin()`."""
+    cfg = load_mt5_config(env_path=env_path)
+    with _MT5_LOCK:
+        mt5, _ = connect_mt5(env_path=env_path)
+        if mt5 is None or not hasattr(mt5, "order_calc_margin"):
+            return None
+        mt5_sym = resolve_mt5_symbol(symbol, _available_symbol_names(mt5), suffix=cfg["symbol_suffix"])
+        mt5.symbol_select(mt5_sym, True)
+        order_type = (
+            getattr(mt5, "ORDER_TYPE_BUY", 0)
+            if (side or "BUY").strip().upper() == "BUY"
+            else getattr(mt5, "ORDER_TYPE_SELL", 1)
+        )
+        try:
+            margin = mt5.order_calc_margin(order_type, mt5_sym, float(volume_lots), float(price))
+        except Exception:
+            return None
+        if margin is None:
+            return None
+        try:
+            m_f = float(margin)
+            return m_f if (math.isfinite(m_f) and m_f >= 0.0) else None
+        except (TypeError, ValueError):
+            return None
 
 
 def fetch_mt5_ticker(symbol: str, env_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -341,6 +493,26 @@ def fetch_mt5_candles(
         return out
 
 
+def _format_mt5_positions(mt5: Any, raw: Any) -> List[Dict[str, Any]]:
+    buy_type = getattr(mt5, "POSITION_TYPE_BUY", 0)
+    positions: List[Dict[str, Any]] = []
+    for p in (raw or []):
+        positions.append({
+            "ticket": int(getattr(p, "ticket", 0)),
+            "symbol": str(getattr(p, "symbol", "")),
+            "side": "BUY" if getattr(p, "type", 0) == buy_type else "SELL",
+            "lots": float(getattr(p, "volume", 0.0)),
+            "entry_price": float(getattr(p, "price_open", 0.0)),
+            "current_price": float(getattr(p, "price_current", 0.0)),
+            "sl_price": float(getattr(p, "sl", 0.0)) or None,
+            "tp_price": float(getattr(p, "tp", 0.0)) or None,
+            "profit_usd": round(float(getattr(p, "profit", 0.0)), 2),
+            "swap_usd": round(float(getattr(p, "swap", 0.0)), 2),
+            "comment": str(getattr(p, "comment", "")),
+        })
+    return positions
+
+
 def list_mt5_open_positions(symbol: Optional[str] = None, env_path: Optional[str] = None) -> List[Dict[str, Any]]:
     """Lista posições abertas na conta MT5 conectada."""
     cfg = load_mt5_config(env_path=env_path)
@@ -350,35 +522,151 @@ def list_mt5_open_positions(symbol: Optional[str] = None, env_path: Optional[str
             return []
         if symbol:
             mt5_sym = resolve_mt5_symbol(symbol, _available_symbol_names(mt5), suffix=cfg["symbol_suffix"])
-            raw = mt5.positions_get(symbol=mt5_sym) or []
+            raw = mt5.positions_get(symbol=mt5_sym)
         else:
-            raw = mt5.positions_get() or []
-        buy_type = getattr(mt5, "POSITION_TYPE_BUY", 0)
-        positions: List[Dict[str, Any]] = []
-        for p in raw:
-            positions.append({
-                "ticket": int(getattr(p, "ticket", 0)),
-                "symbol": str(getattr(p, "symbol", "")),
-                "side": "BUY" if getattr(p, "type", 0) == buy_type else "SELL",
-                "lots": float(getattr(p, "volume", 0.0)),
-                "entry_price": float(getattr(p, "price_open", 0.0)),
-                "current_price": float(getattr(p, "price_current", 0.0)),
-                "sl_price": float(getattr(p, "sl", 0.0)) or None,
-                "tp_price": float(getattr(p, "tp", 0.0)) or None,
-                "profit_usd": round(float(getattr(p, "profit", 0.0)), 2),
-                "swap_usd": round(float(getattr(p, "swap", 0.0)), 2),
-                "comment": str(getattr(p, "comment", "")),
-            })
-        return positions
+            raw = mt5.positions_get()
+        if raw is None:
+            return []
+        return _format_mt5_positions(mt5, raw)
+
+
+def get_mt5_position_close_deal(ticket: int, env_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """
+    Consulta `mt5.history_deals_get(position=ticket)` para confirmar o encerramento real
+    de uma posição e extrair preço de saída e PnL líquido (`profit + swap + commission`).
+    Retorna None se o terminal não suportar histórico ou se não houver deal de saída confirmado.
+    """
+    with _MT5_LOCK:
+        mt5, _ = connect_mt5(env_path=env_path)
+        if mt5 is None or not hasattr(mt5, "history_deals_get"):
+            return None
+        try:
+            deals = mt5.history_deals_get(position=int(ticket))
+        except Exception:
+            return None
+        if not deals:
+            return None
+        out_entries = {
+            getattr(mt5, "DEAL_ENTRY_OUT", 1),
+            getattr(mt5, "DEAL_ENTRY_INOUT", 2),
+            getattr(mt5, "DEAL_ENTRY_OUT_BY", 3),
+        }
+        closing_deals = [d for d in deals if getattr(d, "entry", None) in out_entries]
+        if not closing_deals:
+            return None
+        total_vol = 0.0
+        weighted_price = 0.0
+        net_profit = 0.0
+        for d in closing_deals:
+            vol = float(getattr(d, "volume", 0.0) or 0.0)
+            px = float(getattr(d, "price", 0.0) or 0.0)
+            if vol > 0 and px > 0:
+                total_vol += vol
+                weighted_price += vol * px
+            net_profit += (
+                float(getattr(d, "profit", 0.0) or 0.0)
+                + float(getattr(d, "swap", 0.0) or 0.0)
+                + float(getattr(d, "commission", 0.0) or 0.0)
+                + float(getattr(d, "fee", 0.0) or 0.0)
+            )
+        last_d = closing_deals[-1]
+        exit_px = (weighted_price / total_vol) if total_vol > 0 else float(getattr(last_d, "price", 0.0) or 0.0)
+        reason_code = getattr(last_d, "reason", None)
+        sl_reason = getattr(mt5, "DEAL_REASON_SL", 4)
+        tp_reason = getattr(mt5, "DEAL_REASON_TP", 5)
+        so_reason = getattr(mt5, "DEAL_REASON_SO", 6)
+        if reason_code == tp_reason:
+            reason_label = "MT5_TAKE_PROFIT"
+        elif reason_code == sl_reason:
+            reason_label = "MT5_STOP_LOSS"
+        elif reason_code == so_reason:
+            reason_label = "MT5_STOP_OUT"
+        else:
+            reason_label = "MT5_NATIVE_EXIT"
+        return {
+            "ticket": int(ticket),
+            "exit_price": exit_px,
+            "volume": total_vol,
+            "net_pnl_usd": round(net_profit, 2),
+            "reason": reason_label,
+            "deal_id": str(getattr(last_d, "ticket", "")),
+        }
 
 
 def get_mt5_account_summary(env_path: Optional[str] = None) -> Dict[str, Any]:
-    """Retorna snapshot completo da conta MT5 (saldo, equity, margem e posições abertas)."""
-    conn_info = test_mt5_connection(env_path=env_path)
-    if not conn_info.get("success"):
-        return {**conn_info, "positions": []}
-    positions = list_mt5_open_positions(env_path=env_path)
-    return {**conn_info, "positions": positions, "open_positions_count": len(positions)}
+    """
+    Retorna snapshot completo e atômico (sob um único `_MT5_LOCK`) da conta MT5.
+    Distingue explicitamente `positions_get() is None` (erro de IPC → `positions_ok=False`)
+    de `positions_get() == ()` (zero posições abertas → `positions_ok=True`).
+    """
+    t0 = time.perf_counter()
+    with _MT5_LOCK:
+        mt5, err = connect_mt5(env_path=env_path)
+        latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        if mt5 is None:
+            return {
+                "success": False,
+                "connected": False,
+                "positions_ok": False,
+                "package_installed": is_mt5_package_available(),
+                "latency_ms": latency_ms,
+                "message": err or "Terminal MetaTrader 5 indisponível.",
+                "positions": [],
+                "open_positions_count": 0,
+            }
+        info = mt5.account_info()
+        if info is None:
+            return {
+                "success": False,
+                "connected": False,
+                "positions_ok": False,
+                "package_installed": True,
+                "latency_ms": latency_ms,
+                "message": "Terminal MT5 sem conta logada.",
+                "positions": [],
+                "open_positions_count": 0,
+            }
+        if hasattr(mt5, "terminal_info"):
+            ti = mt5.terminal_info()
+            if ti is None or not bool(getattr(ti, "connected", False)):
+                return {
+                    "success": False,
+                    "connected": False,
+                    "positions_ok": False,
+                    "package_installed": True,
+                    "latency_ms": latency_ms,
+                    "message": "Terminal MT5 desconectado do servidor da corretora.",
+                    "positions": [],
+                    "open_positions_count": 0,
+                }
+        raw_pos = mt5.positions_get()
+        positions_ok = raw_pos is not None
+        positions = _format_mt5_positions(mt5, raw_pos) if positions_ok else []
+        acc_type = _account_type_label(mt5, getattr(info, "trade_mode", 0))
+        return {
+            "success": True,
+            "connected": True,
+            "positions_ok": positions_ok,
+            "package_installed": True,
+            "latency_ms": latency_ms,
+            "broker": str(getattr(info, "company", "") or "MetaTrader 5"),
+            "server": str(getattr(info, "server", "") or ""),
+            "login": int(getattr(info, "login", 0) or 0),
+            "account_name": str(getattr(info, "name", "") or ""),
+            "account_type": acc_type,
+            "is_demo": acc_type != "REAL",
+            "currency": str(getattr(info, "currency", "USD") or "USD"),
+            "balance": round(float(getattr(info, "balance", 0.0) or 0.0), 2),
+            "equity": round(float(getattr(info, "equity", 0.0) or 0.0), 2),
+            "free_margin": round(float(getattr(info, "margin_free", 0.0) or 0.0), 2),
+            "margin": round(float(getattr(info, "margin", 0.0) or 0.0), 2),
+            "margin_level": round(float(getattr(info, "margin_level", 0.0) or 0.0), 1),
+            "leverage": int(getattr(info, "leverage", 0) or 0),
+            "trade_allowed": bool(getattr(info, "trade_allowed", True)),
+            "positions": positions,
+            "open_positions_count": len(positions),
+            "floating_pnl_usd": round(sum(float(p["profit_usd"]) + float(p["swap_usd"]) for p in positions), 2),
+        }
 
 
 def _pick_filling_mode(mt5: Any, sym_info: Any) -> int:
@@ -424,10 +712,18 @@ _MAX_SPREAD_PCT_BY_CATEGORY: Dict[str, float] = {
 
 
 def check_mt5_spread_safety(symbol: str, bid: float, ask: float) -> Tuple[bool, float, float]:
-    """Valida se o spread em tempo real `(ask - bid) / ask` está dentro do limite seguro para a categoria do ativo."""
-    if not (bid > 0 and ask > 0 and ask >= bid):
-        return True, 0.0, 0.40
-    spread_pct = ((ask - bid) / ask) * 100.0
+    """
+    Valida de forma fail-closed se o spread `(ask - bid) / ask` está dentro do limite seguro.
+    Book cruzado (`ask < bid`), valores não finitos ou <= 0 são rejeitados.
+    """
+    try:
+        bid_f = float(bid)
+        ask_f = float(ask)
+    except (TypeError, ValueError):
+        return False, 0.0, 0.40
+    if not (math.isfinite(bid_f) and math.isfinite(ask_f) and bid_f > 0.0 and ask_f > 0.0 and ask_f >= bid_f):
+        return False, 0.0, 0.40
+    spread_pct = ((ask_f - bid_f) / ask_f) * 100.0
     try:
         from core.markets.catalog import MARKET_INSTRUMENTS
 
@@ -451,7 +747,7 @@ def execute_mt5_market_order(
     enforce_spread_guard: bool = True,
     env_path: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Envia ordem a mercado na corretora MT5 com SL/TP nativos (Forex, Cripto, Metais, Índices)."""
+    """Envia ordem a mercado na corretora MT5 com SL/TP nativos e defesa em profundidade contra conta Real."""
     side_u = (side or "BUY").strip().upper()
     if side_u not in ("BUY", "SELL"):
         return {"success": False, "message": f"Lado inválido: {side}"}
@@ -462,6 +758,11 @@ def execute_mt5_market_order(
         if mt5 is None:
             return {"success": False, "message": err or "MT5 indisponível."}
 
+        safe_ok, safe_msg = _check_live_safety_guard(mt5, cfg, allow_close_on_stop=False)
+        if not safe_ok:
+            logger.critical(f"   🛑 {safe_msg}")
+            return {"success": False, "message": safe_msg}
+
         mt5_sym = resolve_mt5_symbol(symbol, _available_symbol_names(mt5), suffix=cfg["symbol_suffix"])
         if not mt5.symbol_select(mt5_sym, True):
             return {"success": False, "message": f"Ativo '{mt5_sym}' ({symbol}) não encontrado na corretora MT5."}
@@ -470,6 +771,31 @@ def execute_mt5_market_order(
         tick = mt5.symbol_info_tick(mt5_sym)
         if sym_info is None or tick is None:
             return {"success": False, "message": f"Sem cotação ao vivo para '{mt5_sym}' na corretora MT5."}
+
+        sym_trade_mode = getattr(sym_info, "trade_mode", None)
+        mode_disabled = getattr(mt5, "SYMBOL_TRADE_MODE_DISABLED", 0)
+        mode_closeonly = getattr(mt5, "SYMBOL_TRADE_MODE_CLOSEONLY", 3)
+        mode_longonly = getattr(mt5, "SYMBOL_TRADE_MODE_LONGONLY", 1)
+        mode_shortonly = getattr(mt5, "SYMBOL_TRADE_MODE_SHORTONLY", 2)
+        if sym_trade_mode in (mode_disabled, mode_closeonly):
+            return {
+                "success": False,
+                "message": f"Mercado fechado ou somente fechamento para '{mt5_sym}' (trade_mode={sym_trade_mode}).",
+            }
+        if sym_trade_mode == mode_longonly and side_u == "SELL":
+            return {"success": False, "message": f"Ativo '{mt5_sym}' aceita somente compras (LONGONLY)."}
+        if sym_trade_mode == mode_shortonly and side_u == "BUY":
+            return {"success": False, "message": f"Ativo '{mt5_sym}' aceita somente vendas (SHORTONLY)."}
+
+        tick_time = float(getattr(tick, "time", 0) or 0)
+        if tick_time > 0:
+            # Permite tolerância de fuso do servidor MT5 (até 6h), bloqueando ticks claramente obsoletos (>12h, ex.: fim de semana)
+            age_sec = abs(time.time() - tick_time)
+            if age_sec > 43200:
+                return {
+                    "success": False,
+                    "message": f"Cotação obsoleta para '{mt5_sym}' (idade {int(age_sec)}s) — mercado possivelmente fechado.",
+                }
 
         vol_min = float(getattr(sym_info, "volume_min", 0.01) or 0.01)
         vol_max = float(getattr(sym_info, "volume_max", 100.0) or 100.0)
@@ -493,14 +819,14 @@ def execute_mt5_market_order(
         price = tick_ask if side_u == "BUY" else tick_bid
         if not (price == price and price > 0 and price < float("inf")):
             return {"success": False, "message": f"Cotação inválida (price={price}) para '{mt5_sym}' — mercado possivelmente fechado."}
-        if enforce_spread_guard and tick_bid > 0 and tick_ask > 0:
+        if enforce_spread_guard:
             spread_ok, spread_pct, max_spread_pct = check_mt5_spread_safety(symbol, tick_bid, tick_ask)
             if not spread_ok:
                 return {
                     "success": False,
                     "message": (
-                        f"Spread anormal em '{mt5_sym}' ({spread_pct:.3f}% > máx {max_spread_pct:.2f}%) "
-                        "— entrada bloqueada por proteção contra liquidez baixa/rolagem."
+                        f"Spread inválido/anormal em '{mt5_sym}' (bid={tick_bid}, ask={tick_ask}, "
+                        f"spread={spread_pct:.3f}% > máx {max_spread_pct:.2f}%) — entrada bloqueada."
                     ),
                 }
         digits = int(getattr(sym_info, "digits", 5) or 5)
@@ -563,13 +889,20 @@ def execute_mt5_market_order(
 
 def close_mt5_position(ticket: int, env_path: Optional[str] = None) -> Dict[str, Any]:
     """Fecha uma posição aberta na corretora MT5 pelo número do ticket."""
+    cfg = load_mt5_config(env_path=env_path)
     with _MT5_LOCK:
         mt5, err = connect_mt5(env_path=env_path)
         if mt5 is None:
             return {"success": False, "message": err or "MT5 indisponível."}
+        safe_ok, safe_msg = _check_live_safety_guard(mt5, cfg, allow_close_on_stop=True)
+        if not safe_ok:
+            logger.critical(f"   🛑 {safe_msg}")
+            return {"success": False, "message": safe_msg}
         raw = mt5.positions_get(ticket=int(ticket))
+        if raw is None:
+            return {"success": False, "ipc_error": True, "message": f"Erro de comunicação IPC ao consultar posição #{ticket}."}
         if not raw:
-            return {"success": False, "message": f"Posição MT5 #{ticket} não encontrada."}
+            return {"success": False, "not_found": True, "message": f"Posição MT5 #{ticket} não encontrada."}
         pos = raw[0]
         mt5_sym = str(getattr(pos, "symbol", ""))
         vol = float(getattr(pos, "volume", 0.0))
@@ -605,9 +938,20 @@ def close_mt5_position(ticket: int, env_path: Optional[str] = None) -> Dict[str,
         retcode = getattr(result, "retcode", -1) if result is not None else -1
         if result is None or retcode not in (done_code, partial_code):
             return {"success": False, "retcode": retcode, "message": f"Falha ao fechar posição #{ticket} (retcode={retcode})."}
+        is_partial = bool(retcode == partial_code)
+        closed_vol = float(getattr(result, "volume", vol) or vol)
+        remaining_vol = 0.0
+        if is_partial:
+            rem_raw = mt5.positions_get(ticket=int(ticket))
+            if rem_raw:
+                remaining_vol = float(getattr(rem_raw[0], "volume", 0.0) or 0.0)
+            else:
+                remaining_vol = max(0.0, round(vol - closed_vol, 6))
         return {
             "success": True,
-            "partial": bool(retcode == partial_code),
+            "partial": is_partial,
+            "closed_volume": closed_vol,
+            "remaining_volume": remaining_vol,
             "ticket": int(ticket),
             "symbol": mt5_sym,
             "close_price": float(getattr(result, "price", price) or price),
@@ -623,10 +967,15 @@ def modify_mt5_position_sl_tp(
     env_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Atualiza Stop Loss / Take Profit nativos de uma posição aberta no MT5 (Breakeven / Trailing)."""
+    cfg = load_mt5_config(env_path=env_path)
     with _MT5_LOCK:
         mt5, err = connect_mt5(env_path=env_path)
         if mt5 is None:
             return {"success": False, "message": err or "MT5 indisponível."}
+        safe_ok, safe_msg = _check_live_safety_guard(mt5, cfg, allow_close_on_stop=True)
+        if not safe_ok:
+            logger.critical(f"   🛑 {safe_msg}")
+            return {"success": False, "message": safe_msg}
         raw = mt5.positions_get(ticket=int(ticket))
         if not raw:
             return {"success": False, "message": f"Posição MT5 #{ticket} não encontrada."}
@@ -646,6 +995,21 @@ def modify_mt5_position_sl_tp(
             if (tp_price is not None and math.isfinite(float(tp_price)) and float(tp_price) > 0)
             else float(getattr(pos, "tp", 0.0) or 0.0)
         )
+        # Respeita trade_stops_level da corretora para evitar spam de INVALID_STOPS
+        stops_level = int(getattr(sym_info, "trade_stops_level", 0) or 0) if sym_info is not None else 0
+        point = float(getattr(sym_info, "point", 0.0) or 0.0) if sym_info is not None else 0.0
+        if stops_level > 0 and point > 0 and new_sl > 0:
+            tick = mt5.symbol_info_tick(mt5_sym)
+            if tick is not None:
+                buy_type = getattr(mt5, "POSITION_TYPE_BUY", 0)
+                is_buy = getattr(pos, "type", 0) == buy_type
+                ref_px = float(getattr(tick, "bid", 0.0) if is_buy else getattr(tick, "ask", 0.0))
+                min_dist = stops_level * point
+                if ref_px > 0 and abs(ref_px - new_sl) < min_dist:
+                    return {
+                        "success": False,
+                        "message": f"SL ({new_sl}) abaixo da distância mínima ({stops_level} pts) de {mt5_sym}.",
+                    }
         request = {
             "action": getattr(mt5, "TRADE_ACTION_SLTP", 6),
             "position": int(ticket),

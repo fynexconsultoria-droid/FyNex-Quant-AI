@@ -506,8 +506,11 @@ class ForexAITrader:
         if now_dt_utc.tzinfo is None:
             now_dt_utc = now_dt_utc.replace(tzinfo=timezone.utc)
         with _FOREX_CYCLE_LOCK:
-            snap_latest = self.store.get_account_snapshot()
-            open_forex_latest = [p for p in snap_latest.get("open_positions", []) if p.get("category") != "crypto"]
+            snap_latest = self.store.get_account_snapshot(read_only=True)
+            open_forex_latest = [
+                p for p in snap_latest.get("open_positions", [])
+                if p.get("category") not in ("crypto", "stocks")
+            ]
             recent_xtb_trades = snap_latest.get("recent_trades", [])
             open_syms = {p["symbol"] for p in open_forex_latest}
             open_usd_biases = {
@@ -574,6 +577,26 @@ class ForexAITrader:
                         logger.debug(f"[COPILOTO XTB] Falha ao gravar sinal para {sym}: {cop_err}")
 
                     if open_forex_count < self.max_open_forex_positions and sym not in open_syms:
+                        # A-14: Prefere cotação MT5 real quando roteando para Exness MT5 para SL/TP coerentes
+                        exec_quote = q
+                        try:
+                            from core import mt5 as mt5_broker
+
+                            route_demo, _ = mt5_broker.should_route_to_mt5(account_mode="demo")
+                            if route_demo:
+                                mt5_tick = mt5_broker.fetch_mt5_ticker(sym)
+                                if mt5_tick and float(mt5_tick.get("price") or 0.0) > 0:
+                                    exec_quote = mt5_tick
+                                    mt5_ref = float((mt5_tick.get("ask") if best["side"] == "BUY" else mt5_tick.get("bid")) or mt5_tick.get("price") or 0.0)
+                                    if mt5_ref > 0 and math.isfinite(mt5_ref):
+                                        if best["side"] == "BUY":
+                                            tp_price = round(mt5_ref * (1.0 + tp_pct), decimals)
+                                            sl_price = round(mt5_ref * (1.0 - sl_pct), decimals)
+                                        else:
+                                            tp_price = round(mt5_ref * (1.0 - tp_pct), decimals)
+                                            sl_price = round(mt5_ref * (1.0 + sl_pct), decimals)
+                        except Exception:
+                            pass
                         try:
                             pos = self.store.open_position(
                                 symbol=sym,
@@ -582,7 +605,8 @@ class ForexAITrader:
                                 leverage=eff_lev,
                                 sl_price=sl_price,
                                 tp_price=tp_price,
-                                quote_override=q,
+                                quote_override=exec_quote,
+                                route_mt5=True,
                             )
                         except Exception as open_err:
                             logger.warning(f"💱 [FOREX IA] Falha ao abrir posição {sym}: {open_err}")
@@ -595,35 +619,10 @@ class ForexAITrader:
                         open_syms.add(sym)
                         if cand_usd_bias:
                             open_usd_biases.add(cand_usd_bias)
-                        mt5_tag = ""
-                        try:
-                            from core import mt5 as mt5_broker
-
-                            route_mt5_demo, mt5_cfg = mt5_broker.should_route_to_mt5(account_mode="demo")
-                            if route_mt5_demo:
-                                mt5_lot = float(mt5_cfg.get("default_lot", safe_lot))
-                                mt5_res = mt5_broker.execute_mt5_market_order(
-                                    symbol=sym,
-                                    side=best["side"],
-                                    volume_lots=mt5_lot,
-                                    sl_price=sl_price,
-                                    tp_price=tp_price,
-                                    comment="FyNex Forex AI",
-                                )
-                                if mt5_res.get("success"):
-                                    raw_tid = str(mt5_res.get("order_id") or "0")
-                                    tid = int(raw_tid) if raw_tid.isdigit() else 0
-                                    if tid > 0:
-                                        self.store.attach_mt5_ticket(int(pos["id"]), tid)
-                                        pos["mt5_ticket"] = tid
-                                    mt5_tag = f" | 🌐 MT5 #{mt5_res['order_id']}"
-                                else:
-                                    logger.warning(f"💱 [MT5 DEMO] {sym} não espelhado no MT5: {mt5_res.get('message')}")
-                        except Exception as mt5_fx_err:
-                            logger.debug(f"[MT5 DEMO] Erro ao espelhar Forex {sym}: {mt5_fx_err}")
+                        mt5_tag = f" | 🌐 MT5 #{pos['mt5_ticket']}" if int(pos.get("mt5_ticket") or 0) > 0 else ""
                         last_action = (
                             f"Ordem {pos['side']} {pos['lots']} lote(s) em {sym} @ {pos['entry_price']} "
-                            f"(Score {best['score']:.0f}/100 | TP {tp_price} | SL {sl_price}){mt5_tag}"
+                            f"(Score {best['score']:.0f}/100 | TP {pos.get('tp_price', tp_price)} | SL {pos.get('sl_price', sl_price)}){mt5_tag}"
                         )
                         logger.info(f"💱🚀 [FOREX IA ENTRADA] {last_action} | Motivos: {best['reason']}")
                         break

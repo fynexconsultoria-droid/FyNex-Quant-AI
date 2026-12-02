@@ -17,7 +17,6 @@ import os
 import sys
 from datetime import datetime, timedelta, timezone
 
-import ccxt
 import numpy as np
 import pandas as pd
 import pytest
@@ -29,7 +28,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 import alerts  # noqa: E402
-import binance_client  # noqa: E402
+from core import mt5 as mt5_broker  # noqa: E402
 import position_manager as pm  # noqa: E402
 import strategy_config  # noqa: E402
 import supervisor  # noqa: E402
@@ -178,37 +177,26 @@ def test_check_exits_ignores_pre_entry_open_candle_wick(tmp_path):
     assert mgr.in_position is True
 
 
-# 4. Binance: PENDING preservado em timeout ambíguo (C8) e 451 preserva endpoints privados (A2)
-def test_binance_451_mirror_preserves_private_urls_and_ambiguous_buy_keeps_pending(tmp_path, monkeypatch):
-    class FakeEx:
-        apiKey = "TESTKEY1234567890"
-        urls = {
-            "api": {
-                "public": "https://api.binance.com/api/v3",
-                "private": "https://api.binance.com/api/v3",
-                "sapi": "https://api.binance.com/sapi/v1",
-            }
-        }
-
-    ex = FakeEx()
-    binance_client._apply_mirror_to_exchange(ex, binance_client.BINANCE_PUBLIC_FALLBACK_MIRROR)
-    assert ex.urls["api"]["public"].startswith("https://data-api.binance.vision")
-    assert ex.urls["api"]["private"].startswith("https://api.binance.com")
-    assert ex.urls["api"]["sapi"].startswith("https://api.binance.com")
-
-    db = tb.TradingDatabase(db_path=str(tmp_path / "ambig.db"))
+# 4. MT5: Reconciliação segura em desconexão mantém posição intacta (C8/C-04)
+def test_mt5_restore_keeps_position_on_offline_terminal(tmp_path, monkeypatch):
+    db = tb.TradingDatabase(db_path=str(tmp_path / "mt5_offline.db"))
     mgr = pm.PositionManager(
-        db, ex, mode="testnet", symbol="BTC/USDT", timeframe="1h",
+        db, None, mode="live", symbol="BTC/USDT", timeframe="1h",
         stop_loss_pct=0.01, take_profit_pct=0.02, trade_amount_usdt=50.0, use_exchange_oco=False,
     )
-    monkeypatch.setattr(binance_client, "get_asset_balances", lambda *a, **k: (0.0, 0.0, 0.0))
-    monkeypatch.setattr(
-        binance_client, "execute_spot_buy",
-        lambda *a, **k: {"success": False, "ambiguous_network": True, "message": "timeout"},
+    pos = pm.Position(
+        symbol="BTC/USDT", timeframe="1h", mode="live", model_version=1,
+        entry_time="2026-11-23 10:00:00", entry_price=90000.0, quantity=0.01,
+        order_id="MT5_555001", sl_price=89100.0, tp_price=91800.0, status="OPEN",
     )
-    assert mgr.try_open(100_000.0, 1, 0.70) is False
-    saved = mgr.store.load("BTC/USDT", "1h", "testnet")
-    assert saved is not None and saved.status == "PENDING"
+    mgr.store.save(pos)
+    monkeypatch.setattr(
+        mt5_broker, "get_mt5_account_summary",
+        lambda *a, **k: {"connected": False, "positions_ok": False, "positions": []},
+    )
+    mgr.restore()
+    assert mgr.in_position is True
+    assert mgr.store.load("BTC/USDT", "1h", "live") is not None
 
 
 # 5. XTB / Forex: Escala COPPER 2204x (C9), fechamento atômico (C10), NaN rejeitado (A10), DST (A11)
@@ -304,42 +292,39 @@ def test_strategy_breakeven_save_candles_calibrator_and_supervisor(tmp_path, mon
     assert len(calls) == 1
 
 
-# 8. Regressões adicionais da revisão de diff
-def test_pending_restore_keeps_record_on_network_error_and_clears_on_order_not_found(tmp_path, monkeypatch):
-    db = tb.TradingDatabase(db_path=str(tmp_path / "pending_reconcile.db"))
-
-    class NetFailEx:
-        urls = {"api": {"public": "https://testnet.binance.vision/api/v3"}}
-        def load_markets(self):
-            return {"BTC/USDT": {"id": "BTCUSDT"}}
-        def privateGetOrder(self, params):
-            raise ccxt.NetworkError("timeout")
-
-    class NotFoundEx(NetFailEx):
-        def privateGetOrder(self, params):
-            raise ccxt.OrderNotFound("order does not exist -2013")
-
+# 8. Regressões adicionais: MT5 IPC error mantém posição, reconciliação confirmada limpa
+def test_mt5_restore_keeps_on_ipc_error_and_reconciles_on_confirmed_exit(tmp_path, monkeypatch):
+    db = tb.TradingDatabase(db_path=str(tmp_path / "mt5_reconcile.db"))
     mgr = pm.PositionManager(
-        db, NetFailEx(), mode="testnet", symbol="BTC/USDT", timeframe="1h",
+        db, None, mode="live", symbol="BTC/USDT", timeframe="1h",
         stop_loss_pct=0.01, take_profit_pct=0.02, trade_amount_usdt=50.0, use_exchange_oco=False,
     )
-    pending = pm.Position(
-        symbol="BTC/USDT", timeframe="1h", mode="testnet", model_version=1,
-        entry_time="2026-11-23 10:00:00", entry_price=90000.0, quantity=0.001,
-        order_id="fynexb_test_123", sl_price=89100.0, tp_price=91800.0, status="PENDING",
+    pos = pm.Position(
+        symbol="BTC/USDT", timeframe="1h", mode="live", model_version=1,
+        entry_time="2026-11-23 10:00:00", entry_price=90000.0, quantity=0.01,
+        order_id="MT5_555002", sl_price=89100.0, tp_price=91800.0, status="OPEN",
     )
-    mgr.store.save(pending)
-    monkeypatch.setattr(binance_client.time, "sleep", lambda *_: None)
+    mgr.store.save(pos)
 
-    # Erro de rede transitório -> mantém PENDING intacto
+    # Erro de IPC (positions_ok=False) -> mantém posição intacta
+    monkeypatch.setattr(
+        mt5_broker, "get_mt5_account_summary",
+        lambda *a, **k: {"connected": True, "positions_ok": False, "positions": []},
+    )
     mgr.restore()
-    still_pending = mgr.store.load("BTC/USDT", "1h", "testnet")
-    assert still_pending is not None and still_pending.status == "PENDING"
+    assert mgr.store.load("BTC/USDT", "1h", "live") is not None
 
-    # OrderNotFound definitivo -> limpa PENDING com segurança
-    mgr.exchange = NotFoundEx()
+    # Confirmado encerrado (positions_ok=True, ticket ausente + deal de saída) -> registra saída
+    monkeypatch.setattr(
+        mt5_broker, "get_mt5_account_summary",
+        lambda *a, **k: {"connected": True, "positions_ok": True, "positions": []},
+    )
+    monkeypatch.setattr(
+        mt5_broker, "get_mt5_position_close_deal",
+        lambda ticket, **k: {"ticket": ticket, "exit_price": 91800.0, "net_pnl_usd": 18.0, "reason": "MT5_TAKE_PROFIT"},
+    )
     mgr.restore()
-    assert mgr.store.load("BTC/USDT", "1h", "testnet") is None
+    assert mgr.store.load("BTC/USDT", "1h", "live") is None
 
 
 def test_forex_ai_trader_scans_second_pair_when_top_pair_already_open(tmp_path, monkeypatch):

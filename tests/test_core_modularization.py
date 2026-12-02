@@ -7,9 +7,9 @@ import json
 import numpy as np
 import pandas as pd
 
-from core import macro_intelligence, news_feed
+from core import macro_intelligence, mt5, news_feed
 from core.error_learning.profile import build_adaptive_profile, deduplicate_postmortem_rows
-from core.exchange import execution, oco
+from core.mt5 import client as mt5_client
 from core.ml.labeling import create_target, create_target_for_profile
 from strategy_config import get_strategy_profile
 
@@ -97,7 +97,7 @@ def test_error_learning_profile_pure_helpers():
     assert "SL_TOO_TIGHT" in profile["recurring_causes"]
 
 
-def test_exchange_oco_module_reexported():
-    assert execution.place_protective_oco is oco.place_protective_oco
-    assert execution.get_oco_status is oco.get_oco_status
-    assert execution.cancel_oco is oco.cancel_oco
+def test_mt5_module_reexported():
+    assert mt5.execute_mt5_market_order is mt5_client.execute_mt5_market_order
+    assert mt5.close_mt5_position is mt5_client.close_mt5_position
+    assert mt5.modify_mt5_position_sl_tp is mt5_client.modify_mt5_position_sl_tp

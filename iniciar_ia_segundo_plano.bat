@@ -26,18 +26,19 @@ if exist ".venv\Scripts\python.exe" (
 )
 
 if exist "bot.stop" del /f /q "bot.stop" >nul 2>&1
+if exist "bot_demo.stop" del /f /q "bot_demo.stop" >nul 2>&1
 
-"%PY_EXE%" -c "import sys,trading_bot as tb; pid=tb.get_running_bot_pid(); (print(f'[AVISO] O robô já está rodando (PID {pid}).'), sys.exit(1)) if pid else sys.exit(0)"
+"%PY_EXE%" -c "import sys,trading_bot as tb; from core.logging_setup import get_account_pid_path; pids=[p for p in (tb.get_running_bot_pid(), tb.get_running_bot_pid(pid_path=get_account_pid_path('demo'))) if p]; (print(f'[AVISO] O robô Demo já está rodando (PID {pids[0]}).'), sys.exit(1)) if pids else sys.exit(0)"
 if %ERRORLEVEL% NEQ 0 (
     pause
     exit /b 1
 )
 
 echo O robô continuará aprendendo e operando mesmo se você fechar esta janela.
-echo Todos os registros são salvos em 'logs\trading_bot.log' e 'trading_data.db'.
+echo Todos os registros são salvos em 'logs\trading_bot_demo.log' e 'trading_data.db'.
 echo.
 
-start "" "%PYW_EXE%" supervisor.py --timeframe 1h
+start "" "%PYW_EXE%" supervisor.py --account demo --timeframe 1h
 if %ERRORLEVEL% NEQ 0 (
     echo [ERRO] Falha ao iniciar o processo em segundo plano.
     pause

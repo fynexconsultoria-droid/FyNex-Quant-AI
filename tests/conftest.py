@@ -19,10 +19,30 @@ import alerts  # noqa: E402
 
 @pytest.fixture(autouse=True)
 def isolate_alerts_and_logs(monkeypatch, tmp_path):
-    # Desliga credenciais reais de Telegram e WhatsApp para todos os testes (nenhuma requisição externa)
+    # Desliga credenciais reais de Telegram, WhatsApp e MT5 para todos os testes (nenhuma requisição externa)
+    iso_env = str(tmp_path / ".env.pytest_isolated")
     monkeypatch.setattr(alerts, "_load_telegram_credentials", lambda *a, **k: ("", ""))
-    monkeypatch.setattr(alerts, "ENV_PATH", str(tmp_path / ".env.pytest_isolated"))
-    for env_key in ("WHATSAPP_PHONE", "WHATSAPP_CALLMEBOT_APIKEY", "WHATSAPP_ENABLED", "WHATSAPP_DAILY_REPORT_HOUR"):
+    monkeypatch.setattr(alerts, "ENV_PATH", iso_env)
+    try:
+        from core.notifications import telegram as tg_mod
+        from core.notifications import whatsapp as wa_mod
+        monkeypatch.setattr(tg_mod, "ENV_PATH", iso_env)
+        monkeypatch.setattr(wa_mod, "ENV_PATH", iso_env)
+    except Exception:
+        pass
+    for env_key in (
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_CHAT_ID",
+        "WHATSAPP_PHONE",
+        "WHATSAPP_CALLMEBOT_APIKEY",
+        "WHATSAPP_ENABLED",
+        "WHATSAPP_DAILY_REPORT_HOUR",
+        "MT5_LOGIN",
+        "MT5_PASSWORD",
+        "MT5_SERVER",
+        "LIVE_AUTO_EXECUTE",
+        "FYNEX_ALLOW_DIRECT_LIVE_BROKER_API",
+    ):
         monkeypatch.delenv(env_key, raising=False)
     yield
     # Remove eventuais file handlers temporários adicionados por testes
