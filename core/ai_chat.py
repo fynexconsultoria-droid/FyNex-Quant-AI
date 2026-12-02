@@ -265,7 +265,25 @@ def answer_ai_chat(
     bs = summary["bot_state"]
 
     # Detecta intenção da pergunta com fronteiras de palavra e prioridade para temas específicos
-    if any(re.search(rf"\b{p}\b", norm) for p in ("meta", "metas", "objetivo", "objetivos", "motivacao", "lateralizacao", "regime", "fase", "fases")):
+    if any(re.search(rf"\b{p}\b", norm) for p in ("microcaixa", "microbanca", "dobrar", "200", "dobra")):
+        intent = "micro_bankroll"
+        from core.trading.micro_bankroll import MicroBankrollManager
+
+        plan = MicroBankrollManager(db_path=db_path).get_plan_status()
+        st = plan["stage"]
+        compat = ", ".join(plan["compatible_symbols"][:8]) or "Use conta Exness Standard Cent"
+        reply = (
+            f"💰 **Gestão de Micro-Caixa — Projeto Dobra ({plan['config']['target_multiplier']:.1f}×)**\n\n"
+            f"• Capital Atual / Alvo: **R$ {plan['current_equity_brl']:.2f}** → **R$ {plan['target_equity_brl']:.2f}** "
+            f"(`{plan['progress_pct']:.1f}%` | ~`${plan['current_equity_usd']:.2f}` → `${plan['target_equity_usd']:.2f} USD`)\n"
+            f"• Fase Ativa: **{st['name']}** ({st['summary']})\n"
+            f"• Risco por Trade: **{plan['risk_per_trade_pct']:.1f}%** (`R$ {plan['risk_per_trade_brl']:.2f}` / `${plan['risk_per_trade_usd']:.2f}`) | "
+            f"Stop Diário: **R$ {plan['daily_loss_limit_brl']:.2f}** | R:R mín.: **{st['min_rr']:.1f}:1**\n"
+            f"• Piso Protegido: **R$ {plan['protected_floor_brl']:.2f}** | Estimativa p/ dobrar: **~{plan['estimated_net_wins_to_double']} acertos líquidos**\n"
+            f"• Ativos compatíveis ({plan['config']['account_type'].upper()}): `{compat}`\n"
+            f"• 💡 {plan['broker_tip']}"
+        )
+    elif any(re.search(rf"\b{p}\b", norm) for p in ("meta", "metas", "objetivo", "objetivos", "motivacao", "lateralizacao", "regime", "fase", "fases")):
         intent = "goals_and_regime"
         from core.intelligence.ai_goals import AIGoalsStore, evaluate_goal_posture
         from dashboard.training_jobs import get_evolution_curriculum_status

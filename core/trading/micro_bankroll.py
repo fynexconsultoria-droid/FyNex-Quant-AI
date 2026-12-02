@@ -1,0 +1,504 @@
+"""
+Motor de Gestão de Micro-Caixa — Projeto Dobra (R$ 200 → R$ 400 • 2×)
+=====================================================================
+Protege bancas pequenas contra liquidação prematura e aplica juros compostos
+em 4 fases progressivas até dobrar o capital (2×), com:
+- Dimensionamento real por Risco até o Stop Loss (nunca arrisca a banca inteira em 1 trade)
+- Escada de 4 Fases (Sobrevivência → Tração → Aceleração → Blindagem Final)
+- Piso de Lucro Protegido (High-Water Floor) e Circuit Breaker Diário (-5%/-6%)
+- Verificação de compatibilidade do lote mínimo (`volume_min`) por ativo
+  (diferenciando conta Exness Standard USD vs Exness Standard Cent USC)
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Dict, List, Optional, Tuple
+
+from core.database import TradingDatabase
+from core.logging_setup import DEFAULT_DB_PATH
+from core.markets.catalog import MARKET_INSTRUMENTS
+
+DEFAULT_MICRO_INITIAL_BRL = 200.0
+DEFAULT_MICRO_TARGET_MULT = 2.0
+DEFAULT_USD_BRL_RATE = 5.70
+
+# Escada progressiva de 4 fases para dobrar o capital com sobrevivência máxima
+MICRO_STAGES: Tuple[Dict[str, Any], ...] = (
+    {
+        "stage": 1,
+        "code": "SURVIVAL_BUILD",
+        "name": "Fase 1 — Sobrevivência & Base",
+        "min_progress": 0.0,
+        "max_progress": 25.0,
+        "risk_per_trade_pct": 2.5,
+        "max_daily_loss_pct": 5.0,
+        "max_positions": 1,
+        "min_rr": 1.8,
+        "min_score_bonus": 2.0,
+        "floor_mult": 0.80,  # alerta crítico se cair -20%
+        "summary": "Foco absoluto em sobrevivência: 1 posição por vez, risco 2,5%/trade e R:R >= 1.8:1.",
+    },
+    {
+        "stage": 2,
+        "code": "COMPOUND_TRACTION",
+        "name": "Fase 2 — Tração & Juros Compostos",
+        "min_progress": 25.0,
+        "max_progress": 60.0,
+        "risk_per_trade_pct": 3.0,
+        "max_daily_loss_pct": 6.0,
+        "max_positions": 1,
+        "min_rr": 1.6,
+        "min_score_bonus": 0.0,
+        "floor_mult": 1.05,  # protege o capital inicial (+5% acima da base!)
+        "summary": "Juros compostos ativos sobre o lucro acumulado, com piso de proteção acima dos R$ 200.",
+    },
+    {
+        "stage": 3,
+        "code": "CONTROLLED_SCALE",
+        "name": "Fase 3 — Aceleração Controlada",
+        "min_progress": 60.0,
+        "max_progress": 90.0,
+        "risk_per_trade_pct": 2.5,
+        "max_daily_loss_pct": 5.0,
+        "max_positions": 2,
+        "min_rr": 1.6,
+        "min_score_bonus": 1.0,
+        "floor_mult": 1.30,  # protege pelo menos +30% de lucro já conquistado
+        "summary": "Até 2 ativos descorrelacionados mantendo risco controlado e piso elevado (+30%).",
+    },
+    {
+        "stage": 4,
+        "code": "FINAL_SHIELD",
+        "name": "Fase 4 — Reta Final & Blindagem",
+        "min_progress": 90.0,
+        "max_progress": 100.0,
+        "risk_per_trade_pct": 1.5,
+        "max_daily_loss_pct": 3.5,
+        "max_positions": 1,
+        "min_rr": 1.7,
+        "min_score_bonus": 4.0,
+        "floor_mult": 1.65,  # blinda +65% enquanto fecha os últimos 10% para dobrar!
+        "summary": "Blindagem de reta final: risco reduzido para 1,5% para cruzar os 2× sem tropeços.",
+    },
+)
+
+
+def _safe_float(val: Any, default: float) -> float:
+    try:
+        f = float(val)
+        return f if math.isfinite(f) else default
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_bool(val: Any, default: bool) -> bool:
+    s = str(val if val is not None else "").strip().lower()
+    if not s:
+        return default
+    return s in ("1", "true", "yes", "sim", "on")
+
+
+def _live_usd_brl_rate(fallback: float = DEFAULT_USD_BRL_RATE) -> float:
+    """Obtém cotação recente de USD/BRL do cache local (sem bloquear em rede)."""
+    try:
+        from core.markets.yahoo_feed import FOREX_QUOTE_CACHE
+
+        hit, q = FOREX_QUOTE_CACHE.peek("USD/BRL")
+        if hit and isinstance(q, dict):
+            px = _safe_float(q.get("price"), 0.0)
+            if 3.0 <= px <= 10.0:
+                return round(px, 4)
+    except Exception:
+        pass
+    return round(max(3.0, min(10.0, _safe_float(fallback, DEFAULT_USD_BRL_RATE))), 4)
+
+
+class MicroBankrollManager:
+    """
+    Gerencia configuração persistente, estágio de dobra (2×), pisos de proteção,
+    dimensionamento de risco e compatibilidade de ativos para Micro-Caixa (ex.: R$ 200 → R$ 400).
+    """
+
+    def __init__(self, db_path: str = DEFAULT_DB_PATH):
+        self.db_path = db_path
+        self.db = TradingDatabase(db_path=db_path)
+
+    def get_config(self) -> Dict[str, Any]:
+        enabled = _safe_bool(self.db.get_account_setting("micro_bankroll_enabled", "1"), True)
+        initial_brl = max(50.0, _safe_float(self.db.get_account_setting("micro_initial_brl", str(DEFAULT_MICRO_INITIAL_BRL)), DEFAULT_MICRO_INITIAL_BRL))
+        target_mult = max(1.2, min(10.0, _safe_float(self.db.get_account_setting("micro_target_mult", str(DEFAULT_MICRO_TARGET_MULT)), DEFAULT_MICRO_TARGET_MULT)))
+        saved_rate = _safe_float(self.db.get_account_setting("micro_usd_brl", str(DEFAULT_USD_BRL_RATE)), DEFAULT_USD_BRL_RATE)
+        usd_brl = _live_usd_brl_rate(fallback=saved_rate)
+        acc_type = (self.db.get_account_setting("micro_account_type", "standard") or "standard").strip().lower()
+        if acc_type not in ("standard", "cent"):
+            acc_type = "standard"
+        lock_on_target = _safe_bool(self.db.get_account_setting("micro_lock_on_target", "1"), True)
+        max_single_risk_cap = max(2.0, min(10.0, _safe_float(self.db.get_account_setting("micro_max_single_risk_pct", "5.5"), 5.5)))
+        cycles_done = max(0, int(_safe_float(self.db.get_account_setting("micro_cycles_completed", "0"), 0)))
+        initial_usd = round(initial_brl / usd_brl, 2)
+        target_brl = round(initial_brl * target_mult, 2)
+        target_usd = round(initial_usd * target_mult, 2)
+        high_water_usd = max(
+            initial_usd,
+            _safe_float(self.db.get_account_setting("micro_high_water_usd", str(initial_usd)), initial_usd),
+        )
+        return {
+            "enabled": enabled,
+            "initial_brl": round(initial_brl, 2),
+            "target_brl": target_brl,
+            "target_multiplier": round(target_mult, 2),
+            "usd_brl_rate": usd_brl,
+            "initial_usd": initial_usd,
+            "target_usd": target_usd,
+            "account_type": acc_type,
+            "lock_on_target": lock_on_target,
+            "max_single_risk_cap_pct": round(max_single_risk_cap, 2),
+            "high_water_usd": round(high_water_usd, 2),
+            "cycles_completed": cycles_done,
+        }
+
+    def update_config(
+        self,
+        *,
+        enabled: Optional[bool] = None,
+        initial_brl: Optional[float] = None,
+        target_multiplier: Optional[float] = None,
+        account_type: Optional[str] = None,
+        usd_brl_rate: Optional[float] = None,
+        lock_on_target: Optional[bool] = None,
+        reset_cycle: bool = False,
+    ) -> Dict[str, Any]:
+        cfg = self.get_config()
+        new_en = cfg["enabled"] if enabled is None else bool(enabled)
+        new_brl = cfg["initial_brl"] if initial_brl is None else max(50.0, min(100_000.0, float(initial_brl)))
+        new_mult = cfg["target_multiplier"] if target_multiplier is None else max(1.2, min(10.0, float(target_multiplier)))
+        new_rate = cfg["usd_brl_rate"] if usd_brl_rate is None else max(3.0, min(10.0, float(usd_brl_rate)))
+        new_type = cfg["account_type"] if account_type is None else str(account_type).strip().lower()
+        if new_type not in ("standard", "cent"):
+            new_type = "standard"
+        new_lock = cfg["lock_on_target"] if lock_on_target is None else bool(lock_on_target)
+
+        self.db.set_account_setting("micro_bankroll_enabled", "1" if new_en else "0")
+        self.db.set_account_setting("micro_initial_brl", f"{new_brl:.2f}")
+        self.db.set_account_setting("micro_target_mult", f"{new_mult:.2f}")
+        self.db.set_account_setting("micro_usd_brl", f"{new_rate:.4f}")
+        self.db.set_account_setting("micro_account_type", new_type)
+        self.db.set_account_setting("micro_lock_on_target", "1" if new_lock else "0")
+        if reset_cycle:
+            self.db.set_account_setting("micro_high_water_usd", f"{round(new_brl / new_rate, 2):.2f}")
+        return self.get_config()
+
+    def _resolve_stage(self, progress_pct: float) -> Dict[str, Any]:
+        if progress_pct >= 100.0:
+            return {
+                "stage": 5,
+                "code": "TARGET_REACHED",
+                "name": "🏆 Meta 2× Alcançada — Capital Dobrado!",
+                "min_progress": 100.0,
+                "max_progress": 100.0,
+                "risk_per_trade_pct": 1.0,
+                "max_daily_loss_pct": 2.0,
+                "max_positions": 1,
+                "min_rr": 2.0,
+                "min_score_bonus": 6.0,
+                "floor_mult": 1.90,
+                "summary": "Capital dobrado! Saque o lucro ou inicie um novo ciclo de dobra com segurança.",
+            }
+        for st in MICRO_STAGES:
+            if progress_pct < float(st["max_progress"]):
+                return dict(st)
+        return dict(MICRO_STAGES[-1])
+
+    def evaluate_symbol_compatibility(
+        self,
+        symbol: str,
+        *,
+        entry_price: float,
+        sl_pct: float,
+        equity_usd: float,
+        account_type: str = "standard",
+        max_single_risk_cap_pct: float = 5.5,
+        mt5_spec: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Verifica se o lote mínimo da corretora (`volume_min`) para `symbol` cabe no risco
+        máximo permitido pela banca de Micro-Caixa (evita que 1 único Stop Loss quebre R$ 200!).
+        Em conta `Exness Standard Cent`, 1 cent-lote equivale a 0,01 lote padrão (100× menor).
+        """
+        sym = (symbol or "").upper()
+        inst = MARKET_INSTRUMENTS.get(sym, {})
+        cs = float((mt5_spec or {}).get("trade_contract_size") or inst.get("contract_size") or 1.0)
+        vol_min = float((mt5_spec or {}).get("volume_min") or inst.get("min_lot") or 0.01)
+        vol_step = float((mt5_spec or {}).get("volume_step") or vol_min or 0.01)
+
+        # Em conta Exness Standard Cent (USC), o valor real por lote é 1/100 do Standard USD
+        cent_divisor = 100.0 if account_type == "cent" else 1.0
+        base, _, quote = sym.partition("/")
+        if quote in ("USD", "USDT"):
+            notional_1_lot_usd = (cs * float(entry_price)) / cent_divisor
+        elif base == "USD":
+            notional_1_lot_usd = cs / cent_divisor
+        else:
+            notional_1_lot_usd = (cs * float(entry_price)) / cent_divisor
+
+        min_lot_notional_usd = notional_1_lot_usd * vol_min
+        min_lot_sl_loss_usd = min_lot_notional_usd * max(0.0005, float(sl_pct))
+        min_lot_risk_pct = (min_lot_sl_loss_usd / max(0.01, float(equity_usd))) * 100.0
+        compatible = min_lot_risk_pct <= float(max_single_risk_cap_pct)
+        return {
+            "symbol": sym,
+            "compatible": compatible,
+            "account_type": account_type,
+            "volume_min": vol_min,
+            "volume_step": vol_step,
+            "notional_1_lot_usd": round(notional_1_lot_usd, 4),
+            "min_lot_sl_loss_usd": round(min_lot_sl_loss_usd, 4),
+            "min_lot_risk_pct": round(min_lot_risk_pct, 2),
+            "max_allowed_risk_pct": round(float(max_single_risk_cap_pct), 2),
+        }
+
+    def get_plan_status(
+        self,
+        *,
+        current_equity_usd: Optional[float] = None,
+        today_pnl_usd: float = 0.0,
+        consecutive_losses: int = 0,
+    ) -> Dict[str, Any]:
+        """Retorna painel completo do plano Micro-Caixa (R$ 200 → R$ 400 • 2×)."""
+        cfg = self.get_config()
+        rate = cfg["usd_brl_rate"]
+        init_usd = cfg["initial_usd"]
+        target_usd = cfg["target_usd"]
+        using_initial = current_equity_usd is None or current_equity_usd <= 0
+        eq_usd = init_usd if using_initial else float(current_equity_usd)
+        eq_brl = cfg["initial_brl"] if using_initial else round(eq_usd * rate, 2)
+
+        hwm_usd = max(cfg["high_water_usd"], eq_usd)
+        if hwm_usd > cfg["high_water_usd"] + 0.01:
+            try:
+                self.db.set_account_setting("micro_high_water_usd", f"{hwm_usd:.2f}")
+            except Exception:
+                pass
+
+        gain_needed = max(0.01, target_usd - init_usd)
+        progress_pct = round(max(0.0, min(100.0, ((eq_usd - init_usd) / gain_needed) * 100.0)), 1)
+        stage_info = self._resolve_stage(progress_pct)
+
+        # Drawdown Breaker: reduz risco pela metade se cair >12% do pico ou 2+ perdas seguidas
+        dd_from_peak_pct = round(max(0.0, ((hwm_usd - eq_usd) / max(0.01, hwm_usd)) * 100.0), 2)
+        drawdown_shield_active = (dd_from_peak_pct >= 12.0) or (consecutive_losses >= 2)
+        eff_risk_pct = stage_info["risk_per_trade_pct"] * (0.5 if drawdown_shield_active else 1.0)
+        eff_risk_pct = round(max(1.0, eff_risk_pct), 2)
+
+        risk_usd = round(eq_usd * (eff_risk_pct / 100.0), 2)
+        risk_brl = round(risk_usd * rate, 2)
+        daily_loss_limit_usd = round(eq_usd * (stage_info["max_daily_loss_pct"] / 100.0), 2)
+        daily_loss_limit_brl = round(daily_loss_limit_usd * rate, 2)
+        protected_floor_usd = round(init_usd * float(stage_info["floor_mult"]), 2)
+        protected_floor_brl = round(protected_floor_usd * rate, 2)
+
+        daily_limit_hit = float(today_pnl_usd) <= -daily_loss_limit_usd
+        target_reached = eq_usd >= target_usd
+        locked_for_new_entries = bool(
+            (target_reached and cfg["lock_on_target"])
+            or daily_limit_hit
+            or (stage_info["stage"] >= 2 and eq_usd <= protected_floor_usd)
+        )
+
+        # Estimativa realista de trades vencedores líquidos (com R:R da fase) até dobrar
+        rem_usd = max(0.0, target_usd - eq_usd)
+        expected_win_usd = max(0.10, risk_usd * float(stage_info["min_rr"]))
+        est_net_wins = int(math.ceil(rem_usd / expected_win_usd)) if rem_usd > 0 else 0
+
+        # Avalia compatibilidade dos principais ativos para a banca atual (Standard vs Cent)
+        sample_prices = {
+            "AAPL/USD": (230.0, 0.012),
+            "GOOGL/USD": (185.0, 0.012),
+            "TSLA/USD": (350.0, 0.018),
+            "NVDA/USD": (140.0, 0.016),
+            "PYPL/USD": (60.0, 0.014),
+            "KO/USD": (63.0, 0.010),
+            "INTC/USD": (24.0, 0.015),
+            "DIS/USD": (110.0, 0.012),
+            "XAU/USD": (2650.0, 0.008),
+            "OIL/USD": (70.0, 0.012),
+            "US500/USD": (6000.0, 0.008),
+            "BTC/USDT": (90000.0, 0.012),
+            "EUR/USD": (1.06, 0.004),
+        }
+        compatible_syms: List[str] = []
+        blocked_syms: List[Dict[str, Any]] = []
+        for sym, (px, sl_p) in sample_prices.items():
+            chk = self.evaluate_symbol_compatibility(
+                sym,
+                entry_price=px,
+                sl_pct=sl_p,
+                equity_usd=eq_usd,
+                account_type=cfg["account_type"],
+                max_single_risk_cap_pct=cfg["max_single_risk_cap_pct"],
+            )
+            if chk["compatible"]:
+                compatible_syms.append(sym)
+            else:
+                blocked_syms.append({
+                    "symbol": sym,
+                    "min_lot_risk_pct": chk["min_lot_risk_pct"],
+                    "min_lot_sl_loss_usd": chk["min_lot_sl_loss_usd"],
+                })
+
+        if cfg["account_type"] == "standard" and eq_brl <= 500.0:
+            broker_tip = (
+                "Dica Crítica para R$ 200: abra uma conta Exness Standard Cent (USC) — "
+                "seus R$ 200 viram ~3.500 USC e liberam 100% dos ativos (Ouro, Índices e Ações) com risco exato de 2,5% por trade."
+            )
+        else:
+            broker_tip = "Conta Cent ativa: granularidade 100× mais fina permite juros compostos exatos em todos os ativos."
+
+        return {
+            "config": cfg,
+            "current_equity_usd": round(eq_usd, 2),
+            "current_equity_brl": eq_brl,
+            "target_equity_usd": target_usd,
+            "target_equity_brl": cfg["target_brl"],
+            "remaining_usd": round(rem_usd, 2),
+            "remaining_brl": round(rem_usd * rate, 2),
+            "progress_pct": progress_pct,
+            "target_reached": target_reached,
+            "stage": stage_info,
+            "risk_per_trade_pct": eff_risk_pct,
+            "risk_per_trade_usd": risk_usd,
+            "risk_per_trade_brl": risk_brl,
+            "daily_loss_limit_usd": daily_loss_limit_usd,
+            "daily_loss_limit_brl": daily_loss_limit_brl,
+            "daily_limit_hit": daily_limit_hit,
+            "protected_floor_usd": protected_floor_usd,
+            "protected_floor_brl": protected_floor_brl,
+            "drawdown_from_peak_pct": dd_from_peak_pct,
+            "drawdown_shield_active": drawdown_shield_active,
+            "locked_for_new_entries": locked_for_new_entries,
+            "estimated_net_wins_to_double": est_net_wins,
+            "compatible_symbols": compatible_syms,
+            "blocked_symbols_too_large": blocked_syms,
+            "broker_tip": broker_tip,
+        }
+
+    def compute_micro_order_sizing(
+        self,
+        *,
+        symbol: str,
+        entry_price: float,
+        sl_pct: float,
+        tp_pct: float,
+        current_equity_usd: float,
+        today_pnl_usd: float = 0.0,
+        consecutive_losses: int = 0,
+        mt5_spec: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Calcula o tamanho seguro da ordem para Micro-Caixa com validação rigorosa:
+        1. Bloqueia se meta 2× já foi atingida (quando `lock_on_target=True`) ou stop diário atingido.
+        2. Exige R:R mínimo da fase atual (ex.: 1.8:1 na Fase 1).
+        3. Calcula lotes exatos pelo risco em USD até o SL e BLOQUEIA se o `volume_min`
+           exceder o teto de risco da banca de R$ 200.
+        """
+        plan = self.get_plan_status(
+            current_equity_usd=current_equity_usd,
+            today_pnl_usd=today_pnl_usd,
+            consecutive_losses=consecutive_losses,
+        )
+        cfg = plan["config"]
+        st = plan["stage"]
+
+        if not cfg["enabled"]:
+            return {"allowed": True, "bypass": True, "reason": "Micro-Caixa desativado"}
+
+        if plan["target_reached"] and cfg["lock_on_target"]:
+            return {
+                "allowed": False,
+                "reason": (
+                    f"🏆 Meta 2× atingida (R$ {plan['current_equity_brl']:.2f} >= R$ {plan['target_equity_brl']:.2f})! "
+                    f"Lucro blindado — saque ou inicie novo ciclo."
+                ),
+                "plan": plan,
+            }
+        if plan["daily_limit_hit"]:
+            return {
+                "allowed": False,
+                "reason": (
+                    f"🛑 Limite diário do Micro-Caixa atingido "
+                    f"(${today_pnl_usd:+.2f} <= -${plan['daily_loss_limit_usd']:.2f} / -R$ {plan['daily_loss_limit_brl']:.2f})."
+                ),
+                "plan": plan,
+            }
+        if st["stage"] >= 2 and current_equity_usd <= plan["protected_floor_usd"]:
+            return {
+                "allowed": False,
+                "reason": (
+                    f"🛡️ Piso protegido da {st['name']} acionado "
+                    f"(R$ {plan['current_equity_brl']:.2f} <= R$ {plan['protected_floor_brl']:.2f})."
+                ),
+                "plan": plan,
+            }
+
+        sl_f = max(0.0005, float(sl_pct))
+        tp_f = max(0.0, float(tp_pct))
+        rr = tp_f / sl_f
+        min_rr = float(st["min_rr"])
+        if rr + 1e-6 < min_rr:
+            return {
+                "allowed": False,
+                "reason": f"R:R {rr:.2f}:1 abaixo do mínimo exigido na {st['name']} ({min_rr:.1f}:1).",
+                "plan": plan,
+            }
+
+        compat = self.evaluate_symbol_compatibility(
+            symbol,
+            entry_price=entry_price,
+            sl_pct=sl_f,
+            equity_usd=current_equity_usd,
+            account_type=cfg["account_type"],
+            max_single_risk_cap_pct=cfg["max_single_risk_cap_pct"],
+            mt5_spec=mt5_spec,
+        )
+        if not compat["compatible"]:
+            return {
+                "allowed": False,
+                "reason": (
+                    f"🛡️ Ativo {symbol} bloqueado p/ Micro-Caixa ({cfg['account_type'].upper()}): "
+                    f"lote mínimo ({compat['volume_min']}) arriscaria {compat['min_lot_risk_pct']:.1f}% da banca "
+                    f"(${compat['min_lot_sl_loss_usd']:.2f} > teto {cfg['max_single_risk_cap_pct']:.1f}%). "
+                    f"Use conta Exness Standard Cent ou ativo de menor nocional."
+                ),
+                "compatibility": compat,
+                "plan": plan,
+            }
+
+        risk_usd = float(plan["risk_per_trade_usd"])
+        loss_per_lot = max(1e-6, float(compat["notional_1_lot_usd"]) * sl_f)
+        raw_lots = risk_usd / loss_per_lot
+        step = float(compat["volume_step"])
+        vol_min = float(compat["volume_min"])
+        lots = math.floor((raw_lots + 1e-12) / step) * step
+        lots = round(max(vol_min, lots), 4)
+        actual_risk_usd = round(lots * loss_per_lot, 2)
+        actual_risk_pct = round((actual_risk_usd / max(0.01, current_equity_usd)) * 100.0, 2)
+
+        # Alocação equivalente em USD (para compatibilidade com `amount_usdt` do pipeline Live)
+        alloc_usd = round(max(1.0, min(current_equity_usd * 0.45, lots * float(compat["notional_1_lot_usd"]))), 2)
+        note = (
+            f"Micro-Caixa {st['name']} ({plan['progress_pct']:.0f}% p/ 2×) • "
+            f"Risco ${actual_risk_usd:.2f} / R$ {actual_risk_usd * cfg['usd_brl_rate']:.2f} ({actual_risk_pct:.1f}%) • "
+            f"Lote {lots}"
+        )
+        return {
+            "allowed": True,
+            "lots": lots,
+            "alloc_usd": alloc_usd,
+            "risk_usd": actual_risk_usd,
+            "risk_pct": actual_risk_pct,
+            "rr": round(rr, 2),
+            "note": note,
+            "compatibility": compat,
+            "plan": plan,
+        }

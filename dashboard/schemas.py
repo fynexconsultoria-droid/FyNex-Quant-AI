@@ -81,6 +81,16 @@ class AiGoalUpdatePayload(BaseModel):
     target_value: float = Field(..., gt=0, le=1_000_000, allow_inf_nan=False)
 
 
+class MicroBankrollConfigPayload(BaseModel):
+    enabled: Optional[bool] = None
+    initial_brl: Optional[float] = Field(default=None, ge=50.0, le=100_000.0, allow_inf_nan=False)
+    target_multiplier: Optional[float] = Field(default=None, ge=1.2, le=10.0, allow_inf_nan=False)
+    account_type: Optional[str] = Field(default=None, pattern="^(standard|cent)$")
+    usd_brl_rate: Optional[float] = Field(default=None, ge=3.0, le=10.0, allow_inf_nan=False)
+    lock_on_target: Optional[bool] = None
+    reset_cycle: bool = False
+
+
 class BrokerConfigPayload(BaseModel):
     login: Optional[str] = ""
     password: Optional[str] = ""

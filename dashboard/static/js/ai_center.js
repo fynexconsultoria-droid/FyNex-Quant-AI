@@ -385,6 +385,89 @@ export async function fetchAiEvolution() {
     setText("globMineralsNote", `Minérios/Terras Raras: ${minM}`);
 
     await fetchAiGoalsPanel();
+    await fetchMicroBankrollPanel();
+  } catch (_) {
+    // silencioso
+  }
+}
+
+let microBankrollBound = false;
+
+export async function fetchMicroBankrollPanel() {
+  try {
+    const saveBtn = document.getElementById("btnSaveMicroBankroll");
+    if (saveBtn && !microBankrollBound) {
+      microBankrollBound = true;
+      saveBtn.addEventListener("click", async () => {
+        saveBtn.disabled = true;
+        try {
+          const brl = Number(document.getElementById("microInitialBrlInput")?.value || 200);
+          const mult = Number(document.getElementById("microTargetMultSelect")?.value || 2);
+          const accType = document.getElementById("microAccountTypeSelect")?.value || "cent";
+          const r = await fetch("/api/accounts/micro-bankroll", {
+            method: "POST",
+            headers: { "Content-Type": "application/json", ...csrfHeaders() },
+            body: JSON.stringify({
+              enabled: true,
+              initial_brl: brl,
+              target_multiplier: mult,
+              account_type: accType,
+            }),
+          });
+          if (r.ok) {
+            showToast(`Plano Micro-Caixa atualizado: R$ ${brl.toFixed(0)} → R$ ${(brl * mult).toFixed(0)} (${accType.toUpperCase()})`, "success");
+            await fetchMicroBankrollPanel();
+          } else {
+            showToast("Erro ao salvar plano Micro-Caixa.", "error");
+          }
+        } catch (_) {
+          showToast("Falha de comunicação ao salvar Micro-Caixa.", "error");
+        } finally {
+          saveBtn.disabled = false;
+        }
+      });
+    }
+
+    const res = await fetch("/api/accounts/micro-bankroll");
+    if (!res.ok) return;
+    const p = await res.json();
+    const st = p.stage || {};
+    const cfg = p.config || {};
+
+    setText("microStageBadge", st.name || "Fase 1");
+    setText("microProgressBadge", `${Number(p.progress_pct || 0).toFixed(1)}% p/ ${Number(cfg.target_multiplier || 2).toFixed(1)}×`);
+    setText(
+      "microEquityVal",
+      `R$ ${Number(p.current_equity_brl || 200).toFixed(2)} → R$ ${Number(p.target_equity_brl || 400).toFixed(2)} ($${Number(p.current_equity_usd || 35).toFixed(2)})`
+    );
+    setText(
+      "microRiskTradeVal",
+      `${Number(p.risk_per_trade_pct || 2.5).toFixed(1)}% (R$ ${Number(p.risk_per_trade_brl || 5).toFixed(2)} / $${Number(p.risk_per_trade_usd || 0.9).toFixed(2)})`
+    );
+    setText(
+      "microLimitsVal",
+      `Stop R$ ${Number(p.daily_loss_limit_brl || 10).toFixed(2)} / Piso R$ ${Number(p.protected_floor_brl || 160).toFixed(2)}`
+    );
+    const compat = p.compatible_symbols || [];
+    const blocked = p.blocked_symbols_too_large || [];
+    setText(
+      "microCompatVal",
+      `${compat.length} liberado(s) • ${blocked.length} bloqueado(s) (${String(cfg.account_type || "standard").toUpperCase()})`
+    );
+    setText("microBankrollTip", p.broker_tip || st.summary || "");
+
+    const bar = document.getElementById("microProgressBar");
+    if (bar) bar.style.width = `${Math.max(0, Math.min(100, Number(p.progress_pct || 0)))}%`;
+
+    const brlInput = document.getElementById("microInitialBrlInput");
+    if (brlInput && document.activeElement !== brlInput && cfg.initial_brl) brlInput.value = String(cfg.initial_brl);
+    const multSel = document.getElementById("microTargetMultSelect");
+    if (multSel && document.activeElement !== multSel && cfg.target_multiplier) {
+      const mv = String(Number(cfg.target_multiplier));
+      if (Array.from(multSel.options).some((o) => o.value === mv)) multSel.value = mv;
+    }
+    const typeSel = document.getElementById("microAccountTypeSelect");
+    if (typeSel && document.activeElement !== typeSel && cfg.account_type) typeSel.value = cfg.account_type;
   } catch (_) {
     // silencioso
   }

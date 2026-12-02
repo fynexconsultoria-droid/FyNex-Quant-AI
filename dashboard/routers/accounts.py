@@ -22,6 +22,7 @@ from dashboard.schemas import (
     TIMEFRAME_PATTERN,
     AccountPolicyPayload,
     LiveOrderDecisionPayload,
+    MicroBankrollConfigPayload,
     PromoteModelPayload,
 )
 from dashboard.security import require_csrf
@@ -200,4 +201,44 @@ def poll_telegram_approvals():
         "status": "polled",
         "processed_count": len(actions),
         "actions": actions,
+    }
+
+
+@router.get("/api/accounts/micro-bankroll")
+def get_micro_bankroll_plan():
+    """Retorna plano completo de Micro-Caixa (R$ 200 -> R$ 400 • Meta 2×) com risco, fases e ativos compatíveis."""
+    from core import mt5 as mt5_broker
+    from core.trading.micro_bankroll import MicroBankrollManager
+
+    mbm = MicroBankrollManager(db_path=get_db_path())
+    eq_usd = None
+    try:
+        cfg = mt5_broker.load_mt5_config()
+        if cfg.get("has_credentials") and not cfg.get("is_demo"):
+            acct = mt5_broker.get_mt5_account_summary()
+            if acct and acct.get("connected") and float(acct.get("equity") or 0.0) > 0:
+                eq_usd = float(acct["equity"])
+    except Exception:
+        pass
+    return mbm.get_plan_status(current_equity_usd=eq_usd)
+
+
+@router.post("/api/accounts/micro-bankroll", dependencies=[Depends(require_csrf)])
+def save_micro_bankroll_plan(payload: MicroBankrollConfigPayload):
+    """Atualiza parâmetros do Projeto Micro-Caixa (capital inicial R$, meta 2×, conta Standard vs Cent)."""
+    from core.trading.micro_bankroll import MicroBankrollManager
+
+    mbm = MicroBankrollManager(db_path=get_db_path())
+    mbm.update_config(
+        enabled=payload.enabled,
+        initial_brl=payload.initial_brl,
+        target_multiplier=payload.target_multiplier,
+        account_type=payload.account_type,
+        usd_brl_rate=payload.usd_brl_rate,
+        lock_on_target=payload.lock_on_target,
+        reset_cycle=payload.reset_cycle,
+    )
+    return {
+        "status": "updated",
+        "plan": mbm.get_plan_status(),
     }

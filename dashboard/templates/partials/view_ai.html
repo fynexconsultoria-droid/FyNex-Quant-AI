@@ -382,6 +382,63 @@
             <div id="aiGoalsList" class="evo-pillars-grid" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr));"></div>
           </div>
 
+          <!-- Gestão de Micro-Caixa — Projeto Dobra (R$ 200 → R$ 400 • 2×) -->
+          <div class="card" id="microBankrollCard">
+            <div class="card-header">
+              <div>
+                <h3>💰 Gestão de Micro-Caixa — Projeto Dobra (R$ 200 → R$ 400 • 2×)</h3>
+                <span class="ticket-sub" id="microBankrollTip">Dimensionamento por risco real até o Stop Loss em 4 fases progressivas com piso de lucro protegido</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                <span class="xtb-tag" id="microStageBadge">Fase 1 — Sobrevivência</span>
+                <span class="badge badge-subtle" id="microProgressBadge">0% p/ 2×</span>
+              </div>
+            </div>
+            <div class="evo-pillars-grid" style="margin-bottom:0.75rem;">
+              <div class="evo-pillar">
+                <span class="market-metric-label">Caixa Atual → Alvo (2×)</span>
+                <strong class="mono-val text-up" id="microEquityVal">R$ 200,00 → R$ 400,00</strong>
+              </div>
+              <div class="evo-pillar">
+                <span class="market-metric-label">Risco Máx. / Trade</span>
+                <strong class="mono-val" id="microRiskTradeVal">2,5% (R$ 5,00)</strong>
+              </div>
+              <div class="evo-pillar">
+                <span class="market-metric-label">Stop Diário / Piso Protegido</span>
+                <strong class="mono-val" id="microLimitsVal">R$ 10,00 / R$ 160,00</strong>
+              </div>
+              <div class="evo-pillar">
+                <span class="market-metric-label">Ativos Compatíveis p/ Banca</span>
+                <strong class="mono-val" id="microCompatVal">--</strong>
+              </div>
+            </div>
+            <div class="kpi-progress-bar" style="margin-bottom:0.75rem;">
+              <div class="kpi-progress-fill" id="microProgressBar" style="width:0%;"></div>
+            </div>
+            <div style="display:flex;align-items:center;gap:0.65rem;flex-wrap:wrap;">
+              <label style="display:flex;align-items:center;gap:0.35rem;font-size:0.78rem;">
+                <span>Capital (R$)</span>
+                <input type="number" id="microInitialBrlInput" class="ticket-input" value="200" min="50" step="10" style="width:90px;padding:0.25rem 0.45rem;">
+              </label>
+              <label style="display:flex;align-items:center;gap:0.35rem;font-size:0.78rem;">
+                <span>Meta</span>
+                <select id="microTargetMultSelect" class="ticket-input" style="padding:0.25rem 0.45rem;">
+                  <option value="1.5">1.5× (+50%)</option>
+                  <option value="2" selected>2.0× (Dobrar)</option>
+                  <option value="3">3.0× (Triplicar)</option>
+                </select>
+              </label>
+              <label style="display:flex;align-items:center;gap:0.35rem;font-size:0.78rem;">
+                <span>Tipo de Conta Exness</span>
+                <select id="microAccountTypeSelect" class="ticket-input" style="padding:0.25rem 0.45rem;">
+                  <option value="cent">Standard Cent (USC — Recomendado p/ R$ 200)</option>
+                  <option value="standard">Standard (USD)</option>
+                </select>
+              </label>
+              <button type="button" class="btn btn-acc-gold" id="btnSaveMicroBankroll" style="height:32px;font-size:0.76rem;padding:0 0.75rem;">💾 Salvar Plano Micro-Caixa</button>
+            </div>
+          </div>
+
           <!-- Laboratório de Auto-Análise de Erros & Aprendizado Adaptativo -->
           <div class="card" id="errorLearningCard">
             <div class="card-header">

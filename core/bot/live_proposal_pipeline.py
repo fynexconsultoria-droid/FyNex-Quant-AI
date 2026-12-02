@@ -134,20 +134,59 @@ def submit_live_proposal(
 
     live_amount = fallback_base_amount
     micro_note = ""
+    micro_plan_meta: Optional[Dict[str, Any]] = None
     if live_pol.get("live_micro_compound_enabled", True):
         free_usdt_live = runner._fetch_live_free_usdt()
         max_amt_cfg = runner.positions.risk.max_trade_amount_usdt if (runner.positions and runner.positions.risk) else 100.0
-        live_amount, micro_note = entry_guard.compute_micro_bankroll_amount(
-            free_usdt_balance=free_usdt_live,
-            fallback_base_amount=fallback_base_amount,
-            alloc_pct=float(live_pol.get("live_compound_alloc_pct", 40)) / 100.0,
-            min_order_usdt=float(live_pol.get("live_min_order_usdt", 10.0)),
-            max_trade_amount_usdt=max_amt_cfg,
-        )
-        if live_amount <= 0:
-            if log_events:
-                logger.warning(f"   ⚠️ [MICRO-BANCA CONTA REAL] {symbol}: {micro_note}")
-            return None
+        # Gestão especializada de Micro-Caixa (R$ 200 -> R$ 400 • 2×) com proteção de piso, R:R e lote mínimo
+        try:
+            from core.trading.micro_bankroll import MicroBankrollManager
+
+            mbm = MicroBankrollManager(db_path=runner.db.db_path)
+            mb_cfg = mbm.get_config()
+            if mb_cfg.get("enabled") and free_usdt_live is not None and 0.0 < free_usdt_live <= max(120.0, mb_cfg["target_usd"] * 1.5):
+                today_pnl_live = runner.positions.risk.daily_pnl_usd() if (runner.positions and runner.positions.risk) else 0.0
+                consec_live = runner.positions.risk.consecutive_losses() if (runner.positions and runner.positions.risk) else 0
+                mt5_spec = mt5_broker.get_mt5_symbol_spec(symbol) if hasattr(mt5_broker, "get_mt5_symbol_spec") else None
+                mb_res = mbm.compute_micro_order_sizing(
+                    symbol=symbol,
+                    entry_price=current_price,
+                    sl_pct=dyn_sl,
+                    tp_pct=dyn_tp,
+                    current_equity_usd=free_usdt_live,
+                    today_pnl_usd=today_pnl_live,
+                    consecutive_losses=consec_live,
+                    mt5_spec=mt5_spec,
+                )
+                if not mb_res.get("allowed", False):
+                    if log_events:
+                        logger.warning(f"   🛡️ [MICRO-CAIXA 2× BLOQUEOU] {symbol}: {mb_res.get('reason')}")
+                    return None
+                if not mb_res.get("bypass"):
+                    live_amount = min(max_amt_cfg, float(mb_res["alloc_usd"]))
+                    micro_note = str(mb_res.get("note") or "")
+                    micro_plan_meta = {
+                        "micro_lots": mb_res.get("lots"),
+                        "micro_risk_usd": mb_res.get("risk_usd"),
+                        "micro_risk_pct": mb_res.get("risk_pct"),
+                        "micro_stage": (mb_res.get("plan") or {}).get("stage", {}).get("name"),
+                        "micro_progress_pct": (mb_res.get("plan") or {}).get("progress_pct"),
+                    }
+        except Exception as mb_err:
+            logger.debug(f"[MICRO-CAIXA] Fallback para sizing padrão: {mb_err}")
+
+        if micro_plan_meta is None:
+            live_amount, micro_note = entry_guard.compute_micro_bankroll_amount(
+                free_usdt_balance=free_usdt_live,
+                fallback_base_amount=fallback_base_amount,
+                alloc_pct=float(live_pol.get("live_compound_alloc_pct", 40)) / 100.0,
+                min_order_usdt=float(live_pol.get("live_min_order_usdt", 10.0)),
+                max_trade_amount_usdt=max_amt_cfg,
+            )
+            if live_amount <= 0:
+                if log_events:
+                    logger.warning(f"   ⚠️ [MICRO-BANCA CONTA REAL] {symbol}: {micro_note}")
+                return None
 
     pot_prefix = f"{pot_badge} • " if pot_badge else ""
     micro_suffix = f" • {micro_note}" if micro_note else ""
@@ -164,6 +203,7 @@ def submit_live_proposal(
         "live_potential_score": pot_score,
         "live_potential_badge": pot_badge,
         "micro_bankroll_note": micro_note,
+        "micro_bankroll_plan": micro_plan_meta,
     }
     if extra_context:
         entry_context.update(extra_context)
