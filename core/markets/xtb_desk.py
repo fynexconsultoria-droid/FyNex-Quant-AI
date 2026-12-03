@@ -491,7 +491,7 @@ class XTBDeskStore:
                 )
                 snap_params: Dict[str, Any] = {}
                 try:
-                    snap = el_store.get_snapshot(pos["symbol"], "1h")
+                    snap = el_store.get_snapshot(pos["symbol"], "4h") or el_store.get_snapshot(pos["symbol"], "1d")
                     if snap and isinstance(snap.get("parameters"), dict):
                         snap_params.update(snap["parameters"])
                 except Exception:
@@ -506,7 +506,7 @@ class XTBDeskStore:
                 el_store.record_error_postmortem(
                     source="XTB_TRADE_LOSS",
                     symbol=pos["symbol"],
-                    timeframe="1h",
+                    timeframe="4h",
                     params=snap_params,
                     outcome_reason=reason,
                     pnl_usd=pnl_usd,

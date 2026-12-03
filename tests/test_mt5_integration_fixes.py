@@ -80,7 +80,7 @@ def test_bot_start_live_without_account_enforces_live_validation(monkeypatch):
         lambda: (called.append(True), (_ for _ in ()).throw(HTTPException(status_code=403, detail="Live travada")))[1],
     )
     with pytest.raises(HTTPException) as exc:
-        bot_controller.start_bot_process(symbol="BTC/USDT", timeframe="1h", trading_mode="live", account=None)
+        bot_controller.start_bot_process(symbol="BTC/USDT", timeframe="4h", trading_mode="live", account=None)
     assert exc.value.status_code == 403
     assert called == [True]
 
@@ -108,13 +108,13 @@ def test_live_approvals_validates_sl_tp_and_blocks_concurrent_executing(tmp_path
 
     with pytest.raises(ValueError, match="Stop Loss"):
         store.create_proposal(
-            symbol="BTC/USDT", timeframe="1h", side="BUY", model_version=1,
+            symbol="BTC/USDT", timeframe="4h", side="BUY", model_version=1,
             prob_up=0.75, confidence_threshold=0.65, entry_price=60000.0,
             sl_pct=-0.01, tp_pct=0.02, amount_usdt=50.0, notify=False, collect_intel=False,
         )
 
     prop1, created1 = store.create_proposal(
-        symbol="BTC/USDT", timeframe="1h", side="BUY", model_version=1,
+        symbol="BTC/USDT", timeframe="4h", side="BUY", model_version=1,
         prob_up=0.75, confidence_threshold=0.65, entry_price=60000.0,
         sl_pct=0.01, tp_pct=0.02, amount_usdt=50.0, notify=False, collect_intel=False,
     )
@@ -125,7 +125,7 @@ def test_live_approvals_validates_sl_tp_and_blocks_concurrent_executing(tmp_path
         conn.execute("UPDATE live_order_approvals SET status = 'EXECUTING' WHERE id = ?", (prop1["id"],))
 
     prop_dup, created_dup = store.create_proposal(
-        symbol="BTC/USDT", timeframe="1h", side="BUY", model_version=1,
+        symbol="BTC/USDT", timeframe="4h", side="BUY", model_version=1,
         prob_up=0.76, confidence_threshold=0.65, entry_price=60000.0,
         sl_pct=0.01, tp_pct=0.02, amount_usdt=50.0, notify=False, collect_intel=False,
     )

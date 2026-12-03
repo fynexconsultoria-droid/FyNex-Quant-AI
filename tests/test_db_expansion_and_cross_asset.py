@@ -150,7 +150,7 @@ def test_xtb_desk_loss_enriches_error_postmortem_from_snapshot(tmp_path):
     el = ErrorLearningStore(db_path=db_path)
     el.save_decision_snapshot(
         symbol="XAU/USD",
-        timeframe="1h",
+        timeframe="4h",
         features_row={"rsi_14": 74.5, "adx_14": 0.14, "atr_pct": 0.015, "bb_pos": 0.96, "ema_trend_ratio": -0.004},
         prob_up=0.58,
         extra={"side": "BUY", "score": 82.0},
@@ -170,7 +170,7 @@ def test_xtb_desk_loss_enriches_error_postmortem_from_snapshot(tmp_path):
         quote_override={"price": 2620.0, "bid": 2620.0, "ask": 2620.2},
     )
 
-    report = el.get_error_learning_report(symbol="XAU/USD", timeframe="1h")
+    report = el.get_error_learning_report(symbol="XAU/USD", timeframe="4h")
     rows = report.get("recent_errors") or []
     assert len(rows) >= 1
     assert rows[0]["source"] == "XTB_TRADE_LOSS"

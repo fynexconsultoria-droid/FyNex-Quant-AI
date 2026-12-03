@@ -33,7 +33,7 @@ router = APIRouter(tags=["ai"])
 @router.get("/api/ai/performance")
 def get_ai_performance(
     symbol: str = Query(default="BTC/USDT", pattern=SYMBOL_PATTERN),
-    timeframe: str = Query(default="1h", pattern=TIMEFRAME_PATTERN),
+    timeframe: str = Query(default="4h", pattern=TIMEFRAME_PATTERN),
 ):
     return ai_chat.get_performance_summary(db_path=_db_path(), symbol=symbol, timeframe=timeframe)
 
@@ -49,7 +49,7 @@ def post_ai_chat(payload: AiChatPayload):
         message=msg,
         db_path=_db_path(),
         symbol=payload.symbol or "BTC/USDT",
-        timeframe=payload.timeframe or "1h",
+        timeframe=payload.timeframe or "4h",
     )
 
 
@@ -62,7 +62,7 @@ def get_ai_learning_history(limit: int = Query(default=15, ge=1, le=100)):
 @router.get("/api/ai/evolution")
 def get_ai_evolution(
     symbol: str = Query(default="BTC/USDT", pattern=SYMBOL_PATTERN),
-    timeframe: str = Query(default="1h", pattern=TIMEFRAME_PATTERN),
+    timeframe: str = Query(default="4h", pattern=TIMEFRAME_PATTERN),
 ):
     macro = macro_intelligence.fetch_macro_snapshot()
     evo = macro_intelligence.compute_ai_evolution_progress(
@@ -74,7 +74,7 @@ def get_ai_evolution(
 @router.get("/api/ai/error-lessons")
 def get_ai_error_lessons(
     symbol: str = Query(default="BTC/USDT", pattern=SYMBOL_PATTERN),
-    timeframe: str = Query(default="1h", pattern=TIMEFRAME_PATTERN),
+    timeframe: str = Query(default="4h", pattern=TIMEFRAME_PATTERN),
     limit: int = Query(default=10, ge=1, le=50),
 ):
     store = error_learning.ErrorLearningStore(_db_path())

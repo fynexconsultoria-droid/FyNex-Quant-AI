@@ -321,7 +321,7 @@ def start_bot_process(
             status_code=400,
             detail=(
                 f"Timeframe '{timeframe}' bloqueado pela política operacional. "
-                f"O sistema opera exclusivamente com gráficos de 1 hora ou superiores: {', '.join(OPERATIONAL_TIMEFRAMES)}."
+                f"O sistema opera exclusivamente com gráficos de 4 horas ou superiores (Swing 4h–2d): {', '.join(OPERATIONAL_TIMEFRAMES)}."
             ),
         )
 

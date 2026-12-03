@@ -99,7 +99,7 @@ def train_cross_asset_ranker(
     db: Any,
     *,
     asset_class: str = "stocks",
-    timeframe: str = "1h",
+    timeframe: str = "4h",
     symbols: Optional[Sequence[str]] = None,
     per_symbol_limit: int = 3000,
     candidates: Tuple[str, ...] = ("rf", "et", "hgb", "ensemble"),

@@ -18,7 +18,7 @@ class LiveOrderDecisionPayload(BaseModel):
 
 class PromoteModelPayload(BaseModel):
     symbol: str = Field(default="AAPL/USD", pattern=SYMBOL_PATTERN)
-    timeframe: str = Field(default="1h", pattern=TIMEFRAME_PATTERN)
+    timeframe: str = Field(default="4h", pattern=TIMEFRAME_PATTERN)
     version: Optional[int] = Field(default=None, ge=1)
     notes: str = ""
 
@@ -74,7 +74,7 @@ class WhatsAppConfigPayload(BaseModel):
 class AiChatPayload(BaseModel):
     message: str
     symbol: str = Field(default="AAPL/USD", pattern=SYMBOL_PATTERN)
-    timeframe: str = Field(default="1h", pattern=TIMEFRAME_PATTERN)
+    timeframe: str = Field(default="4h", pattern=TIMEFRAME_PATTERN)
 
 
 class AiTrainSchedulePayload(BaseModel):

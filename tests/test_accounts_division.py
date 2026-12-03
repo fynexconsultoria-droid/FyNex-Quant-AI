@@ -122,8 +122,8 @@ def test_spa_routes_and_accounts_api_flow(tmp_path, monkeypatch):
 
     storage = ModelPersistence(models_dir=models_dir)
     cols = ["f1", "f2", "f3", "f4"]
-    storage.save_model(_make_dummy_rf(10, 0.63), 1, 0.63, cols, "BTC/USDT", "1h")
-    storage.save_model(_make_dummy_rf(11, 0.72), 2, 0.72, cols, "BTC/USDT", "1h")
+    storage.save_model(_make_dummy_rf(10, 0.63), 1, 0.63, cols, "BTC/USDT", "4h")
+    storage.save_model(_make_dummy_rf(11, 0.72), 2, 0.72, cols, "BTC/USDT", "4h")
 
     now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     with sqlite_connection(db_path) as conn:
@@ -134,7 +134,7 @@ def test_spa_routes_and_accounts_api_flow(tmp_path, monkeypatch):
                 exit_time, exit_price, reason, pnl_pct, pnl_usd, mode, order_id, quantity
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            ("BTC/USDT", "1h", 2, now_str, 90000.0, now_str, 91800.0, "TAKE_PROFIT", 2.0, 20.0, "paper", "sim_1", 0.01),
+            ("BTC/USDT", "4h", 2, now_str, 90000.0, now_str, 91800.0, "TAKE_PROFIT", 2.0, 20.0, "paper", "sim_1", 0.01),
         )
         conn.execute(
             """
@@ -143,7 +143,7 @@ def test_spa_routes_and_accounts_api_flow(tmp_path, monkeypatch):
                 exit_time, exit_price, reason, pnl_pct, pnl_usd, mode, order_id, quantity
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            ("BTC/USDT", "1h", 1, now_str, 90000.0, now_str, 93600.0, "TAKE_PROFIT", 4.0, 40.0, "live", "real_1", 0.01),
+            ("BTC/USDT", "4h", 1, now_str, 90000.0, now_str, 93600.0, "TAKE_PROFIT", 4.0, 40.0, "live", "real_1", 0.01),
         )
         conn.commit()
 
@@ -167,7 +167,7 @@ def test_spa_routes_and_accounts_api_flow(tmp_path, monkeypatch):
     assert 'name="initial-account" content="live"' in r_live.text
 
     # 2. Overview inicial (antes da promoção)
-    ov = client.get("/api/accounts/overview?symbol=BTC/USDT&timeframe=1h").json()
+    ov = client.get("/api/accounts/overview?symbol=BTC/USDT&timeframe=4h").json()
     assert ov["demo"]["active_model"]["version"] == 2
     assert ov["live"]["has_explicit_champion"] is False
     assert ov["live"]["has_newer_demo_model"] is True
@@ -175,18 +175,18 @@ def test_spa_routes_and_accounts_api_flow(tmp_path, monkeypatch):
     assert ov["live"]["trade_stats"]["total_pnl_usd"] == pytest.approx(40.0)
 
     # 3. Promoção via API exige CSRF e promove v2
-    r_no_csrf = client.post("/api/accounts/promote-model", json={"symbol": "BTC/USDT", "timeframe": "1h", "version": 2})
+    r_no_csrf = client.post("/api/accounts/promote-model", json={"symbol": "BTC/USDT", "timeframe": "4h", "version": 2})
     assert r_no_csrf.status_code == 403
 
     r_prom = client.post(
         "/api/accounts/promote-model",
         headers=csrf_headers,
-        json={"symbol": "BTC/USDT", "timeframe": "1h", "version": 2, "notes": "Aprovado para Conta Real"},
+        json={"symbol": "BTC/USDT", "timeframe": "4h", "version": 2, "notes": "Aprovado para Conta Real"},
     )
     assert r_prom.status_code == 200
     assert r_prom.json()["champion"]["version"] == 2
 
-    ov_after = client.get("/api/accounts/overview?symbol=BTC/USDT&timeframe=1h").json()
+    ov_after = client.get("/api/accounts/overview?symbol=BTC/USDT&timeframe=4h").json()
     assert ov_after["live"]["has_explicit_champion"] is True
     assert ov_after["live"]["has_newer_demo_model"] is False
     assert ov_after["live"]["champion_model"]["version"] == 2
@@ -202,14 +202,14 @@ def test_spa_routes_and_accounts_api_flow(tmp_path, monkeypatch):
     assert r_pol.json()["policy"]["auto_promote_to_live"] is True
 
     # 5. Segregação em /api/status, /api/trades e /api/finance/overview
-    st_demo = client.get("/api/status?symbol=BTC/USDT&timeframe=1h&account=demo").json()
-    st_live = client.get("/api/status?symbol=BTC/USDT&timeframe=1h&account=live").json()
+    st_demo = client.get("/api/status?symbol=BTC/USDT&timeframe=4h&account=demo").json()
+    st_live = client.get("/api/status?symbol=BTC/USDT&timeframe=4h&account=live").json()
     assert st_demo["trade_stats"]["total_pnl_usd"] == pytest.approx(20.0)
     assert st_live["trade_stats"]["total_pnl_usd"] == pytest.approx(40.0)
     assert st_live["model"]["is_explicit_champion"] is True
 
-    tr_demo = client.get("/api/trades?symbol=BTC/USDT&timeframe=1h&account=demo").json()
-    tr_live = client.get("/api/trades?symbol=BTC/USDT&timeframe=1h&account=live").json()
+    tr_demo = client.get("/api/trades?symbol=BTC/USDT&timeframe=4h&account=demo").json()
+    tr_live = client.get("/api/trades?symbol=BTC/USDT&timeframe=4h&account=live").json()
     assert len(tr_demo) == 1 and tr_demo[0]["mode"] == "paper"
     assert len(tr_live) == 1 and tr_live[0]["mode"] == "live"
 
@@ -222,7 +222,7 @@ def test_spa_routes_and_accounts_api_flow(tmp_path, monkeypatch):
 
     # 6. Guardrail ao iniciar Conta Real com LIVE_TRADING_ENABLED=False
     r_start_live = client.post(
-        "/api/bot/start?symbol=BTC/USDT&timeframe=1h&account=live&trading_mode=live",
+        "/api/bot/start?symbol=BTC/USDT&timeframe=4h&account=live&trading_mode=live",
         headers=csrf_headers,
     )
     assert r_start_live.status_code == 400
@@ -258,8 +258,8 @@ def test_dual_account_automatic_ai_evolution_sync(tmp_path, monkeypatch):
 
     storage = ModelPersistence(models_dir=models_dir)
     cols = ["f1", "f2", "f3", "f4"]
-    storage.save_model(_make_dummy_rf(21, 0.65), 1, 0.65, cols, "BTC/USDT", "1h")
-    storage.save_model(_make_dummy_rf(22, 0.74), 2, 0.74, cols, "BTC/USDT", "1h")
+    storage.save_model(_make_dummy_rf(21, 0.65), 1, 0.65, cols, "BTC/USDT", "4h")
+    storage.save_model(_make_dummy_rf(22, 0.74), 2, 0.74, cols, "BTC/USDT", "4h")
 
     monkeypatch.setattr(srv, "DB_PATH", db_path)
     monkeypatch.setattr(srv, "MODELS_DIR", models_dir)
@@ -269,7 +269,7 @@ def test_dual_account_automatic_ai_evolution_sync(tmp_path, monkeypatch):
     csrf_headers = {"X-CSRF-Token": srv.CSRF_TOKEN, "Origin": "http://127.0.0.1:8000"}
 
     # Overview vem com auto-evolução ativa por padrão nas duas contas
-    ov = client.get("/api/accounts/overview?symbol=BTC/USDT&timeframe=1h").json()
+    ov = client.get("/api/accounts/overview?symbol=BTC/USDT&timeframe=4h").json()
     assert ov["policy"]["auto_promote_to_live"] is True
     assert ov["policy"]["auto_evolve_both_accounts"] is True
 
@@ -277,14 +277,14 @@ def test_dual_account_automatic_ai_evolution_sync(tmp_path, monkeypatch):
     r_sync = client.post(
         "/api/accounts/policy",
         headers=csrf_headers,
-        json={"auto_promote_to_live": True, "symbol": "BTC/USDT", "timeframe": "1h"},
+        json={"auto_promote_to_live": True, "symbol": "BTC/USDT", "timeframe": "4h"},
     )
     assert r_sync.status_code == 200
     assert r_sync.json()["synced_version"] == 2
 
-    champ = storage.load_live_champion_metadata("BTC/USDT", "1h")
+    champ = storage.load_live_champion_metadata("BTC/USDT", "4h")
     assert champ is not None and champ["version"] == 2 and champ["promoted_by"] == "auto"
-    promos = db.get_model_promotions("BTC/USDT", "1h")
+    promos = db.get_model_promotions("BTC/USDT", "4h")
     assert len(promos) == 1 and promos[0]["promoted_by"] == "auto" and promos[0]["model_version"] == 2
 
 
@@ -299,21 +299,22 @@ def test_operational_timeframes_only_1h_and_above(tmp_path, monkeypatch):
     client = TestClient(srv.app)
     csrf_headers = {"X-CSRF-Token": srv.CSRF_TOKEN, "Origin": "http://127.0.0.1:8000"}
 
-    # Timeframes abaixo de 1h devem ser rejeitados no start do robô, treino e promoção
-    for bad_tf in ("1m", "3m", "5m", "15m", "30m"):
+    # Timeframes abaixo de 4h (incluindo 1h) devem ser rejeitados no start do robô, treino e promoção
+    for bad_tf in ("1m", "3m", "5m", "15m", "30m", "1h"):
         assert client.post(f"/api/bot/start?symbol=BTC/USDT&timeframe={bad_tf}&account=demo", headers=csrf_headers).status_code == 422
         assert client.post(f"/api/ai/train?symbol=BTC/USDT&timeframe={bad_tf}", headers=csrf_headers).status_code == 422
         assert client.post("/api/accounts/promote-model", headers=csrf_headers, json={"symbol": "BTC/USDT", "timeframe": bad_tf}).status_code == 400
 
-    # LiveOrderApprovalStore também rejeita timeframes < 1h e aceita 1h, 4h, 1d
+    # LiveOrderApprovalStore também rejeita timeframes < 4h e aceita exclusivamente 4h e 1d (Swing 4h–2d)
     store = LiveOrderApprovalStore(db_path)
-    with pytest.raises(ValueError):
-        store.create_proposal(
-            symbol="BTC/USDT", timeframe="15m", model_version=1, prob_up=0.72,
-            confidence_threshold=0.65, entry_price=90000.0, sl_pct=0.01, tp_pct=0.02,
-            amount_usdt=50.0, notify=False,
-        )
-    for ok_tf in ("1h", "4h", "1d"):
+    for bad_live_tf in ("15m", "1h"):
+        with pytest.raises(ValueError):
+            store.create_proposal(
+                symbol="BTC/USDT", timeframe=bad_live_tf, model_version=1, prob_up=0.72,
+                confidence_threshold=0.65, entry_price=90000.0, sl_pct=0.01, tp_pct=0.02,
+                amount_usdt=50.0, notify=False,
+            )
+    for ok_tf in ("4h", "1d"):
         p, created = store.create_proposal(
             symbol="BTC/USDT", timeframe=ok_tf, model_version=2, prob_up=0.75,
             confidence_threshold=0.65, entry_price=90000.0, sl_pct=0.011, tp_pct=0.018,
@@ -355,9 +356,9 @@ def test_live_order_approval_queue_notifications_and_admin_telegram(tmp_path, mo
 
     store = la.LiveOrderApprovalStore(db_path)
 
-    # 1. Cria proposta em BTC/USDT 1h -> envia Telegram e WhatsApp
+    # 1. Cria proposta em BTC/USDT 4h -> envia Telegram e WhatsApp
     p1, c1 = store.create_proposal(
-        symbol="BTC/USDT", timeframe="1h", model_version=12, prob_up=0.76,
+        symbol="BTC/USDT", timeframe="4h", model_version=12, prob_up=0.76,
         confidence_threshold=0.65, entry_price=95000.0, sl_pct=0.011, tp_pct=0.018,
         amount_usdt=50.0, reason="Campeão v12",
     )
@@ -367,7 +368,7 @@ def test_live_order_approval_queue_notifications_and_admin_telegram(tmp_path, mo
 
     # 2. Deduplicação no mesmo par/timeframe, MAS permite buscar e enfileirar outro ativo (ETH/USDT) em paralelo!
     p1_dup, c1_dup = store.create_proposal(
-        symbol="BTC/USDT", timeframe="1h", model_version=12, prob_up=0.77,
+        symbol="BTC/USDT", timeframe="4h", model_version=12, prob_up=0.77,
         confidence_threshold=0.65, entry_price=95100.0, sl_pct=0.011, tp_pct=0.018,
         amount_usdt=50.0,
     )
@@ -485,7 +486,7 @@ def test_global_stock_exchanges_vix_and_pre_order_intelligence(tmp_path, monkeyp
     TradingDatabase(db_path)
     store = la.LiveOrderApprovalStore(db_path)
     prop, created = store.create_proposal(
-        symbol="BTC/USDT", timeframe="1h", model_version=12, prob_up=0.77,
+        symbol="BTC/USDT", timeframe="4h", model_version=12, prob_up=0.77,
         confidence_threshold=0.65, entry_price=95500.0, sl_pct=0.011, tp_pct=0.018,
         amount_usdt=50.0, notify=False, pre_order_intel=intel_ok,
     )

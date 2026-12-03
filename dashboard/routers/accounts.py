@@ -42,7 +42,7 @@ _TF_RE = re.compile(OPERATIONAL_TIMEFRAME_PATTERN)
 @router.get("/api/accounts/overview")
 def get_accounts_overview(
     symbol: str = Query(default="BTC/USDT", pattern=SYMBOL_PATTERN),
-    timeframe: str = Query(default="1h", pattern=TIMEFRAME_PATTERN),
+    timeframe: str = Query(default="4h", pattern=TIMEFRAME_PATTERN),
 ):
     """Retorna visão comparativa completa das duas contas (Demo / Treino IA e Conta Real / Live)."""
     return build_accounts_overview(
@@ -56,7 +56,7 @@ def get_accounts_overview(
 @router.get("/api/accounts/live-readiness")
 def get_live_readiness(
     symbol: str = Query(default="BTC/USDT", pattern=SYMBOL_PATTERN),
-    timeframe: str = Query(default="1h", pattern=TIMEFRAME_PATTERN),
+    timeframe: str = Query(default="4h", pattern=TIMEFRAME_PATTERN),
 ):
     champ_meta = ModelPersistence(models_dir=get_models_dir()).load_live_champion_metadata(symbol, timeframe)
     return build_live_readiness(symbol, champ_meta)

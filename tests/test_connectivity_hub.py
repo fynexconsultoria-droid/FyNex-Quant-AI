@@ -38,8 +38,15 @@ def test_yahoo_quote_failover_to_mt5_and_stale_cache(monkeypatch):
     yahoo_feed.clear_forex_caches()
 
     # 1. Yahoo falha -> failover automático busca cotação ao vivo via Exness MT5!
+    from core import forex_market as fm_mod
+
     monkeypatch.setattr(
         yahoo_feed,
+        "_fetch_yahoo_chart",
+        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("Yahoo 429 rate limit")),
+    )
+    monkeypatch.setattr(
+        fm_mod,
         "_fetch_yahoo_chart",
         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("Yahoo 429 rate limit")),
     )
