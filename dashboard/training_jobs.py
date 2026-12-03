@@ -384,17 +384,24 @@ def get_evolution_curriculum_status(db_path: Optional[str] = None) -> Dict[str, 
     db = TradingDatabase(db_path=path)
     phase_idx = _parse_int(db.get_account_setting("ai_evolution_phase_idx", "0"), 0, 0, 1_000_000)
     leader_idx = _parse_int(db.get_account_setting("ai_evolution_leader_idx", "0"), 0, 0, 1_000_000)
+    discovery_idx = _parse_int(db.get_account_setting("ai_evolution_discovery_idx", "0"), 0, 0, 1_000_000)
+    from core.intelligence.ai_goals import EXPANSION_DISCOVERY_SYMBOLS, detect_gain_stagnation
+
     drift = detect_concept_drift(db_path=path)
+    stagnation = detect_gain_stagnation(db_path=path)
     cur_phase = TRAINING_CURRICULUM_PHASES[phase_idx % len(TRAINING_CURRICULUM_PHASES)]
     next_leader = ROTATING_LEADER_SYMBOLS[leader_idx % len(ROTATING_LEADER_SYMBOLS)]
+    next_discovery = EXPANSION_DISCOVERY_SYMBOLS[discovery_idx % len(EXPANSION_DISCOVERY_SYMBOLS)]
     return {
         "phase_index": phase_idx % len(TRAINING_CURRICULUM_PHASES),
         "total_phases": len(TRAINING_CURRICULUM_PHASES),
         "completed_phases_total": phase_idx,
         "next_phase": cur_phase,
         "next_leader_symbol": next_leader,
+        "next_discovery_symbol": next_discovery,
         "phases": list(TRAINING_CURRICULUM_PHASES),
         "drift": drift,
+        "stagnation": stagnation,
     }
 
 
@@ -403,18 +410,20 @@ def _run_evolution_phase_job(
     trigger: str = "auto",
 ) -> None:
     """
-    Executa a próxima fase do Currículo Contínuo de 4 Fases (nunca estagna em um único ativo):
-    1. MACRO_SYNC: atualiza benchmarks intermercado + MT5 + PRAGMA optimize
-    2. CROSS_MACRO_EVOLVE: retreina CROSS/MACRO [1h]
-    3. CROSS_STOCKS_EVOLVE: retreina CROSS/STOCKS [1h]
+    Executa a próxima fase do Currículo Contínuo de 5 Fases (nunca estagna em um platô):
+    1. MACRO_SYNC: atualiza benchmarks intermercado + MT5 (4h/1d) + PRAGMA optimize
+    2. CROSS_MACRO_EVOLVE: retreina CROSS/MACRO [4h]
+    3. CROSS_STOCKS_EVOLVE: retreina CROSS/STOCKS [4h]
     4. LEADER_SPECIALIZATION: retreina líder em rotação + audita metas/XP/drift
-    Quando Concept Drift é detectado, prioriza readaptação imediata dos Rankers Cross-Asset.
+    5. OPPORTUNITY_DISCOVERY: explora novos ativos 4h fora do topo atual para quebrar platôs
     """
     from core.intelligence.ai_goals import (
         AIGoalsStore,
+        EXPANSION_DISCOVERY_SYMBOLS,
         ROTATING_LEADER_SYMBOLS,
         TRAINING_CURRICULUM_PHASES,
         detect_concept_drift,
+        detect_gain_stagnation,
     )
     from core.ml.cross_asset import CROSS_MACRO_UNIVERSE, train_cross_asset_ranker
     from core.ml.intermarket_features import INTERMARKET_BENCHMARKS
@@ -426,12 +435,16 @@ def _run_evolution_phase_job(
         db = TradingDatabase(db_path=db_path)
         phase_idx = _parse_int(db.get_account_setting("ai_evolution_phase_idx", "0"), 0, 0, 1_000_000)
         leader_idx = _parse_int(db.get_account_setting("ai_evolution_leader_idx", "0"), 0, 0, 1_000_000)
+        discovery_idx = _parse_int(db.get_account_setting("ai_evolution_discovery_idx", "0"), 0, 0, 1_000_000)
         drift = detect_concept_drift(db_path=db_path)
+        stagnation = detect_gain_stagnation(db_path=db_path)
         phase = TRAINING_CURRICULUM_PHASES[phase_idx % len(TRAINING_CURRICULUM_PHASES)]
         phase_code = phase["code"]
 
         if drift["drift_detected"] and phase_code == "MACRO_SYNC":
             phase_code = "CROSS_MACRO_EVOLVE"
+        elif stagnation["stagnation_detected"] and phase_code == "MACRO_SYNC":
+            phase_code = "OPPORTUNITY_DISCOVERY"
 
         _set_train_state(
             symbol=phase_code,
@@ -440,7 +453,11 @@ def _run_evolution_phase_job(
             stage=f"[{tag}] {phase['label']}...",
         )
 
-        result_payload: Dict[str, Any] = {"phase": phase_code, "drift_override": bool(drift["drift_detected"])}
+        result_payload: Dict[str, Any] = {
+            "phase": phase_code,
+            "drift_override": bool(drift["drift_detected"]),
+            "stagnation_override": bool(stagnation["stagnation_detected"]),
+        }
         xp_gain = 60
 
         if phase_code == "MACRO_SYNC":
@@ -523,7 +540,7 @@ def _run_evolution_phase_job(
                 f"(PF {w.get('profit_factor', 0):.2f} | AUC {w.get('roc_auc', 0):.3f} | PnL {w.get('sim_pnl_pct', 0):+.1f}%)"
             )
 
-        else:
+        elif phase_code == "LEADER_SPECIALIZATION":
             leader_sym = ROTATING_LEADER_SYMBOLS[leader_idx % len(ROTATING_LEADER_SYMBOLS)]
             _set_train_state(progress_pct=30, stage=f"[{tag}] Fase 4: Especializando líder {leader_sym} [4h]...")
             if not offline:
@@ -565,6 +582,48 @@ def _run_evolution_phase_job(
             db.set_account_setting("ai_evolution_leader_idx", str(leader_idx + 1))
             xp_gain = 80
 
+        else:
+            disc_sym = EXPANSION_DISCOVERY_SYMBOLS[discovery_idx % len(EXPANSION_DISCOVERY_SYMBOLS)]
+            _set_train_state(progress_pct=30, stage=f"[{tag}] Fase 5: Descoberta anti-estagnação {disc_sym} [4h]...")
+            if not offline:
+                try:
+                    train_ai.download_deep_history(db, symbol=disc_sym, timeframe="4h", target_candles=3000, prefer_mt5=True)
+                except Exception:
+                    pass
+            df_d = db.get_recent_candles(disc_sym, "4h", limit=3000)
+            if len(df_d) >= 120:
+                summ = train_ai.train_and_select_best_model(
+                    df_d,
+                    symbol=disc_sym,
+                    timeframe="4h",
+                    models_dir=models_dir,
+                    save_winner=True,
+                    db_path=db_path,
+                )
+                w = summ.get("winner") or {}
+                result_payload.update({"discovery_symbol": disc_sym, "winner": w, "model_version": summ["model_version"]})
+                try:
+                    macro_intelligence.MacroLearningStore(db_path).record_learning_cycle(
+                        symbol=disc_sym,
+                        timeframe="4h",
+                        model_version=int(summ.get("model_version", 1)),
+                        model_type=str(w.get("model_type", "ensemble")),
+                        metrics=w,
+                        macro_score=0.0,
+                        promoted=True,
+                        notes=f"Evolução Contínua Fase 5 (Descoberta Anti-Estagnação) — {disc_sym} [4h]",
+                    )
+                except Exception:
+                    pass
+                final_stage = (
+                    f"[{tag}] Fase 5 concluída: novo candidato {disc_sym} [4h] v{summ['model_version']} "
+                    f"(PF {w.get('profit_factor', 0):.2f} | PnL {w.get('sim_pnl_pct', 0):+.1f}%)"
+                )
+            else:
+                final_stage = f"[{tag}] Fase 5 concluída (varredura anti-estagnação para {disc_sym})."
+            db.set_account_setting("ai_evolution_discovery_idx", str(discovery_idx + 1))
+            xp_gain = 110
+
         db.set_account_setting("ai_evolution_phase_idx", str(phase_idx + 1))
         goals_store = AIGoalsStore(db_path=db_path, models_dir=models_dir)
         goals_store.award_xp(xp_gain, goal_code=f"phase_{phase_code.lower()}", note=final_stage)
@@ -598,7 +657,7 @@ def start_evolution_phase_job(
     offline: bool = False,
     trigger: str = "manual",
 ) -> Dict[str, Any]:
-    """Dispara em background a próxima fase do currículo evolutivo de 4 fases."""
+    """Dispara em background a próxima fase do currículo evolutivo de 5 fases (Swing 4h–2d)."""
     with _AI_TRAIN_LOCK:
         if _AI_TRAIN_STATE["running"]:
             return {
@@ -608,9 +667,9 @@ def start_evolution_phase_job(
         _AI_TRAIN_STATE.update({
             "running": True,
             "symbol": "EVOLUTION",
-            "timeframe": "1h",
+            "timeframe": "4h",
             "progress_pct": 5,
-            "stage": "Iniciando próxima fase de evolução contínua da IA...",
+            "stage": "Iniciando próxima fase de evolução contínua da IA (4h–2d)...",
             "error": None,
             "last_result": None,
             "trigger": trigger,

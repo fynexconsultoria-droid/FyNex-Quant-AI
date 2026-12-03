@@ -12,6 +12,7 @@ from dashboard.schemas import (
     SYMBOL_PATTERN,
     TIMEFRAME_PATTERN,
     AiChatPayload,
+    AiCustomGoalPayload,
     AiGoalUpdatePayload,
     AiTrainSchedulePayload,
 )
@@ -165,6 +166,27 @@ def update_ai_goal_target(payload: AiGoalUpdatePayload):
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     return {"status": "updated", "goals_state": updated}
+
+
+@router.post("/api/ai/goals/custom", dependencies=[Depends(require_csrf)])
+def create_custom_ai_goal(payload: AiCustomGoalPayload):
+    """Cria uma nova meta progressiva personalizada que também sobe de nível automaticamente."""
+    from core.intelligence.ai_goals import AIGoalsStore
+
+    store = AIGoalsStore(db_path=_db_path())
+    try:
+        updated = store.add_custom_goal(
+            code=payload.code,
+            title=payload.title,
+            target_value=payload.target_value,
+            unit=payload.unit,
+            step_mult=payload.step_mult,
+            xp_reward=payload.xp_reward,
+            description=payload.description,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {"status": "created", "goals_state": updated}
 
 
 @router.post("/api/ai/train/evolution-phase", dependencies=[Depends(require_csrf)])

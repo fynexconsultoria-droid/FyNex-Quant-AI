@@ -236,6 +236,7 @@ def save_micro_bankroll_plan(payload: MicroBankrollConfigPayload):
         account_type=payload.account_type,
         usd_brl_rate=payload.usd_brl_rate,
         lock_on_target=payload.lock_on_target,
+        auto_advance_cycle=payload.auto_advance_cycle,
         reset_cycle=payload.reset_cycle,
     )
     return {

@@ -272,18 +272,20 @@ def answer_ai_chat(
         plan = MicroBankrollManager(db_path=db_path).get_plan_status()
         st = plan["stage"]
         compat = ", ".join(plan["compatible_symbols"][:8]) or "Use conta Exness Standard Cent"
+        ladder_str = " → ".join(f"R$ {step['to_brl']:.0f}" for step in plan.get("milestones_ladder", [])[:4])
         reply = (
-            f"💰 **Gestão de Micro-Caixa — Projeto Dobra ({plan['config']['target_multiplier']:.1f}×)**\n\n"
+            f"💰 **Gestão de Micro-Caixa — Escada Infinita (Ciclo #{plan['cycle_number']} • {plan['config']['target_multiplier']:.1f}×)**\n\n"
             f"• Capital Atual / Alvo: **R$ {plan['current_equity_brl']:.2f}** → **R$ {plan['target_equity_brl']:.2f}** "
             f"(`{plan['progress_pct']:.1f}%` | ~`${plan['current_equity_usd']:.2f}` → `${plan['target_equity_usd']:.2f} USD`)\n"
+            f"• Próximos Degraus (Auto-Rollover {'ATIVO' if plan['config'].get('auto_advance_cycle', True) else 'MANUAL'}): `{ladder_str}`\n"
             f"• Fase Ativa: **{st['name']}** ({st['summary']})\n"
             f"• Risco por Trade: **{plan['risk_per_trade_pct']:.1f}%** (`R$ {plan['risk_per_trade_brl']:.2f}` / `${plan['risk_per_trade_usd']:.2f}`) | "
             f"Stop Diário: **R$ {plan['daily_loss_limit_brl']:.2f}** | R:R mín.: **{st['min_rr']:.1f}:1**\n"
-            f"• Piso Protegido: **R$ {plan['protected_floor_brl']:.2f}** | Estimativa p/ dobrar: **~{plan['estimated_net_wins_to_double']} acertos líquidos**\n"
+            f"• Piso Blindado: **R$ {plan['protected_floor_brl']:.2f}** | Estimativa p/ dobrar: **~{plan['estimated_net_wins_to_double']} acertos líquidos**\n"
             f"• Ativos compatíveis ({plan['config']['account_type'].upper()}): `{compat}`\n"
             f"• 💡 {plan['broker_tip']}"
         )
-    elif any(re.search(rf"\b{p}\b", norm) for p in ("meta", "metas", "objetivo", "objetivos", "motivacao", "lateralizacao", "regime", "fase", "fases")):
+    elif any(re.search(rf"\b{p}\b", norm) for p in ("meta", "metas", "objetivo", "objetivos", "motivacao", "lateralizacao", "regime", "fase", "fases", "estagnacao", "plato")):
         intent = "goals_and_regime"
         from core.intelligence.ai_goals import AIGoalsStore, evaluate_goal_posture
         from dashboard.training_jobs import get_evolution_curriculum_status
@@ -291,16 +293,23 @@ def answer_ai_chat(
         gs = AIGoalsStore(db_path=db_path).evaluate_all_goals(auto_escalate=True)
         post = evaluate_goal_posture(db_path=db_path)
         curr = get_evolution_curriculum_status(db_path=db_path)
+        stag = post.get("stagnation") or {}
         goal_lines = [
             f"  • **{g['title']}** (Nível {g['tier']}): **{g['current_value']} / {g['target_value']} {g['unit']}** ({g['progress_pct']:.0f}%)"
             for g in gs["goals"]
         ]
+        stag_txt = (
+            f"🔥 Platô detectado ({'; '.join(stag.get('reasons') or [])}) — acionando descoberta de novos líderes!"
+            if stag.get("stagnation_detected")
+            else "🟢 Sem estagnação (expansão ativa)"
+        )
         reply = (
-            f"🎯 **Metas, Motivação & Evolução Contínua (Nível {gs['infinite_level']} — {gs['rank_title']} | {gs['total_xp']} XP)**\n\n"
-            f"• Postura Atual: **{post['label']}** (ajuste filtro: `{post['score_delta']:+.0f} pts`)\n"
-            f"• Regime Detectado: **{post['regime']['label']}** em `{post['regime']['symbol']}` (ADX {post['regime']['adx_14']})\n"
-            f"• Próxima Fase de Treino: **{curr['next_phase']['label']}**\n"
-            f"• Metas Progressivas Ativas:\n" + "\n".join(goal_lines)
+            f"🎯 **Metas Infinitas, Anti-Estagnação & Evolução Contínua (Nível {gs['infinite_level']} — {gs['rank_title']} | {gs['total_xp']} XP)**\n\n"
+            f"• Postura Atual: **{post['label']}** (ajuste filtro: `{post['score_delta']:+.1f} pts`)\n"
+            f"• Regime Detectado (4h): **{post['regime']['label']}** em `{post['regime']['symbol']}` (ADX {post['regime']['adx_14']})\n"
+            f"• Anti-Estagnação: **{stag_txt}**\n"
+            f"• Próxima Fase de Treino ({curr['total_phases']} fases): **{curr['next_phase']['label']}**\n"
+            f"• Metas Progressivas Ativas ({len(gs['goals'])}):\n" + "\n".join(goal_lines)
         )
     elif any(re.search(rf"\b{p}\b", norm) for p in ("erro", "erros", "errou", "falha", "falhou", "licao", "licoes", "autopsia", "postmortem")):
         intent = "error_lessons"

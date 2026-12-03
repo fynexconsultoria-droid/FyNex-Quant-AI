@@ -35,11 +35,21 @@ def test_micro_bankroll_defaults_and_4_stage_progression(tmp_path):
     assert p4["stage"]["stage"] == 4
     assert p4["risk_per_trade_pct"] == pytest.approx(1.5)
 
-    # Meta 2× atingida (R$ 400+): bloqueia novas entradas se lock_on_target=True
+    # Meta 2× atingida (R$ 400+): com Auto-Rollover Infinito (padrão), NÃO estagna — avança para Ciclo #2 (R$ 408 → R$ 816) e blinda 90% do lucro!
     eq_doubled = p1["config"]["target_usd"] * 1.02
     p5 = mbm.get_plan_status(current_equity_usd=eq_doubled)
-    assert p5["target_reached"] is True
-    assert p5["locked_for_new_entries"] is True
+    assert p5["cycle_advanced_now"] is True
+    assert p5["cycle_number"] == 2
+    assert p5["cycles_completed"] == 1
+    assert p5["target_equity_brl"] >= 800.0
+    assert p5["ratchet_floor_brl"] >= 360.0
+    assert p5["locked_for_new_entries"] is False
+
+    # Modo opcional manual (auto_advance_cycle=False + lock_on_target=True) continua travando se o usuário escolher sacar
+    mbm.update_config(initial_brl=200.0, target_multiplier=2.0, lock_on_target=True, auto_advance_cycle=False, reset_cycle=True)
+    p_lock = mbm.get_plan_status(current_equity_usd=eq_doubled)
+    assert p_lock["target_reached"] is True
+    assert p_lock["locked_for_new_entries"] is True
 
 
 def test_micro_bankroll_blocks_oversized_min_lot_on_standard_and_allows_on_cent(tmp_path):

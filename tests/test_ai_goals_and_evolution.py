@@ -15,6 +15,7 @@ from core.database import TradingDatabase
 from core.intelligence.ai_goals import (
     AIGoalsStore,
     detect_concept_drift,
+    detect_gain_stagnation,
     detect_market_regime,
     evaluate_goal_posture,
 )
@@ -75,8 +76,8 @@ def test_goals_auto_escalate_and_award_infinite_xp(tmp_path):
     assert any(c["code"] == "daily_profit_usd" for c in st["newly_completed"])
 
     daily = next(g for g in st["goals"] if g["code"] == "daily_profit_usd")
-    assert daily["tier"] == 2
-    assert daily["target_value"] > 25.0  # Escalou automaticamente para o próximo nível!
+    assert daily["tier"] >= 2
+    assert daily["target_value"] > 40.0  # Escalou automaticamente acima do ganho atual para nunca estagnar!
 
     # Atualização manual da meta funciona e rejeita valor negativo
     st2 = store.update_goal_target("daily_profit_usd", 120.0)
@@ -138,13 +139,73 @@ def test_concept_drift_triggers_recovery_posture(tmp_path):
 
 def test_curriculum_status_and_ai_chat_goals_intent(tmp_path):
     db_path = str(tmp_path / "chat_goals.db")
-    TradingDatabase(db_path=db_path).save_candles("US500/USD", "1h", _make_strong_trend_df())
+    TradingDatabase(db_path=db_path).save_candles("US500/USD", "4h", _make_strong_trend_df())
 
     curr = get_evolution_curriculum_status(db_path=db_path)
-    assert curr["total_phases"] == 4
+    assert curr["total_phases"] == 5
     assert curr["next_phase"]["code"] == "MACRO_SYNC"
+    assert any(p["code"] == "OPPORTUNITY_DISCOVERY" for p in curr["phases"])
 
     resp = ai_chat.answer_ai_chat("quais sao suas metas e o regime atual?", db_path=db_path, now_utc=datetime(2026, 12, 2, 15, 0, tzinfo=timezone.utc))
     assert resp["intent"] == "goals_and_regime"
     assert "XP" in resp["reply"]
     assert "Metas" in resp["reply"]
+    assert "Anti-Estagnação" in resp["reply"]
+
+
+def test_anti_stagnation_multi_step_escalation_custom_goal_and_expansion_push(tmp_path):
+    db_path = str(tmp_path / "anti_stag.db")
+    TradingDatabase(db_path=db_path).save_candles("US500/USD", "4h", _make_strong_trend_df())
+    desk = XTBDeskStore(db_path=db_path)
+
+    # 1. Cria 6 trades andando de lado (platô ~+$3 total) -> detecta estagnação e aciona EXPANSION_PUSH!
+    for i in range(6):
+        p = desk.open_position(
+            symbol="EUR/USD",
+            side="BUY",
+            lots=0.02,
+            leverage=20,
+            quote_override={"price": 1.1000, "bid": 1.0999, "ask": 1.1000},
+        )
+        exit_px = 1.1003 if i % 2 == 0 else 1.0998
+        desk.close_position(
+            p["id"],
+            reason="TAKE_PROFIT" if i % 2 == 0 else "STOP_LOSS",
+            quote_override={"price": exit_px, "bid": exit_px, "ask": exit_px + 0.0001},
+        )
+
+    stag = detect_gain_stagnation(db_path=db_path)
+    assert stag["stagnation_detected"] is True
+    assert stag["trigger_discovery_phase"] is True
+
+    post = evaluate_goal_posture(db_path=db_path, models_dir=str(tmp_path / "m_stag"))
+    assert post["mode"] == "EXPANSION_PUSH"
+    assert post["trigger_discovery_phase"] is True
+
+    # 2. Cria meta personalizada e verifica catálogo expandido (>= 8 metas base + 1 custom = 9)
+    store = AIGoalsStore(db_path=db_path, models_dir=str(tmp_path / "m_stag"))
+    gs = store.add_custom_goal(code="quarterly_expansion", title="Expansão Trimestral", target_value=500.0, unit="USD")
+    codes = {g["code"] for g in gs["goals"]}
+    assert {"monthly_profit_usd", "equity_ath_growth_usd", "compounding_cycles_done", "quarterly_expansion"}.issubset(codes)
+
+    # 3. Grande ganho no mesmo dia (+$70) escala múltiplos degraus imediatos ($25 -> $37.5 -> $56.25 -> $84.38)
+    # e em tendência limpa ativa COMPOUND_MOMENTUM (não trava!)
+    big = desk.open_position(
+        symbol="XAU/USD",
+        side="BUY",
+        lots=0.10,
+        leverage=20,
+        quote_override={"price": 2600.0, "bid": 2599.8, "ask": 2600.0},
+    )
+    desk.close_position(
+        big["id"],
+        reason="TAKE_PROFIT",
+        quote_override={"price": 2607.5, "bid": 2607.5, "ask": 2607.7},
+    )
+    gs2 = store.evaluate_all_goals(auto_escalate=True)
+    daily = next(g for g in gs2["goals"] if g["code"] == "daily_profit_usd")
+    assert daily["tier"] >= 3
+    assert daily["target_value"] > 70.0
+
+    post2 = evaluate_goal_posture(db_path=db_path, models_dir=str(tmp_path / "m_stag"))
+    assert post2["mode"] == "COMPOUND_MOMENTUM"

@@ -127,13 +127,15 @@ class MicroBankrollManager:
     def get_config(self) -> Dict[str, Any]:
         enabled = _safe_bool(self.db.get_account_setting("micro_bankroll_enabled", "1"), True)
         initial_brl = max(50.0, _safe_float(self.db.get_account_setting("micro_initial_brl", str(DEFAULT_MICRO_INITIAL_BRL)), DEFAULT_MICRO_INITIAL_BRL))
+        origin_brl = max(50.0, _safe_float(self.db.get_account_setting("micro_origin_brl", str(initial_brl)), initial_brl))
         target_mult = max(1.2, min(10.0, _safe_float(self.db.get_account_setting("micro_target_mult", str(DEFAULT_MICRO_TARGET_MULT)), DEFAULT_MICRO_TARGET_MULT)))
         saved_rate = _safe_float(self.db.get_account_setting("micro_usd_brl", str(DEFAULT_USD_BRL_RATE)), DEFAULT_USD_BRL_RATE)
         usd_brl = _live_usd_brl_rate(fallback=saved_rate)
         acc_type = (self.db.get_account_setting("micro_account_type", "standard") or "standard").strip().lower()
         if acc_type not in ("standard", "cent"):
             acc_type = "standard"
-        lock_on_target = _safe_bool(self.db.get_account_setting("micro_lock_on_target", "1"), True)
+        auto_advance = _safe_bool(self.db.get_account_setting("micro_auto_advance_cycle", "1"), True)
+        lock_on_target = _safe_bool(self.db.get_account_setting("micro_lock_on_target", "0"), False)
         max_single_risk_cap = max(2.0, min(10.0, _safe_float(self.db.get_account_setting("micro_max_single_risk_pct", "5.5"), 5.5)))
         cycles_done = max(0, int(_safe_float(self.db.get_account_setting("micro_cycles_completed", "0"), 0)))
         initial_usd = round(initial_brl / usd_brl, 2)
@@ -143,8 +145,13 @@ class MicroBankrollManager:
             initial_usd,
             _safe_float(self.db.get_account_setting("micro_high_water_usd", str(initial_usd)), initial_usd),
         )
+        ratchet_floor_usd = max(
+            0.0,
+            _safe_float(self.db.get_account_setting("micro_ratchet_floor_usd", "0.0"), 0.0),
+        )
         return {
             "enabled": enabled,
+            "origin_brl": round(origin_brl, 2),
             "initial_brl": round(initial_brl, 2),
             "target_brl": target_brl,
             "target_multiplier": round(target_mult, 2),
@@ -152,9 +159,11 @@ class MicroBankrollManager:
             "initial_usd": initial_usd,
             "target_usd": target_usd,
             "account_type": acc_type,
+            "auto_advance_cycle": auto_advance,
             "lock_on_target": lock_on_target,
             "max_single_risk_cap_pct": round(max_single_risk_cap, 2),
             "high_water_usd": round(high_water_usd, 2),
+            "ratchet_floor_usd": round(ratchet_floor_usd, 2),
             "cycles_completed": cycles_done,
         }
 
@@ -167,6 +176,7 @@ class MicroBankrollManager:
         account_type: Optional[str] = None,
         usd_brl_rate: Optional[float] = None,
         lock_on_target: Optional[bool] = None,
+        auto_advance_cycle: Optional[bool] = None,
         reset_cycle: bool = False,
     ) -> Dict[str, Any]:
         cfg = self.get_config()
@@ -178,15 +188,60 @@ class MicroBankrollManager:
         if new_type not in ("standard", "cent"):
             new_type = "standard"
         new_lock = cfg["lock_on_target"] if lock_on_target is None else bool(lock_on_target)
+        new_auto = cfg["auto_advance_cycle"] if auto_advance_cycle is None else bool(auto_advance_cycle)
+        if lock_on_target is True and auto_advance_cycle is None:
+            new_auto = False
 
         self.db.set_account_setting("micro_bankroll_enabled", "1" if new_en else "0")
         self.db.set_account_setting("micro_initial_brl", f"{new_brl:.2f}")
+        if initial_brl is not None and cfg["cycles_completed"] == 0:
+            self.db.set_account_setting("micro_origin_brl", f"{new_brl:.2f}")
         self.db.set_account_setting("micro_target_mult", f"{new_mult:.2f}")
         self.db.set_account_setting("micro_usd_brl", f"{new_rate:.4f}")
         self.db.set_account_setting("micro_account_type", new_type)
         self.db.set_account_setting("micro_lock_on_target", "1" if new_lock else "0")
+        self.db.set_account_setting("micro_auto_advance_cycle", "1" if new_auto else "0")
         if reset_cycle:
+            self.db.set_account_setting("micro_origin_brl", f"{new_brl:.2f}")
+            self.db.set_account_setting("micro_cycles_completed", "0")
+            self.db.set_account_setting("micro_ratchet_floor_usd", "0.00")
             self.db.set_account_setting("micro_high_water_usd", f"{round(new_brl / new_rate, 2):.2f}")
+        return self.get_config()
+
+    def _advance_to_next_cycle(self, cfg: Dict[str, Any], eq_usd: float) -> Dict[str, Any]:
+        """
+        Escada Infinita de Dobra (Anti-Estagnação): ao bater a meta (ex.: R$ 200 → R$ 400),
+        sobe automaticamente para o próximo ciclo (R$ 400 → R$ 800 → R$ 1.600 ...),
+        blinda 90% do patamar conquistado (Profit Ratchet) e concede XP na `AIGoalsStore`.
+        """
+        rate = float(cfg["usd_brl_rate"])
+        mult = float(cfg["target_multiplier"])
+        new_cycles = int(cfg["cycles_completed"]) + 1
+        new_base_brl = round(eq_usd * rate, 2)
+        new_target_brl = round(new_base_brl * mult, 2)
+        new_ratchet_usd = max(float(cfg.get("ratchet_floor_usd", 0.0)), round(eq_usd * 0.90, 2))
+
+        self.db.set_account_setting("micro_cycles_completed", str(new_cycles))
+        self.db.set_account_setting("micro_initial_brl", f"{new_base_brl:.2f}")
+        self.db.set_account_setting("micro_ratchet_floor_usd", f"{new_ratchet_usd:.2f}")
+        self.db.set_account_setting("micro_high_water_usd", f"{eq_usd:.2f}")
+
+        try:
+            from core.intelligence.ai_goals import AIGoalsStore
+
+            g_store = AIGoalsStore(db_path=self.db_path)
+            g_store.award_xp(
+                800,
+                goal_code="compounding_cycles_done",
+                note=(
+                    f"Ciclo #{new_cycles} de dobra concluído (R$ {new_base_brl:.2f})! "
+                    f"Nova meta imediata: R$ {new_target_brl:.2f} (Piso blindado: R$ {new_ratchet_usd * rate:.2f})"
+                ),
+            )
+            g_store.evaluate_all_goals(auto_escalate=True)
+        except Exception:
+            pass
+
         return self.get_config()
 
     def _resolve_stage(self, progress_pct: float) -> Dict[str, Any]:
@@ -265,13 +320,25 @@ class MicroBankrollManager:
         today_pnl_usd: float = 0.0,
         consecutive_losses: int = 0,
     ) -> Dict[str, Any]:
-        """Retorna painel completo do plano Micro-Caixa (R$ 200 → R$ 400 • 2×)."""
+        """Retorna painel completo da Escada Infinita de Micro-Caixa (R$ 200 → R$ 400 → R$ 800 → ...)."""
         cfg = self.get_config()
+        rate = cfg["usd_brl_rate"]
+        using_initial = current_equity_usd is None or current_equity_usd <= 0
+        eq_usd = cfg["initial_usd"] if using_initial else float(current_equity_usd)
+
+        # Auto-Rollover Infinito: ao atingir a meta do ciclo (ex.: R$ 400), avança automaticamente
+        # para o próximo ciclo (R$ 400 → R$ 800 → R$ 1.600...) sem estagnar, blindando 90% do lucro!
+        cycle_advanced_now = False
+        if not using_initial and cfg["auto_advance_cycle"]:
+            rollover_guard = 0
+            while eq_usd >= cfg["target_usd"] and rollover_guard < 5:
+                cfg = self._advance_to_next_cycle(cfg, eq_usd)
+                cycle_advanced_now = True
+                rollover_guard += 1
+
         rate = cfg["usd_brl_rate"]
         init_usd = cfg["initial_usd"]
         target_usd = cfg["target_usd"]
-        using_initial = current_equity_usd is None or current_equity_usd <= 0
-        eq_usd = init_usd if using_initial else float(current_equity_usd)
         eq_brl = cfg["initial_brl"] if using_initial else round(eq_usd * rate, 2)
 
         hwm_usd = max(cfg["high_water_usd"], eq_usd)
@@ -295,16 +362,42 @@ class MicroBankrollManager:
         risk_brl = round(risk_usd * rate, 2)
         daily_loss_limit_usd = round(eq_usd * (stage_info["max_daily_loss_pct"] / 100.0), 2)
         daily_loss_limit_brl = round(daily_loss_limit_usd * rate, 2)
-        protected_floor_usd = round(init_usd * float(stage_info["floor_mult"]), 2)
+        stage_floor_usd = round(init_usd * float(stage_info["floor_mult"]), 2)
+        ratchet_floor_usd = round(float(cfg.get("ratchet_floor_usd", 0.0)), 2)
+        protected_floor_usd = round(max(stage_floor_usd, ratchet_floor_usd), 2)
         protected_floor_brl = round(protected_floor_usd * rate, 2)
+        ratchet_floor_brl = round(ratchet_floor_usd * rate, 2)
 
         daily_limit_hit = float(today_pnl_usd) <= -daily_loss_limit_usd
         target_reached = eq_usd >= target_usd
-        locked_for_new_entries = bool(
-            (target_reached and cfg["lock_on_target"])
-            or daily_limit_hit
-            or (stage_info["stage"] >= 2 and eq_usd <= protected_floor_usd)
+        floor_breached = bool(
+            (stage_info["stage"] >= 2 or cfg["cycles_completed"] >= 1)
+            and eq_usd <= protected_floor_usd
+            and not using_initial
         )
+        locked_for_new_entries = bool(
+            (target_reached and cfg["lock_on_target"] and not cfg["auto_advance_cycle"])
+            or daily_limit_hit
+            or floor_breached
+        )
+
+        # Escada dos próximos 4 ciclos de multiplicação (sem teto!)
+        cycle_number = int(cfg["cycles_completed"]) + 1
+        mult = float(cfg["target_multiplier"])
+        milestones_ladder: List[Dict[str, Any]] = []
+        step_base_brl = float(cfg["initial_brl"])
+        for offset in range(4):
+            step_target_brl = round(step_base_brl * mult, 2)
+            milestones_ladder.append({
+                "cycle": cycle_number + offset,
+                "from_brl": round(step_base_brl, 2),
+                "to_brl": step_target_brl,
+                "active": offset == 0,
+            })
+            step_base_brl = step_target_brl
+
+        next_cycle_target_brl = round(cfg["target_brl"] * mult, 2)
+        cumulative_multiplier = round(eq_brl / max(1.0, float(cfg.get("origin_brl", cfg["initial_brl"]))), 2)
 
         # Estimativa realista de trades vencedores líquidos (com R:R da fase) até dobrar
         rem_usd = max(0.0, target_usd - eq_usd)
@@ -350,17 +443,27 @@ class MicroBankrollManager:
         if cfg["account_type"] == "standard" and eq_brl <= 500.0:
             broker_tip = (
                 "Dica Crítica para R$ 200: abra uma conta Exness Standard Cent (USC) — "
-                "seus R$ 200 viram ~3.500 USC e liberam 100% dos ativos (Ouro, Índices e Ações) com risco exato de 2,5% por trade."
+                "seus R$ 200 viram ~3.500 USC e liberam 100% dos ativos com risco exato de 2,5% e rollover infinito."
+            )
+        elif cfg["auto_advance_cycle"]:
+            broker_tip = (
+                f"Escada Infinita ativa (Ciclo #{cycle_number}): ao bater R$ {cfg['target_brl']:.2f}, "
+                f"sobe automaticamente para R$ {next_cycle_target_brl:.2f} blindando 90% do lucro."
             )
         else:
             broker_tip = "Conta Cent ativa: granularidade 100× mais fina permite juros compostos exatos em todos os ativos."
 
         return {
             "config": cfg,
+            "cycle_number": cycle_number,
+            "cycles_completed": cfg["cycles_completed"],
+            "cycle_advanced_now": cycle_advanced_now,
+            "cumulative_multiplier": cumulative_multiplier,
             "current_equity_usd": round(eq_usd, 2),
             "current_equity_brl": eq_brl,
             "target_equity_usd": target_usd,
             "target_equity_brl": cfg["target_brl"],
+            "next_cycle_target_brl": next_cycle_target_brl,
             "remaining_usd": round(rem_usd, 2),
             "remaining_brl": round(rem_usd * rate, 2),
             "progress_pct": progress_pct,
@@ -374,10 +477,12 @@ class MicroBankrollManager:
             "daily_limit_hit": daily_limit_hit,
             "protected_floor_usd": protected_floor_usd,
             "protected_floor_brl": protected_floor_brl,
+            "ratchet_floor_brl": ratchet_floor_brl,
             "drawdown_from_peak_pct": dd_from_peak_pct,
             "drawdown_shield_active": drawdown_shield_active,
             "locked_for_new_entries": locked_for_new_entries,
             "estimated_net_wins_to_double": est_net_wins,
+            "milestones_ladder": milestones_ladder,
             "compatible_symbols": compatible_syms,
             "blocked_symbols_too_large": blocked_syms,
             "broker_tip": broker_tip,
@@ -413,12 +518,12 @@ class MicroBankrollManager:
         if not cfg["enabled"]:
             return {"allowed": True, "bypass": True, "reason": "Micro-Caixa desativado"}
 
-        if plan["target_reached"] and cfg["lock_on_target"]:
+        if plan["target_reached"] and cfg["lock_on_target"] and not cfg["auto_advance_cycle"]:
             return {
                 "allowed": False,
                 "reason": (
-                    f"🏆 Meta 2× atingida (R$ {plan['current_equity_brl']:.2f} >= R$ {plan['target_equity_brl']:.2f})! "
-                    f"Lucro blindado — saque ou inicie novo ciclo."
+                    f"🏆 Meta {cfg['target_multiplier']:.1f}× atingida (R$ {plan['current_equity_brl']:.2f} >= R$ {plan['target_equity_brl']:.2f})! "
+                    f"Lucro blindado — saque ou ative o Auto-Rollover para o Ciclo #{plan['cycle_number'] + 1}."
                 ),
                 "plan": plan,
             }
@@ -431,11 +536,11 @@ class MicroBankrollManager:
                 ),
                 "plan": plan,
             }
-        if st["stage"] >= 2 and current_equity_usd <= plan["protected_floor_usd"]:
+        if (st["stage"] >= 2 or cfg["cycles_completed"] >= 1) and current_equity_usd <= plan["protected_floor_usd"]:
             return {
                 "allowed": False,
                 "reason": (
-                    f"🛡️ Piso protegido da {st['name']} acionado "
+                    f"🛡️ Piso blindado (Ciclo #{plan['cycle_number']} • {st['name']}) acionado "
                     f"(R$ {plan['current_equity_brl']:.2f} <= R$ {plan['protected_floor_brl']:.2f})."
                 ),
                 "plan": plan,

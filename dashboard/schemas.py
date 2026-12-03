@@ -81,6 +81,16 @@ class AiGoalUpdatePayload(BaseModel):
     target_value: float = Field(..., gt=0, le=1_000_000, allow_inf_nan=False)
 
 
+class AiCustomGoalPayload(BaseModel):
+    code: str = Field(..., min_length=3, max_length=48)
+    title: str = Field(..., min_length=3, max_length=80)
+    target_value: float = Field(..., gt=0, le=10_000_000, allow_inf_nan=False)
+    unit: str = Field(default="USD", min_length=1, max_length=16)
+    step_mult: float = Field(default=1.5, ge=1.05, le=5.0, allow_inf_nan=False)
+    xp_reward: int = Field(default=300, ge=50, le=5000)
+    description: str = Field(default="", max_length=220)
+
+
 class MicroBankrollConfigPayload(BaseModel):
     enabled: Optional[bool] = None
     initial_brl: Optional[float] = Field(default=None, ge=50.0, le=100_000.0, allow_inf_nan=False)
@@ -88,6 +98,7 @@ class MicroBankrollConfigPayload(BaseModel):
     account_type: Optional[str] = Field(default=None, pattern="^(standard|cent)$")
     usd_brl_rate: Optional[float] = Field(default=None, ge=3.0, le=10.0, allow_inf_nan=False)
     lock_on_target: Optional[bool] = None
+    auto_advance_cycle: Optional[bool] = None
     reset_cycle: bool = False
 
 

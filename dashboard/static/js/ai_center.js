@@ -404,6 +404,7 @@ export async function fetchMicroBankrollPanel() {
           const brl = Number(document.getElementById("microInitialBrlInput")?.value || 200);
           const mult = Number(document.getElementById("microTargetMultSelect")?.value || 2);
           const accType = document.getElementById("microAccountTypeSelect")?.value || "cent";
+          const autoAdv = Boolean(document.getElementById("microAutoAdvanceCheck")?.checked ?? true);
           const r = await fetch("/api/accounts/micro-bankroll", {
             method: "POST",
             headers: { "Content-Type": "application/json", ...csrfHeaders() },
@@ -412,10 +413,12 @@ export async function fetchMicroBankrollPanel() {
               initial_brl: brl,
               target_multiplier: mult,
               account_type: accType,
+              auto_advance_cycle: autoAdv,
+              lock_on_target: !autoAdv,
             }),
           });
           if (r.ok) {
-            showToast(`Plano Micro-Caixa atualizado: R$ ${brl.toFixed(0)} → R$ ${(brl * mult).toFixed(0)} (${accType.toUpperCase()})`, "success");
+            showToast(`Plano Micro-Caixa atualizado: R$ ${brl.toFixed(0)} → R$ ${(brl * mult).toFixed(0)} (${accType.toUpperCase()} • ${autoAdv ? "Rollover Infinito" : "Trava Manual"})`, "success");
             await fetchMicroBankrollPanel();
           } else {
             showToast("Erro ao salvar plano Micro-Caixa.", "error");
@@ -434,7 +437,7 @@ export async function fetchMicroBankrollPanel() {
     const st = p.stage || {};
     const cfg = p.config || {};
 
-    setText("microStageBadge", st.name || "Fase 1");
+    setText("microStageBadge", `Ciclo #${p.cycle_number || 1} • ${st.name || "Fase 1"}`);
     setText("microProgressBadge", `${Number(p.progress_pct || 0).toFixed(1)}% p/ ${Number(cfg.target_multiplier || 2).toFixed(1)}×`);
     setText(
       "microEquityVal",
@@ -448,11 +451,11 @@ export async function fetchMicroBankrollPanel() {
       "microLimitsVal",
       `Stop R$ ${Number(p.daily_loss_limit_brl || 10).toFixed(2)} / Piso R$ ${Number(p.protected_floor_brl || 160).toFixed(2)}`
     );
+    const ladder = (p.milestones_ladder || []).slice(0, 3).map((s) => `R$ ${Number(s.to_brl || 0).toFixed(0)}`).join(" → ");
     const compat = p.compatible_symbols || [];
-    const blocked = p.blocked_symbols_too_large || [];
     setText(
       "microCompatVal",
-      `${compat.length} liberado(s) • ${blocked.length} bloqueado(s) (${String(cfg.account_type || "standard").toUpperCase()})`
+      ladder ? `${ladder} (${compat.length} ativos ${String(cfg.account_type || "standard").toUpperCase()})` : `${compat.length} ativos`
     );
     setText("microBankrollTip", p.broker_tip || st.summary || "");
 
@@ -468,6 +471,8 @@ export async function fetchMicroBankrollPanel() {
     }
     const typeSel = document.getElementById("microAccountTypeSelect");
     if (typeSel && document.activeElement !== typeSel && cfg.account_type) typeSel.value = cfg.account_type;
+    const autoChk = document.getElementById("microAutoAdvanceCheck");
+    if (autoChk && document.activeElement !== autoChk) autoChk.checked = Boolean(cfg.auto_advance_cycle ?? true);
   } catch (_) {
     // silencioso
   }
@@ -500,6 +505,42 @@ export async function fetchAiGoalsPanel() {
           btn.disabled = false;
         }
       });
+
+      const addGoalBtn = document.getElementById("btnAddCustomGoal");
+      if (addGoalBtn) {
+        addGoalBtn.addEventListener("click", async () => {
+          const title = String(document.getElementById("newGoalTitleInput")?.value || "").trim();
+          const targetVal = Number(document.getElementById("newGoalTargetInput")?.value || 0);
+          const unit = String(document.getElementById("newGoalUnitSelect")?.value || "USD");
+          if (title.length < 3 || !Number.isFinite(targetVal) || targetVal <= 0) {
+            showToast("Informe um nome (3+ letras) e um valor positivo para a nova meta.", "warning");
+            return;
+          }
+          const code = "custom_" + title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32);
+          addGoalBtn.disabled = true;
+          try {
+            const r = await fetch("/api/ai/goals/custom", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", ...csrfHeaders() },
+              body: JSON.stringify({ code, title, target_value: targetVal, unit, step_mult: 1.5, xp_reward: 350 }),
+            });
+            if (r.ok) {
+              showToast(`Nova meta criada: ${title} (${targetVal} ${unit}) — sobe automaticamente ao bater!`, "success");
+              const tIn = document.getElementById("newGoalTitleInput");
+              const vIn = document.getElementById("newGoalTargetInput");
+              if (tIn) tIn.value = "";
+              if (vIn) vIn.value = "";
+              await fetchAiGoalsPanel();
+            } else {
+              showToast("Não foi possível criar a meta.", "error");
+            }
+          } catch (_) {
+            showToast("Erro ao salvar nova meta.", "error");
+          } finally {
+            addGoalBtn.disabled = false;
+          }
+        });
+      }
     }
 
     const res = await fetch("/api/ai/goals");
@@ -509,6 +550,7 @@ export async function fetchAiGoalsPanel() {
     const post = data.posture || {};
     const reg = post.regime || {};
     const drift = post.drift || {};
+    const stag = post.stagnation || {};
     const curr = data.curriculum || {};
 
     setText(
@@ -517,13 +559,15 @@ export async function fetchAiGoalsPanel() {
     );
     setText("aiGoalsPostureBadge", post.label || "⚖️ Equilibrada");
     setText("aiGoalsRegimeVal", `${reg.label || "Observando"} (ADX ${Number(reg.adx_14 || 0).toFixed(0)})`);
-    setText("aiGoalsPostureVal", `${post.mode || "BALANCED"} (${Number(post.score_delta || 0) >= 0 ? "+" : ""}${Number(post.score_delta || 0).toFixed(0)} pts)`);
+    setText("aiGoalsPostureVal", `${post.mode || "BALANCED"} (${Number(post.score_delta || 0) >= 0 ? "+" : ""}${Number(post.score_delta || 0).toFixed(1)} pts)`);
     setText("aiGoalsNextPhaseVal", (curr.next_phase && curr.next_phase.label) || "Fase 1");
     setText(
       "aiGoalsDriftVal",
       drift.drift_detected
         ? `⚠️ Drift (${(drift.reasons || []).join(", ")})`
-        : `🟢 Estável (${Number(drift.recent_win_rate_pct || 50).toFixed(0)}% recente)`
+        : stag.stagnation_detected
+        ? `🔥 Platô (${(stag.reasons || []).join(", ")})`
+        : `🟢 Expansão Ativa (${Number(drift.recent_win_rate_pct || 50).toFixed(0)}% rec.)`
     );
 
     const listEl = document.getElementById("aiGoalsList");
@@ -551,7 +595,7 @@ export async function fetchAiGoalsPanel() {
 export async function fetchAiErrorLessons() {
   try {
     const sym = state.activeSymbol || "AAPL/USD";
-    const tf = state.activeTimeframe || "1h";
+    const tf = state.activeTimeframe || "4h";
     const q = new URLSearchParams({ symbol: sym, timeframe: tf, limit: "8" });
     const res = await fetch(`/api/ai/error-lessons?${q.toString()}`);
     if (!res.ok) return;
