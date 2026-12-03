@@ -24,6 +24,7 @@ from strategy_config import StrategyProfile
 
 CROSS_STOCKS_SYMBOL = "CROSS/STOCKS"
 CROSS_MACRO_SYMBOL = "CROSS/MACRO"
+CROSS_CRYPTO_SYMBOL = "CROSS/CRYPTO"
 
 CROSS_MACRO_UNIVERSE: Tuple[str, ...] = (
     "XAU/USD",
@@ -34,6 +35,14 @@ CROSS_MACRO_UNIVERSE: Tuple[str, ...] = (
     "US500/USD",
     "US100/USD",
     "US30/USD",
+)
+
+CROSS_CRYPTO_UNIVERSE: Tuple[str, ...] = (
+    "BTC/USDT",
+    "ETH/USDT",
+    "SOL/USDT",
+    "BNB/USDT",
+    "XRP/USDT",
 )
 
 
@@ -102,14 +111,14 @@ def train_cross_asset_ranker(
     timeframe: str = "4h",
     symbols: Optional[Sequence[str]] = None,
     per_symbol_limit: int = 3000,
-    candidates: Tuple[str, ...] = ("rf", "et", "hgb", "ensemble"),
+    candidates: Tuple[str, ...] = ("rf", "et", "hgb", "logit", "stack"),
     models_dir: str = DEFAULT_MODELS_DIR,
     save_winner: bool = True,
 ) -> Dict[str, Any]:
     """
-    Treina um modelo único Cross-Asset Ranker sobre todos os ativos da classe
-    (`stocks` -> `CROSS/STOCKS` ou `macro` -> `CROSS/MACRO`), com purge cronológico
-    escalado pelo número de ativos e persistência assinada SHA-256.
+    Treina um modelo único Cross-Asset Ranker v2 sobre todos os ativos da classe
+    (`stocks` -> `CROSS/STOCKS`, `macro` -> `CROSS/MACRO`, `crypto` -> `CROSS/CRYPTO`),
+    com purge cronológico escalado pelo número de ativos e persistência assinada SHA-256.
     """
     from core import stock_ai_trader
     import train_ai
@@ -119,6 +128,10 @@ def train_cross_asset_ranker(
         canonical_symbol = CROSS_STOCKS_SYMBOL
         target_symbols = tuple(symbols) if symbols else stock_ai_trader.EXNESS_STOCK_SYMBOLS
         sample_sym = target_symbols[0] if target_symbols else "AAPL/USD"
+    elif cls_u == "crypto":
+        canonical_symbol = CROSS_CRYPTO_SYMBOL
+        target_symbols = tuple(symbols) if symbols else CROSS_CRYPTO_UNIVERSE
+        sample_sym = target_symbols[0] if target_symbols else "BTC/USDT"
     else:
         canonical_symbol = CROSS_MACRO_SYMBOL
         target_symbols = tuple(symbols) if symbols else CROSS_MACRO_UNIVERSE
@@ -160,12 +173,16 @@ def train_cross_asset_ranker(
         )
         m = getattr(model, "validation_metrics_", {})
         entry = {
+            "engine_version": str(m.get("engine_version", "v2_quant_stack")),
             "model_type": model_type,
+            "calibrator": str(m.get("calibrator", "none")),
             "precision_buy": float(m.get("precision_buy", prec_buy)),
             "holdout_precision_buy": float(m.get("holdout_precision_buy", 0.0)),
             "sim_pnl_pct": float(m.get("sim_pnl_pct", 0.0)),
             "profit_factor": float(m.get("profit_factor", 0.0)),
             "expectancy_pct": float(m.get("expectancy_pct", 0.0)),
+            "sharpe_ratio": float(m.get("sharpe_ratio", 0.0)),
+            "max_drawdown_pct": float(m.get("max_drawdown_pct", 0.0)),
             "roc_auc": float(m.get("roc_auc", 0.5)),
             "optimal_threshold": float(m.get("optimal_threshold", profile.confidence)),
             "brier_score": float(m.get("brier_score", 0.25)),
@@ -185,10 +202,10 @@ def train_cross_asset_ranker(
             tier = 0
         score = (
             tier,
+            entry["sharpe_ratio"],
             entry["sim_pnl_pct"],
             entry["profit_factor"],
             entry["roc_auc"],
-            entry["precision_buy"],
             -entry["brier_score"],
         )
         if best_entry is None or score > best_score:

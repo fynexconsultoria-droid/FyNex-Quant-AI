@@ -2,9 +2,9 @@
 setlocal
 cd /d "%~dp0"
 chcp 65001 >nul
-echo =========================================================
-echo       FyNex IA - Treinamento Histórico Profundo (4h — Swing 4h–2d)
-echo =========================================================
+echo ========================================================================
+echo   FyNex IA - Motor de Treinamento ML v2 (45 Features • Swing 4h–2d)
+echo ========================================================================
 echo.
 
 if exist ".venv\Scripts\python.exe" (
@@ -15,8 +15,8 @@ if exist ".venv\Scripts\python.exe" (
     set "PY_EXE=python"
 )
 
-echo Treinando Rankers Cross-Asset (4h) e lideres multi-ativos...
+echo Reconstruindo suíte completa ML v2 (CROSS/STOCKS, CROSS/MACRO, CROSS/CRYPTO + Líderes 4h)...
 echo.
-"%PY_EXE%" train_ai.py --train-cross-asset --timeframe 4h --candles 3000
+"%PY_EXE%" train_ai.py --rebuild-v2 --candles 3500
 echo.
 pause

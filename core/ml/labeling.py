@@ -1,8 +1,10 @@
 """
-Rotulagem de Variável Alvo (Triple Barrier / Custo-Consciente) — FyNex Quant AI
-===============================================================================
-Constrói a coluna `Target` binária sem look-ahead bias, suportando barreiras
-fixas ou adaptativas por ATR.
+Rotulagem Quantitativa v2 (Triple Barrier Custo-Consciente & Unicidade) — FyNex Quant AI
+========================================================================================
+Constrói a coluna `Target` binária 100% causal (sem look-ahead bias), suportando:
+- Barreiras adaptativas por ATR com desconto de custo real (spread + taxas) na barreira TP;
+- Ponderação de unicidade temporal & magnitude de retorno (López de Prado) para
+  evitar sobreajuste em rótulos sobrepostos de Swing Trade (4h–2d).
 """
 
 from __future__ import annotations
@@ -25,15 +27,17 @@ def create_target(
     max_tp_pct: float = 0.025,
     min_sl_pct: float = 0.005,
     max_sl_pct: float = 0.015,
+    cost_buffer_pct: float = 0.0,
 ) -> pd.DataFrame:
     """
     Constrói a variável dependente binária (`Target`) sem look-ahead bias:
-    - `triple_barrier`: Target=1 se TP for atingido antes do SL dentro de `horizon_candles`.
-      Quando `use_atr_barriers=True` e `atr_pct` existe no DataFrame, escala TP/SL
-      dinamicamente pela volatilidade (ATR) de cada candle.
+    - `triple_barrier`: Target=1 se TP (acrescido de `cost_buffer_pct`) for atingido
+      antes do SL dentro de `horizon_candles`. Grava também `_barrier_bars` (tempo até
+      resolução) e `_barrier_ret` (retorno realizado) para ponderação v2 de unicidade.
     - `next_candle_cost`: Target=1 se o próximo fechamento superar `close * (1 + min_net_return_pct)`.
     """
     df = df.copy()
+    cost_buf = max(0.0, float(cost_buffer_pct))
 
     if mode == "triple_barrier":
         closes = df["close"].to_numpy(dtype=float)
@@ -42,6 +46,8 @@ def create_target(
         atr_vals = df["atr_pct"].to_numpy(dtype=float) if (use_atr_barriers and "atr_pct" in df.columns) else None
         n = len(df)
         targets = np.full(n, np.nan, dtype=float)
+        bars_to_hit = np.full(n, float(max(1, int(horizon_candles))), dtype=float)
+        realized_ret = np.zeros(n, dtype=float)
         h = max(1, int(horizon_candles))
 
         for i in range(0, max(0, n - h)):
@@ -58,24 +64,36 @@ def create_target(
             else:
                 eff_tp = take_profit_pct
                 eff_sl = stop_loss_pct
-            tp_level = entry * (1.0 + eff_tp)
+            tp_level = entry * (1.0 + eff_tp + cost_buf)
             sl_level = entry * (1.0 - eff_sl)
             outcome = 0.0
+            hit_bar = h
+            ret_val = (closes[i + h] - entry) / entry if np.isfinite(closes[i + h]) else 0.0
             for j in range(i + 1, i + h + 1):
                 hit_sl = lows[j] <= sl_level
                 hit_tp = highs[j] >= tp_level
                 if hit_sl and hit_tp:
                     outcome = 0.0
+                    hit_bar = j - i
+                    ret_val = -eff_sl
                     break
                 if hit_sl:
                     outcome = 0.0
+                    hit_bar = j - i
+                    ret_val = -eff_sl
                     break
                 if hit_tp:
                     outcome = 1.0
+                    hit_bar = j - i
+                    ret_val = eff_tp
                     break
             targets[i] = outcome
+            bars_to_hit[i] = float(hit_bar)
+            realized_ret[i] = float(ret_val)
 
         df["Target"] = targets
+        df["_barrier_bars"] = bars_to_hit
+        df["_barrier_ret"] = realized_ret
     else:
         threshold = df["close"] * (1.0 + float(min_net_return_pct))
         df["Target"] = np.where(
@@ -91,6 +109,51 @@ def create_target(
     return df_clean
 
 
+def compute_sample_uniqueness_weights(
+    df: pd.DataFrame,
+    horizon_candles: int = 12,
+) -> np.ndarray:
+    """
+    Calcula pesos por unicidade temporal + magnitude de retorno (López de Prado, Cap. 4):
+    - Rótulos que resolvem rápido e têm menor sobreposição com vizinhos ganham maior peso;
+    - Movimentos limpos (alta magnitude |ret|) pesam mais que timeouts laterais ruidosos;
+    - Normalizado para média 1.0 e limitado a [0.4, 2.2] para estabilidade numérica.
+    """
+    n = len(df)
+    if n <= 2:
+        return np.ones(max(1, n), dtype=float)
+
+    h = max(1, int(horizon_candles))
+    if "_barrier_bars" in df.columns:
+        spans = np.clip(df["_barrier_bars"].to_numpy(dtype=float), 1.0, float(h)).astype(int)
+    else:
+        spans = np.full(n, h, dtype=int)
+
+    # Concorrência aproximada em O(n) via array de diferenças
+    diff = np.zeros(n + h + 2, dtype=float)
+    idx = np.arange(n)
+    np.add.at(diff, idx, 1.0)
+    np.add.at(diff, np.minimum(idx + spans, n + h), -1.0)
+    concurrency = np.maximum(1.0, np.cumsum(diff)[:n])
+    uniq_w = 1.0 / concurrency
+
+    if "_barrier_ret" in df.columns:
+        abs_ret = np.abs(df["_barrier_ret"].to_numpy(dtype=float))
+        med = float(np.nanmedian(abs_ret)) if len(abs_ret) > 0 else 0.0
+        if med > 1e-6:
+            mag_w = 0.6 + 0.4 * np.clip(abs_ret / med, 0.25, 2.5)
+        else:
+            mag_w = np.ones(n, dtype=float)
+    else:
+        mag_w = np.ones(n, dtype=float)
+
+    raw = np.clip(uniq_w * mag_w, 1e-4, None)
+    mean_w = float(np.mean(raw))
+    if mean_w > 0 and np.isfinite(mean_w):
+        raw = raw / mean_w
+    return np.clip(raw, 0.40, 2.20)
+
+
 def create_target_for_profile(
     df: pd.DataFrame,
     profile: object,
@@ -99,6 +162,7 @@ def create_target_for_profile(
     take_profit_pct: float | None = None,
     stop_loss_pct: float | None = None,
     horizon_candles: int | None = None,
+    cost_buffer_pct: float = 0.0,
 ) -> pd.DataFrame:
     """Atalho para `create_target` preenchendo barreiras e ATR a partir de um `StrategyProfile`."""
     return create_target(
@@ -114,4 +178,5 @@ def create_target_for_profile(
         max_tp_pct=float(profile.max_tp_pct),  # type: ignore[attr-defined]
         min_sl_pct=float(profile.min_sl_pct),  # type: ignore[attr-defined]
         max_sl_pct=float(profile.max_sl_pct),  # type: ignore[attr-defined]
+        cost_buffer_pct=cost_buffer_pct,
     )

@@ -1,16 +1,21 @@
 """
-Pacote de Machine Learning, Engenharia de Features e Persistência (FyNex Quant AI)
-==================================================================================
-Re-exporta toda a interface pública do antigo `core/ml.py` (incluindo
-`PlattCalibratedModel` para compatibilidade total com artefatos `.joblib` salvos).
+Pacote de Machine Learning Quantitativo v2 (FyNex Quant AI)
+===========================================================
+Re-exporta toda a interface pública de ML v2 (45 features causais, Stacking
+Cronológico Purgado, Calibração Híbrida Platt/Isotonic, Unicidade López de Prado
+e Cross-Asset Rankers `CROSS/STOCKS`, `CROSS/MACRO`, `CROSS/CRYPTO`).
 """
 
 from core.ml.calibration import (
     DynamicCalibrator,
+    IsotonicCalibratedModel,
     PlattCalibratedModel,
+    compute_equity_curve_stats,
     optimize_confidence_threshold,
 )
 from core.ml.cross_asset import (
+    CROSS_CRYPTO_SYMBOL,
+    CROSS_CRYPTO_UNIVERSE,
     CROSS_MACRO_SYMBOL,
     CROSS_MACRO_UNIVERSE,
     CROSS_STOCKS_SYMBOL,
@@ -24,12 +29,20 @@ from core.ml.intermarket_features import (
     append_intermarket_features,
     load_intermarket_benchmarks,
 )
-from core.ml.labeling import create_target, create_target_for_profile
+from core.ml.labeling import (
+    compute_sample_uniqueness_weights,
+    create_target,
+    create_target_for_profile,
+)
 from core.ml.persistence import ModelPersistence, promote_and_record_champion
 from core.ml.training import (
+    ENGINE_VERSION,
+    CausalWinsorScaler,
+    ChronologicalStackingModel,
     InsufficientLabelsError,
     _base_et,
     _base_hgb,
+    _base_logit,
     _base_rf,
     _build_estimator,
     _combine_sample_weights,
@@ -47,19 +60,27 @@ from core.ml.training import (
 )
 
 __all__ = [
+    "ENGINE_VERSION",
+    "CROSS_CRYPTO_SYMBOL",
+    "CROSS_CRYPTO_UNIVERSE",
     "CROSS_MACRO_SYMBOL",
     "CROSS_MACRO_UNIVERSE",
     "CROSS_STOCKS_SYMBOL",
     "FEATURE_COLUMNS",
     "INTERMARKET_BENCHMARKS",
     "INTERMARKET_FEATURE_COLUMNS",
+    "CausalWinsorScaler",
+    "ChronologicalStackingModel",
     "ModelPersistence",
     "PlattCalibratedModel",
+    "IsotonicCalibratedModel",
     "DynamicCalibrator",
     "InsufficientLabelsError",
     "append_intermarket_features",
     "build_cross_asset_dataset",
     "build_features",
+    "compute_equity_curve_stats",
+    "compute_sample_uniqueness_weights",
     "create_target",
     "create_target_for_profile",
     "load_intermarket_benchmarks",
@@ -70,6 +91,7 @@ __all__ = [
     "_base_rf",
     "_base_et",
     "_base_hgb",
+    "_base_logit",
     "_build_estimator",
     "_combine_sample_weights",
     "_compute_recency_weights",
