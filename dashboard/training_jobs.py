@@ -640,6 +640,18 @@ def _run_evolution_phase_job(
             trigger=trigger,
         )
         _record_training_completion(final_stage, trigger=trigger, db_path=db_path)
+        try:
+            import alerts
+
+            alerts.send_alert(
+                (
+                    f"🧬 {final_stage}\n"
+                    f"Patente IA: Nível {goals_state['infinite_level']} — {goals_state['rank_title']} ({goals_state['total_xp']:,} XP)"
+                ),
+                level="EVOLUTION",
+            )
+        except Exception:
+            pass
     except Exception as exc:
         from core.infra.env_store import scrub_secrets
 

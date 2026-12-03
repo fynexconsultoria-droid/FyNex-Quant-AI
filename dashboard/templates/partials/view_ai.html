@@ -631,14 +631,20 @@
               <span class="ticket-sub" id="waConfigStatus">Receba no WhatsApp: entradas, saídas (lucro/prejuízo), falhas operacionais e resumo diário automático.</span>
             </div>
 
-            <!-- Configuração Opcional do Telegram (Colapsável) -->
+            <!-- Configuração Opcional do Telegram (Central Interativa, IA, Mercado & Conectividade API/Site) -->
             <div class="copilot-telegram-box" id="copilotTelegramBox" style="display:none;">
               <div class="copilot-tg-grid">
                 <input type="password" id="tgBotTokenInput" class="search-input" placeholder="Bot Token do @BotFather (ex: 123456:ABC...)" autocomplete="off">
                 <input type="text" id="tgChatIdInput" class="search-input" placeholder="Seu Chat ID (ex: 987654321)" autocomplete="off">
+                <input type="text" id="tgPublicSiteInput" class="search-input" placeholder="URL do Site Público (opcional, ex: https://seu-site.up.railway.app)" autocomplete="off">
                 <button type="button" class="btn btn-primary" id="btnSaveTelegram">💾 Salvar &amp; Testar</button>
               </div>
-              <span class="ticket-sub" id="tgConfigStatus">Configure Bot Token e Chat ID para aprovar ou rejeitar ordens da Conta Real direto pelo Telegram.</span>
+              <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-top:0.45rem;">
+                <button type="button" class="btn btn-secondary" id="btnTgSendConnectivity" style="height:28px;font-size:0.74rem;padding:0 0.6rem;">🌐 Enviar Status API &amp; Site</button>
+                <button type="button" class="btn btn-secondary" id="btnTgSendAiStatus" style="height:28px;font-size:0.74rem;padding:0 0.6rem;">🤖 Enviar Status IA</button>
+                <button type="button" class="btn btn-secondary" id="btnTgSendMarket" style="height:28px;font-size:0.74rem;padding:0 0.6rem;">🌍 Enviar Mercado 4h</button>
+              </div>
+              <span class="ticket-sub" id="tgConfigStatus">Central Interativa Telegram: comandos /status, /mercado, /metas, /microcaixa, /servidor, /site, /pendentes, /resumo + alertas automáticos de queda/volta da API e do Site.</span>
             </div>
 
             <div class="table-scroll" style="margin-top:0.65rem;">

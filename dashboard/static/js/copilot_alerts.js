@@ -180,13 +180,17 @@ export async function fetchXtbCopilotSignals() {
 
     const tgStatus = document.getElementById("tgConfigStatus");
     const tgChatInp = document.getElementById("tgChatIdInput");
+    const tgSiteInp = document.getElementById("tgPublicSiteInput");
+    bindTelegramQuickReportButtons();
     if (data.telegram) {
       if (tgStatus) {
+        const sitePart = data.telegram.public_site_url ? ` • Site: ${data.telegram.public_site_url}` : "";
         tgStatus.textContent = data.telegram.configured
-          ? `✅ Telegram conectado (Chat ${data.telegram.chat_id}) — pronto para aprovação de ordens da Conta Real!`
-          : "Configure Bot Token e Chat ID para aprovar ou rejeitar ordens da Conta Real direto pelo Telegram.";
+          ? `✅ Central Telegram ativa (Chat ${data.telegram.chat_id}${sitePart}) — comandos /status, /mercado, /metas, /servidor, /site + alertas 24/7!`
+          : "Configure Bot Token, Chat ID e (opcional) URL do Site Público para alertas de IA, Mercado, API/Site e respostas interativas no Telegram.";
       }
       if (tgChatInp && !tgChatInp.value && data.telegram.chat_id) tgChatInp.value = data.telegram.chat_id;
+      if (tgSiteInp && !tgSiteInp.value && data.telegram.public_site_url) tgSiteInp.value = data.telegram.public_site_url;
     }
 
     if (data.whatsapp) applyWhatsAppConfigToUI(data.whatsapp);
@@ -281,9 +285,43 @@ export async function scanStocksCopilotNow() {
   }
 }
 
+export async function sendTelegramReportUI(kind = "servidor") {
+  try {
+    const res = await fetch("/api/alerts/telegram/send-report", {
+      method: "POST",
+      headers: csrfHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ kind }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.sent) {
+      showToast(`📲 Relatório '${kind}' enviado para o seu Telegram!`, "success");
+    } else {
+      showToast(`⚠️ Falha ao enviar para o Telegram: ${data.error || data.detail || "verifique a configuração"}`, "warning");
+    }
+  } catch (err) {
+    showToast(`Erro ao enviar relatório Telegram: ${err}`, "error");
+  }
+}
+
+let tgQuickButtonsBound = false;
+
+function bindTelegramQuickReportButtons() {
+  if (tgQuickButtonsBound) return;
+  const b1 = document.getElementById("btnTgSendConnectivity");
+  const b2 = document.getElementById("btnTgSendAiStatus");
+  const b3 = document.getElementById("btnTgSendMarket");
+  if (!b1 && !b2 && !b3) return;
+  tgQuickButtonsBound = true;
+  if (b1) b1.addEventListener("click", () => sendTelegramReportUI("servidor"));
+  if (b2) b2.addEventListener("click", () => sendTelegramReportUI("status"));
+  if (b3) b3.addEventListener("click", () => sendTelegramReportUI("mercado"));
+}
+
 export async function saveTelegramConfigUI() {
+  bindTelegramQuickReportButtons();
   const token = document.getElementById("tgBotTokenInput")?.value?.trim() || "";
   const chatId = document.getElementById("tgChatIdInput")?.value?.trim() || "";
+  const publicSiteUrl = document.getElementById("tgPublicSiteInput")?.value?.trim() || "";
   if (!chatId) {
     showToast("Informe o seu Chat ID do Telegram.", "error");
     return;
@@ -297,7 +335,15 @@ export async function saveTelegramConfigUI() {
     const res = await fetch("/api/xtb/copilot/telegram", {
       method: "POST",
       headers: csrfHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ bot_token: token, chat_id: chatId, send_test: true }),
+      body: JSON.stringify({
+        bot_token: token,
+        chat_id: chatId,
+        public_site_url: publicSiteUrl,
+        assistant_enabled: true,
+        connectivity_alerts_enabled: true,
+        market_pulse_enabled: true,
+        send_test: true,
+      }),
     });
     const data = await res.json();
     if (!res.ok) {

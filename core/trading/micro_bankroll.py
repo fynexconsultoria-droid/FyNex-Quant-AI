@@ -242,6 +242,21 @@ class MicroBankrollManager:
         except Exception:
             pass
 
+        try:
+            import alerts
+
+            alerts.send_alert(
+                (
+                    f"🚀 CICLO #{new_cycles} DE DOBRA CONCLUÍDO NO MICRO-CAIXA!\n"
+                    f"• Capital conquistado: R$ {new_base_brl:.2f}\n"
+                    f"• Nova meta automática (Ciclo #{new_cycles + 1}): R$ {new_target_brl:.2f}\n"
+                    f"• Piso blindado (Ratchet 90%): R$ {new_ratchet_usd * rate:.2f}"
+                ),
+                level="GOAL_MILESTONE",
+            )
+        except Exception:
+            pass
+
         return self.get_config()
 
     def _resolve_stage(self, progress_pct: float) -> Dict[str, Any]:

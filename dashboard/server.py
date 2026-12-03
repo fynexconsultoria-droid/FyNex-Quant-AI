@@ -58,6 +58,10 @@ from dashboard.security import (  # noqa: E402
     is_allowed_origin,
     security_middleware,
 )
+from core.notifications.telegram_assistant import (  # noqa: E402
+    start_telegram_monitor,
+    stop_telegram_monitor,
+)
 from dashboard.training_jobs import (  # noqa: E402
     start_auto_train_scheduler,
     stop_auto_train_scheduler,
@@ -99,9 +103,11 @@ LEGACY_LOG_PATH = os.path.join(BASE_DIR, "trading_bot.log")
 @asynccontextmanager
 async def _dashboard_lifespan(_app: FastAPI):
     start_auto_train_scheduler()
+    start_telegram_monitor(db_path=DB_PATH, models_dir=MODELS_DIR)
     try:
         yield
     finally:
+        stop_telegram_monitor(db_path=DB_PATH)
         stop_auto_train_scheduler()
 
 

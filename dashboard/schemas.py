@@ -51,7 +51,16 @@ class CopilotStatusPayload(BaseModel):
 class TelegramConfigPayload(BaseModel):
     bot_token: str = ""
     chat_id: str = ""
+    public_site_url: Optional[str] = None
+    assistant_enabled: Optional[bool] = None
+    connectivity_alerts_enabled: Optional[bool] = None
+    market_pulse_enabled: Optional[bool] = None
+    market_pulse_minutes: Optional[int] = Field(default=None, ge=30, le=1440)
     send_test: bool = False
+
+
+class TelegramReportPayload(BaseModel):
+    kind: str = Field(default="servidor", min_length=2, max_length=32)
 
 
 class WhatsAppConfigPayload(BaseModel):

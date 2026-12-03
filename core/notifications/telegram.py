@@ -59,18 +59,47 @@ def load_telegram_credentials(
     return token, chat_id
 
 
+def _resolve_public_site_url(env_path: Optional[str] = None) -> str:
+    """Resolve a URL pública monitorada do site/dashboard (env ou .env)."""
+    path = _resolve_env_path(env_path)
+    env_data = read_env_file(path)
+    explicit = (
+        env_data.get("FYNEX_PUBLIC_SITE_URL")
+        or os.environ.get("FYNEX_PUBLIC_SITE_URL")
+        or ""
+    ).strip()
+    if explicit:
+        return explicit.rstrip("/")
+    for key in ("RAILWAY_PUBLIC_DOMAIN", "RENDER_EXTERNAL_HOSTNAME", "FYNEX_PUBLIC_HOSTS"):
+        raw = (env_data.get(key) or os.environ.get(key) or "").strip()
+        if raw:
+            first = raw.split(",")[0].strip().rstrip("/")
+            if first:
+                if not first.startswith(("http://", "https://")):
+                    return f"https://{first}"
+                return first
+    return ""
+
+
 def get_telegram_config(env_path: Optional[str] = None) -> Dict[str, Any]:
-    """Retorna status e configuração do Telegram com token mascarado."""
+    """Retorna status e configuração do Telegram com token mascarado e URL pública do site."""
     token, chat_id = load_telegram_credentials(env_path=env_path, prefer_environ=False)
     return {
         "configured": bool(token and chat_id),
         "bot_token_masked": mask_secret(token, head=6, tail=4) if token else "",
         "chat_id": chat_id,
+        "public_site_url": _resolve_public_site_url(env_path=env_path),
     }
 
 
-def save_telegram_config(bot_token: str, chat_id: str, env_path: Optional[str] = None) -> Dict[str, Any]:
-    """Valida e salva `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID` atomicamente no `.env`."""
+def save_telegram_config(
+    bot_token: str,
+    chat_id: str,
+    env_path: Optional[str] = None,
+    *,
+    public_site_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Valida e salva `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` e opcionalmente `FYNEX_PUBLIC_SITE_URL` no `.env`."""
     token = (bot_token or "").strip()
     cid = (chat_id or "").strip()
 
@@ -89,6 +118,16 @@ def save_telegram_config(bot_token: str, chat_id: str, env_path: Optional[str] =
         if not TELEGRAM_CHAT_ID_RE.match(cid):
             raise ValueError("TELEGRAM_CHAT_ID inválido. Informe apenas o ID numérico do chat/grupo.")
         updates["TELEGRAM_CHAT_ID"] = cid
+
+    if public_site_url is not None:
+        site_clean = str(public_site_url).strip()
+        if any(ch in site_clean for ch in ("\r", "\n")):
+            raise ValueError("URL do site não pode conter quebras de linha.")
+        if site_clean:
+            if not site_clean.startswith(("http://", "https://")):
+                site_clean = f"https://{site_clean}"
+            site_clean = site_clean.rstrip("/")
+        updates["FYNEX_PUBLIC_SITE_URL"] = site_clean
 
     path = _resolve_env_path(env_path)
     if updates:
@@ -140,8 +179,10 @@ def send_telegram_message(
     text: str,
     timeout: float = 8.0,
     env_path: Optional[str] = None,
+    *,
+    reply_markup: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Envia mensagem via Telegram retornando `{"sent": bool, "error": str | None}`."""
+    """Envia mensagem via Telegram (com suporte opcional a teclado inline) retornando `{"sent": bool, "error": str | None}`."""
     token, chat_id = load_telegram_credentials(env_path=env_path, prefer_environ=False)
     if not token or not chat_id:
         return {"sent": False, "error": "Telegram não configurado (defina TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID)."}
@@ -153,11 +194,14 @@ def send_telegram_message(
         safe_text = safe_text[:3997] + "..."
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload = json.dumps({
+    body_obj: Dict[str, Any] = {
         "chat_id": chat_id,
         "text": safe_text,
         "disable_web_page_preview": True,
-    }).encode("utf-8")
+    }
+    if reply_markup:
+        body_obj["reply_markup"] = reply_markup
+    payload = json.dumps(body_obj).encode("utf-8")
     req = urllib.request.Request(
         url,
         data=payload,
@@ -177,6 +221,27 @@ def send_telegram_message(
         return {"sent": False, "error": scrub_secrets(f"HTTP {e.code}: {e.reason}", (token,))}
     except Exception as e:
         return {"sent": False, "error": scrub_secrets(e, (token,))}
+
+
+def set_telegram_bot_commands(
+    commands: list[Dict[str, str]],
+    timeout: float = 6.0,
+    env_path: Optional[str] = None,
+) -> bool:
+    """Registra o menu oficial de comandos `/` no Bot do Telegram (`setMyCommands`)."""
+    token, _ = load_telegram_credentials(env_path=env_path, prefer_environ=False)
+    if not token or not TELEGRAM_TOKEN_RE.match(token):
+        return False
+    url = f"https://api.telegram.org/bot{token}/setMyCommands"
+    payload = json.dumps({"commands": commands}).encode("utf-8")
+    req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with _urlopen()(req, timeout=timeout) as resp:
+            raw = resp.read(16384)
+            body = json.loads(raw.decode("utf-8", errors="ignore") or "{}")
+            return bool(body.get("ok"))
+    except Exception:
+        return False
 
 
 def send_telegram_approval_prompt(

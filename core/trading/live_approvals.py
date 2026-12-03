@@ -740,6 +740,8 @@ class LiveOrderApprovalStore:
             action_kind: Optional[str] = None
             target_order_id: Optional[int] = None
             cb_id: Optional[str] = None
+            cb_data: str = ""
+            raw_msg_text: str = ""
             sender_chat_id = ""
 
             if "callback_query" in upd:
@@ -747,19 +749,19 @@ class LiveOrderApprovalStore:
                 cb_id = str(cq.get("id") or "")
                 msg_obj = cq.get("message") or {}
                 sender_chat_id = str((msg_obj.get("chat") or {}).get("id") or "")
-                data_str = str(cq.get("data") or "").strip()
-                if data_str.startswith("approve:") and data_str.split(":", 1)[1].isdigit():
+                cb_data = str(cq.get("data") or "").strip()
+                if cb_data.startswith("approve:") and cb_data.split(":", 1)[1].isdigit():
                     action_kind = "approve"
-                    target_order_id = int(data_str.split(":", 1)[1])
-                elif data_str.startswith("reject:") and data_str.split(":", 1)[1].isdigit():
+                    target_order_id = int(cb_data.split(":", 1)[1])
+                elif cb_data.startswith("reject:") and cb_data.split(":", 1)[1].isdigit():
                     action_kind = "reject"
-                    target_order_id = int(data_str.split(":", 1)[1])
+                    target_order_id = int(cb_data.split(":", 1)[1])
             elif "message" in upd:
                 msg_obj = upd["message"] or {}
                 sender_chat_id = str((msg_obj.get("chat") or {}).get("id") or "")
-                text = str(msg_obj.get("text") or "").strip()
-                m_app = _CMD_APPROVE_RE.match(text)
-                m_rej = _CMD_REJECT_RE.match(text)
+                raw_msg_text = str(msg_obj.get("text") or "").strip()
+                m_app = _CMD_APPROVE_RE.match(raw_msg_text)
+                m_rej = _CMD_REJECT_RE.match(raw_msg_text)
                 if m_app:
                     action_kind = "approve"
                     target_order_id = int(m_app.group(1))
@@ -767,26 +769,50 @@ class LiveOrderApprovalStore:
                     action_kind = "reject"
                     target_order_id = int(m_rej.group(1))
 
-            # Segurança estrita: aceita comandos SOMENTE do chat autorizado do administrador
-            if not action_kind or target_order_id is None or sender_chat_id != authorized_chat_id:
+            # Segurança estrita: aceita comandos/perguntas SOMENTE do chat autorizado do administrador
+            if sender_chat_id != authorized_chat_id:
                 continue
 
-            try:
-                if action_kind == "approve":
-                    updated = self.approve_and_execute(target_order_id, decided_by="admin_telegram")
-                    reply = f"✅ Ordem #{target_order_id} ({updated['symbol']}) APROVADA e EXECUTADA!"
-                    actions.append({"action": "approve", "order_id": target_order_id, "status": "executed"})
-                else:
-                    updated = self.reject_proposal(target_order_id, decided_by="admin_telegram")
-                    reply = f"❌ Ordem #{target_order_id} ({updated['symbol']}) REJEITADA. A IA segue buscando novas oportunidades."
-                    actions.append({"action": "reject", "order_id": target_order_id, "status": "rejected"})
-            except Exception as err:
-                reply = f"⚠️ Ordem #{target_order_id}: {err}"
-                actions.append({"action": action_kind, "order_id": target_order_id, "status": "error", "error": str(err)})
+            if action_kind and target_order_id is not None:
+                try:
+                    if action_kind == "approve":
+                        updated = self.approve_and_execute(target_order_id, decided_by="admin_telegram")
+                        reply = f"✅ Ordem #{target_order_id} ({updated['symbol']}) APROVADA e EXECUTADA!"
+                        actions.append({"action": "approve", "order_id": target_order_id, "status": "executed"})
+                    else:
+                        updated = self.reject_proposal(target_order_id, decided_by="admin_telegram")
+                        reply = f"❌ Ordem #{target_order_id} ({updated['symbol']}) REJEITADA. A IA segue buscando novas oportunidades."
+                        actions.append({"action": "reject", "order_id": target_order_id, "status": "rejected"})
+                except Exception as err:
+                    reply = f"⚠️ Ordem #{target_order_id}: {err}"
+                    actions.append({"action": action_kind, "order_id": target_order_id, "status": "error", "error": str(err)})
 
-            if cb_id:
-                answer_telegram_callback(cb_id, text=reply)
-            send_telegram_message(reply)
+                if cb_id:
+                    answer_telegram_callback(cb_id, text=reply)
+                send_telegram_message(reply)
+                continue
+
+            # Central Interativa Telegram: botões inline `cmd:*`, comandos slash (/status, /mercado, /servidor, ...) e chat livre
+            try:
+                from core.notifications.telegram_assistant import (
+                    handle_telegram_admin_message,
+                    handle_telegram_callback_command,
+                )
+
+                if cb_data.startswith("cmd:"):
+                    cb_res = handle_telegram_callback_command(cb_data, db_path=self.db_path)
+                    if cb_res is not None:
+                        reply_txt, markup, intent = cb_res
+                        if cb_id:
+                            answer_telegram_callback(cb_id, text="✅ Consulta atualizada")
+                        send_telegram_message(reply_txt, reply_markup=markup)
+                        actions.append({"action": "assistant_callback", "intent": intent, "status": "replied"})
+                elif raw_msg_text:
+                    reply_txt, markup, intent = handle_telegram_admin_message(raw_msg_text, db_path=self.db_path)
+                    send_telegram_message(reply_txt, reply_markup=markup)
+                    actions.append({"action": "assistant_reply", "intent": intent, "status": "replied"})
+            except Exception as assist_err:
+                logger.debug(f"Falha ao responder comando interativo Telegram: {assist_err}")
 
         if max_update_id > 0:
             # Atualização estritamente monotônica (nunca regride telegram_last_update_id)

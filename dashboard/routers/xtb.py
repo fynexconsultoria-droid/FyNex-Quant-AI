@@ -204,16 +204,44 @@ def get_xtb_copilot_telegram():
 
 @router.post("/api/xtb/copilot/telegram", dependencies=[Depends(require_csrf)])
 def save_xtb_copilot_telegram(payload: TelegramConfigPayload):
+    from core.notifications.telegram import (
+        save_telegram_config as save_tg_unified,
+        send_telegram_message as send_tg_unified,
+        set_telegram_bot_commands,
+    )
+    from core.notifications.telegram_assistant import (
+        MENU_INLINE_KEYBOARD,
+        TELEGRAM_BOT_COMMANDS,
+        build_menu_message,
+        save_telegram_assistant_preferences,
+    )
+
     try:
-        cfg = xtb_copilot.save_telegram_config(bot_token=payload.bot_token, chat_id=payload.chat_id)
+        cfg = save_tg_unified(
+            bot_token=payload.bot_token,
+            chat_id=payload.chat_id,
+            public_site_url=payload.public_site_url,
+        )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception:
         raise HTTPException(status_code=500, detail="Falha ao salvar configuração do Telegram.")
+    save_telegram_assistant_preferences(
+        assistant_enabled=payload.assistant_enabled,
+        connectivity_alerts_enabled=payload.connectivity_alerts_enabled,
+        market_pulse_enabled=payload.market_pulse_enabled,
+        market_pulse_minutes=payload.market_pulse_minutes,
+        db_path=_db_path(),
+    )
+    if cfg.get("configured"):
+        try:
+            set_telegram_bot_commands(TELEGRAM_BOT_COMMANDS)
+        except Exception:
+            pass
     test_result = None
     if payload.send_test:
-        test_result = xtb_copilot.send_telegram_message(
-            "✅ FyNex Quant AI — Telegram conectado para Aprovação de Ordens da Conta Real!\n"
-            "Você receberá aqui cada oportunidade identificada pela IA (gráficos 1h+) para aprovar ou rejeitar antes da execução real."
+        test_result = send_tg_unified(
+            "✅ FyNex Quant AI — Central Interativa Telegram Conectada (Swing 4h–2d)!\n\n" + build_menu_message(),
+            reply_markup=MENU_INLINE_KEYBOARD,
         )
     return {"status": "saved", "telegram": cfg, "test_result": test_result}

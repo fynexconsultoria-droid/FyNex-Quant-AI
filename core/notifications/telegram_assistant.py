@@ -1,0 +1,931 @@
+"""
+Central Interativa Telegram, Alertas IA/Mercado & Monitor de Servidor API/Site (FyNex Quant AI)
+===============================================================================================
+Amplia a comunicação bidirecional no Telegram para o administrador autorizado:
+1. Comandos interativos (`/status`, `/mercado`, `/metas`, `/microcaixa`, `/operacoes`,
+   `/servidor`, `/site`, `/api`, `/pendentes`, `/resumo`, `/ajuda`) + teclado inline rápido.
+2. Respostas em linguagem natural via `core.ai_chat` para qualquer pergunta sobre IA,
+   ativos, operações, erros, metas ou conectividade.
+3. Monitor proativo 24/7 (daemon no servidor) que vigia e alerta automaticamente sobre:
+   - Subida/encerramento, quedas e recuperação do Servidor da API e do Site Público;
+   - Mudanças de regime de mercado (4h), detecção de estagnação/drift e metas batidas;
+   - Boletim periódico (4h) consolidado de IA + Mercado + Conectividade.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import re
+import threading
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+from core.database import TradingDatabase
+from core.infra.sqlite import sqlite_connection
+from core.logging_setup import DEFAULT_DB_PATH, DEFAULT_MODELS_DIR
+from core.notifications.telegram import (
+    get_telegram_config,
+    send_telegram_message,
+    set_telegram_bot_commands,
+)
+
+logger = logging.getLogger("QuantTradingBot")
+
+TELEGRAM_BOT_COMMANDS: List[Dict[str, str]] = [
+    {"command": "status", "description": "Status da IA, robos 4h/1d e modelos ativos"},
+    {"command": "mercado", "description": "Panorama macro, bolsas, VIX, ouro e BTC"},
+    {"command": "metas", "description": "Progresso das 8 metas infinitas, XP e anti-estagnacao"},
+    {"command": "microcaixa", "description": "Escada infinita de dobra (R$ 200 -> 2x -> 4x -> 8x)"},
+    {"command": "operacoes", "description": "Posicoes abertas e resultado das ultimas operacoes"},
+    {"command": "servidor", "description": "Conexao da API, Site Publico, MT5 e SQLite"},
+    {"command": "pendentes", "description": "Ordens da Conta Real aguardando aprovacao"},
+    {"command": "resumo", "description": "Resumo consolidado completo do dia"},
+    {"command": "ajuda", "description": "Menu interativo de comandos da FyNex IA"},
+]
+
+MENU_INLINE_KEYBOARD: Dict[str, Any] = {
+    "inline_keyboard": [
+        [
+            {"text": "🤖 Status IA", "callback_data": "cmd:status"},
+            {"text": "🌍 Mercado 4h", "callback_data": "cmd:mercado"},
+        ],
+        [
+            {"text": "🎯 Metas & XP", "callback_data": "cmd:metas"},
+            {"text": "💰 Micro-Caixa", "callback_data": "cmd:microcaixa"},
+        ],
+        [
+            {"text": "📈 Operações", "callback_data": "cmd:operacoes"},
+            {"text": "🌐 API & Site", "callback_data": "cmd:servidor"},
+        ],
+        [
+            {"text": "🔐 Pendentes Live", "callback_data": "cmd:pendentes"},
+            {"text": "📊 Resumo Hoje", "callback_data": "cmd:resumo"},
+        ],
+    ]
+}
+
+_MONITOR_LOCK = threading.Lock()
+_MONITOR_THREAD: Optional[threading.Thread] = None
+_MONITOR_STOP_EVENT = threading.Event()
+_MONITOR_STATE: Dict[str, Any] = {
+    "running": False,
+    "started_at": None,
+    "last_poll_at": None,
+    "last_health_check_at": None,
+    "last_api_online": None,
+    "last_site_online": None,
+    "last_regime": None,
+    "last_stagnation_alert_ts": 0.0,
+    "last_pulse_ts": 0.0,
+    "last_connectivity": None,
+    "commands_handled_count": 0,
+}
+
+_SERVER_QUESTION_RE = re.compile(
+    r"\b(servidor|server|api|site|online|offline|no ar|fora do ar|conexao|conectado|dashboard|painel|health|latencia|ping)\b",
+    re.IGNORECASE,
+)
+
+
+def _strip_md_bold(text: str) -> str:
+    """Limpa markdown pesado (`**`, `` ` ``) mantendo legibilidade limpa em texto puro do Telegram."""
+    return str(text or "").replace("**", "").replace("`", "")
+
+
+def _parse_bool(raw: Optional[str], default: bool) -> bool:
+    if raw is None or not str(raw).strip():
+        return default
+    return str(raw).strip().lower() in ("1", "true", "yes", "sim", "on")
+
+
+def _parse_int(raw: Optional[str], default: int, lo: int, hi: int) -> int:
+    try:
+        return max(lo, min(hi, int(float(str(raw).strip()))))
+    except Exception:
+        return default
+
+
+def get_telegram_assistant_preferences(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
+    """Lê preferências persistentes do Assistente Telegram e alertas de conectividade/mercado."""
+    db = TradingDatabase(db_path=db_path)
+    tg_cfg = get_telegram_config()
+    return {
+        **tg_cfg,
+        "assistant_enabled": _parse_bool(db.get_account_setting("telegram_assistant_enabled", "1"), True),
+        "connectivity_alerts_enabled": _parse_bool(
+            db.get_account_setting("telegram_connectivity_alerts_enabled", "1"), True
+        ),
+        "market_pulse_enabled": _parse_bool(db.get_account_setting("telegram_market_pulse_enabled", "1"), True),
+        "market_pulse_minutes": _parse_int(db.get_account_setting("telegram_market_pulse_minutes", "240"), 240, 30, 1440),
+    }
+
+
+def save_telegram_assistant_preferences(
+    *,
+    assistant_enabled: Optional[bool] = None,
+    connectivity_alerts_enabled: Optional[bool] = None,
+    market_pulse_enabled: Optional[bool] = None,
+    market_pulse_minutes: Optional[int] = None,
+    db_path: str = DEFAULT_DB_PATH,
+) -> Dict[str, Any]:
+    """Persiste preferências do Assistente Telegram no SQLite (`account_settings`)."""
+    db = TradingDatabase(db_path=db_path)
+    if assistant_enabled is not None:
+        db.set_account_setting("telegram_assistant_enabled", "1" if assistant_enabled else "0")
+    if connectivity_alerts_enabled is not None:
+        db.set_account_setting("telegram_connectivity_alerts_enabled", "1" if connectivity_alerts_enabled else "0")
+    if market_pulse_enabled is not None:
+        db.set_account_setting("telegram_market_pulse_enabled", "1" if market_pulse_enabled else "0")
+    if market_pulse_minutes is not None:
+        mins = max(30, min(1440, int(market_pulse_minutes)))
+        db.set_account_setting("telegram_market_pulse_minutes", str(mins))
+    return get_telegram_assistant_preferences(db_path=db_path)
+
+
+def probe_http_endpoint(url: str, timeout: float = 4.0) -> Dict[str, Any]:
+    """Sonda HTTP de um endpoint (API ou Site) retornando status, código HTTP e latência em ms."""
+    target = str(url or "").strip()
+    if not target:
+        return {"configured": False, "online": False, "url": "", "http_status": None, "latency_ms": None, "error": "URL não configurada"}
+    t0 = time.monotonic()
+    req = urllib.request.Request(target, headers={"User-Agent": "FyNex-HealthCheck/1.0"}, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+            code = int(getattr(resp, "status", 200))
+            return {
+                "configured": True,
+                "online": 200 <= code < 500,
+                "url": target,
+                "http_status": code,
+                "latency_ms": dt_ms,
+                "error": None,
+            }
+    except urllib.error.HTTPError as exc:
+        dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+        # 401/403 no site público com Basic Auth significa que o servidor HTTP está de pé e respondendo!
+        is_alive = exc.code in (401, 403)
+        return {
+            "configured": True,
+            "online": is_alive,
+            "url": target,
+            "http_status": int(exc.code),
+            "latency_ms": dt_ms,
+            "error": None if is_alive else f"HTTP {exc.code}: {exc.reason}",
+        }
+    except Exception as exc:
+        dt_ms = round((time.monotonic() - t0) * 1000.0, 1)
+        return {
+            "configured": True,
+            "online": False,
+            "url": target,
+            "http_status": None,
+            "latency_ms": dt_ms,
+            "error": str(exc)[:140],
+        }
+
+
+def check_connectivity_status(
+    *,
+    db_path: str = DEFAULT_DB_PATH,
+    api_url: Optional[str] = None,
+    site_url: Optional[str] = None,
+    probe_network: bool = True,
+) -> Dict[str, Any]:
+    """
+    Consolida saúde em tempo real de todos os elos críticos do sistema:
+    API local, Site Público, Exness MT5, Robôs (Demo 4h / Conta Real) e SQLite.
+    """
+    port = int(os.environ.get("PORT", "8000") or "8000")
+    local_api = (api_url or f"http://127.0.0.1:{port}/healthz").strip()
+    tg_cfg = get_telegram_config()
+    public_site = (site_url if site_url is not None else tg_cfg.get("public_site_url") or "").strip()
+
+    if probe_network:
+        api_probe = probe_http_endpoint(local_api, timeout=3.0)
+        site_probe = probe_http_endpoint(public_site, timeout=5.0) if public_site else {
+            "configured": False,
+            "online": False,
+            "url": "",
+            "http_status": None,
+            "latency_ms": None,
+            "error": "Site público não configurado (defina FYNEX_PUBLIC_SITE_URL ou no painel)",
+        }
+    else:
+        api_probe = {"configured": True, "online": True, "url": local_api, "http_status": 200, "latency_ms": 0.0, "error": None}
+        site_probe = {
+            "configured": bool(public_site),
+            "online": bool(public_site),
+            "url": public_site,
+            "http_status": 200 if public_site else None,
+            "latency_ms": 0.0 if public_site else None,
+            "error": None if public_site else "Não configurado",
+        }
+
+    # Status dos robôs Demo & Live
+    demo_running, demo_pid = False, None
+    live_running, live_pid = False, None
+    try:
+        from dashboard.bot_controller import is_bot_running
+
+        demo_running, demo_pid = is_bot_running(use_cache=False, account="demo")
+        live_running, live_pid = is_bot_running(use_cache=False, account="live")
+    except Exception:
+        pass
+
+    # Status Exness MT5 (leve, sem bloquear)
+    mt5_info: Dict[str, Any] = {"configured": False, "connected": False, "mode": "demo", "server": ""}
+    try:
+        from core import mt5 as mt5_broker
+
+        mcfg = mt5_broker.load_mt5_config()
+        mt5_info["configured"] = bool(mcfg.get("has_credentials"))
+        mt5_info["mode"] = "demo" if mcfg.get("is_demo", True) else "live"
+        mt5_info["server"] = str(mcfg.get("server") or "")
+        if probe_network and mt5_info["configured"]:
+            summ = mt5_broker.get_mt5_account_summary()
+            mt5_info["connected"] = bool(summ and summ.get("connected"))
+            if mt5_info["connected"]:
+                mt5_info["equity"] = float(summ.get("equity") or 0.0)
+                mt5_info["balance"] = float(summ.get("balance") or 0.0)
+    except Exception:
+        pass
+
+    # Saúde SQLite
+    db_ok = False
+    db_size_mb = 0.0
+    candles_count = 0
+    try:
+        if os.path.exists(db_path):
+            db_size_mb = round(os.path.getsize(db_path) / (1024.0 * 1024.0), 1)
+            with sqlite_connection(db_path, timeout=5.0, configure_pragmas=False) as conn:
+                row = conn.execute("SELECT COUNT(*) AS n FROM ohlcv_candles").fetchone()
+                candles_count = int(row["n"] or 0) if row else 0
+            db_ok = True
+    except Exception:
+        pass
+
+    checked_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    overall_ok = bool(api_probe["online"] and db_ok and (not site_probe["configured"] or site_probe["online"]))
+
+    snap = {
+        "overall_ok": overall_ok,
+        "checked_at": checked_at,
+        "api": api_probe,
+        "site": site_probe,
+        "bots": {
+            "demo_running": demo_running,
+            "demo_pid": demo_pid,
+            "live_running": live_running,
+            "live_pid": live_pid,
+        },
+        "mt5": mt5_info,
+        "database": {
+            "ok": db_ok,
+            "size_mb": db_size_mb,
+            "candles": candles_count,
+        },
+    }
+    with _MONITOR_LOCK:
+        _MONITOR_STATE["last_connectivity"] = snap
+        _MONITOR_STATE["last_health_check_at"] = checked_at
+    return snap
+
+
+def build_menu_message() -> str:
+    return (
+        "🤖 FyNex Quant AI — Central Interativa Telegram (Swing 4h–2d)\n\n"
+        "Use os botões abaixo ou digite um comando:\n"
+        "• /status — Saúde da IA, robôs 4h/1d e modelos\n"
+        "• /mercado — Macro, Bolsas, DXY, VIX, Ouro, Petróleo e BTC\n"
+        "• /metas — 8 Metas Infinitas, XP e Anti-Estagnação\n"
+        "• /microcaixa — Escada de Dobra (R$ 200 → 2× → 4× → 8×)\n"
+        "• /operacoes — Posições abertas e PnL recente\n"
+        "• /servidor — Conexão da API, Site Público, Exness MT5 e DB\n"
+        "• /pendentes — Ordens da Conta Real aguardando aprovação\n"
+        "• /resumo — Relatório consolidado de hoje\n\n"
+        "💬 Dica: você também pode fazer qualquer pergunta livre aqui (ex.: 'como está o ouro?', 'o site está online?', 'estamos lucrando?')."
+    )
+
+
+def build_connectivity_report(
+    *,
+    db_path: str = DEFAULT_DB_PATH,
+    api_url: Optional[str] = None,
+    site_url: Optional[str] = None,
+    probe_network: bool = True,
+) -> str:
+    st = check_connectivity_status(
+        db_path=db_path,
+        api_url=api_url,
+        site_url=site_url,
+        probe_network=probe_network,
+    )
+    api = st["api"]
+    site = st["site"]
+    bots = st["bots"]
+    mt5 = st["mt5"]
+    db = st["database"]
+
+    api_line = (
+        f"🟢 ONLINE (HTTP {api['http_status']} • {api['latency_ms']}ms)"
+        if api["online"]
+        else f"🔴 OFFLINE ({api['error'] or 'sem resposta'})"
+    )
+    if site["configured"]:
+        site_line = (
+            f"🟢 ONLINE (HTTP {site['http_status']} • {site['latency_ms']}ms)\n   URL: {site['url']}"
+            if site["online"]
+            else f"🔴 OFFLINE ({site['error'] or 'inacessível'})\n   URL: {site['url']}"
+        )
+    else:
+        site_line = "⚪ Não configurado (defina a URL pública do site no painel ou em FYNEX_PUBLIC_SITE_URL)"
+
+    mt5_line = (
+        f"🟢 CONECTADO ({mt5['mode'].upper()} • {mt5['server'] or 'Exness'})"
+        if mt5["connected"]
+        else ("🟡 Configurado, aguardando terminal MT5" if mt5["configured"] else "⚪ Sem credenciais MT5")
+    )
+    demo_line = f"🟢 RODANDO (PID {bots['demo_pid']})" if bots["demo_running"] else "🔴 PARADO"
+    live_line = f"💎 RODANDO (PID {bots['live_pid']})" if bots["live_running"] else "🛡️ EM ESPERA (protegido)"
+    db_line = f"🟢 OK ({db['candles']:,} velas • {db['size_mb']} MB)" if db["ok"] else "🔴 ERRO"
+
+    header = "🌐 CONECTIVIDADE API, SITE & INFRAESTRUTURA" if st["overall_ok"] else "🚨 ALERTA DE CONECTIVIDADE API / SITE"
+    return (
+        f"{header}\n"
+        f"Verificado em: {st['checked_at']}\n\n"
+        f"• Servidor API Local: {api_line}\n"
+        f"• Site Público: {site_line}\n"
+        f"• Exness MT5: {mt5_line}\n"
+        f"• Robô IA Demo (4h): {demo_line}\n"
+        f"• Robô Conta Real: {live_line}\n"
+        f"• Banco SQLite: {db_line}"
+    )
+
+
+def build_ai_status_report(
+    *,
+    db_path: str = DEFAULT_DB_PATH,
+    models_dir: str = DEFAULT_MODELS_DIR,
+) -> str:
+    from core.intelligence.ai_goals import AIGoalsStore, evaluate_goal_posture
+    from dashboard.training_jobs import get_evolution_curriculum_status
+
+    gs = AIGoalsStore(db_path=db_path, models_dir=models_dir).evaluate_all_goals(auto_escalate=True)
+    post = evaluate_goal_posture(db_path=db_path, models_dir=models_dir)
+    curr = get_evolution_curriculum_status(db_path=db_path)
+    stag = post.get("stagnation") or {}
+    conn = check_connectivity_status(db_path=db_path, probe_network=False)
+
+    demo_st = f"🟢 ONLINE (PID {conn['bots']['demo_pid']})" if conn["bots"]["demo_running"] else "🔴 OFFLINE"
+    live_st = f"💎 ONLINE (PID {conn['bots']['live_pid']})" if conn["bots"]["live_running"] else "🛡️ PROTEGIDA (off)"
+    stag_st = "🔥 Platô detectado -> Fase 5 ativa" if stag.get("stagnation_detected") else "🟢 Expansão ativa"
+
+    return (
+        f"🤖 STATUS DA FYNEX QUANT AI (Swing 4h–2d)\n\n"
+        f"• Patente: Nível {gs['infinite_level']} — {gs['rank_title']} ({gs['total_xp']:,} XP)\n"
+        f"• Postura Atual: {post['label']} ({post['score_delta']:+.1f} pts)\n"
+        f"• Regime 4h ({post['regime']['symbol']}): {post['regime']['label']} (ADX {post['regime']['adx_14']})\n"
+        f"• Anti-Estagnação: {stag_st}\n"
+        f"• Robô Demo 4h: {demo_st} | Conta Real: {live_st}\n"
+        f"• Base SQLite: {conn['database']['candles']:,} velas ({conn['database']['size_mb']} MB)\n"
+        f"• Próxima Fase ({curr['total_phases']} fases): {curr['next_phase']['label']}"
+    )
+
+
+def build_market_report(*, db_path: str = DEFAULT_DB_PATH) -> str:
+    from core import macro_intelligence
+    from core.intelligence.ai_goals import detect_market_regime
+
+    regime = detect_market_regime(db_path=db_path, symbol="US500/USD", timeframe="4h")
+    try:
+        m = macro_intelligence.fetch_macro_snapshot()
+    except Exception:
+        m = {}
+
+    if not m or not m.get("available", True):
+        return (
+            f"🌍 PANORAMA DE MERCADO (4h)\n\n"
+            f"• Regime 4h ({regime['symbol']}): {regime['label']} (ADX {regime['adx_14']})\n"
+            f"• Feed macro externo temporariamente indisponível — usando dados locais do SQLite."
+        )
+
+    return (
+        f"🌍 PANORAMA DE MERCADO & MACRO (Swing 4h–2d)\n\n"
+        f"• Regime Técnico 4h ({regime['symbol']}): {regime['label']} (ADX {regime['adx_14']})\n"
+        f"• Macro Global: {m.get('badge', '')} {m.get('regime', 'NEUTRO')} (Score {float(m.get('macro_score', 0)):+.1f})\n"
+        f"• S&P 500: {float(m.get('sp500_change_pct', 0)):+.2f}% | Nasdaq: {float(m.get('nasdaq_change_pct', 0)):+.2f}%\n"
+        f"• Dólar (DXY): {float(m.get('dxy_change_pct', 0)):+.2f}% | Juros EUA 10Y: {float(m.get('us10y_yield', 0)):.2f}%\n"
+        f"• VIX: {float(m.get('vix_value', 0)):.1f} ({float(m.get('vix_change_pct', 0)):+.1f}%) | Fear & Greed: {m.get('fear_greed_value', '--')}\n"
+        f"• Notícias & Fed: {float(m.get('news_sentiment_score', 0)):+.2f} | Ajuste filtro IA: {float(m.get('confidence_adjustment', 0)):+.0%}"
+    )
+
+
+def build_goals_report(
+    *,
+    db_path: str = DEFAULT_DB_PATH,
+    models_dir: str = DEFAULT_MODELS_DIR,
+) -> str:
+    from core.intelligence.ai_goals import AIGoalsStore, evaluate_goal_posture
+
+    gs = AIGoalsStore(db_path=db_path, models_dir=models_dir).evaluate_all_goals(auto_escalate=True)
+    post = evaluate_goal_posture(db_path=db_path, models_dir=models_dir)
+    stag = post.get("stagnation") or {}
+    lines = [
+        f"• {g['title']} (Nv.{g['tier']}): {g['current_value']} / {g['target_value']} {g['unit']} ({g['progress_pct']:.0f}%)"
+        for g in gs["goals"]
+    ]
+    stag_line = (
+        f"🔥 Platô detectado ({'; '.join(stag.get('reasons') or [])})"
+        if stag.get("stagnation_detected")
+        else "🟢 Expansão ativa (sem estagnação)"
+    )
+    return (
+        f"🎯 METAS INFINITAS & EVOLUÇÃO (Nível {gs['infinite_level']} — {gs['rank_title']})\n"
+        f"XP: {gs['total_xp']:,} / {gs['xp_next_level']:,} | Postura: {post['mode']}\n"
+        f"Anti-Estagnação: {stag_line}\n\n"
+        + "\n".join(lines)
+    )
+
+
+def build_micro_bankroll_report(*, db_path: str = DEFAULT_DB_PATH) -> str:
+    from core.trading.micro_bankroll import MicroBankrollManager
+
+    p = MicroBankrollManager(db_path=db_path).get_plan_status()
+    st = p["stage"]
+    cfg = p["config"]
+    ladder = " → ".join(f"R$ {x['to_brl']:.0f}" for x in p.get("milestones_ladder", [])[:4])
+    return (
+        f"💰 MICRO-CAIXA — ESCADA INFINITA (Ciclo #{p['cycle_number']} • {cfg['target_multiplier']:.1f}×)\n\n"
+        f"• Capital → Alvo: R$ {p['current_equity_brl']:.2f} → R$ {p['target_equity_brl']:.2f} ({p['progress_pct']:.1f}%)\n"
+        f"• Próximos Degraus: {ladder}\n"
+        f"• Auto-Rollover: {'♾️ ATIVO' if cfg.get('auto_advance_cycle', True) else '🔒 Manual'}\n"
+        f"• Fase: {st['name']}\n"
+        f"• Risco/Trade: {p['risk_per_trade_pct']:.1f}% (R$ {p['risk_per_trade_brl']:.2f}) | Stop Diário: R$ {p['daily_loss_limit_brl']:.2f}\n"
+        f"• Piso Blindado (Ratchet): R$ {p['protected_floor_brl']:.2f}\n"
+        f"• Conta: {cfg['account_type'].upper()} ({len(p['compatible_symbols'])} ativos liberados)"
+    )
+
+
+def build_trades_report(*, db_path: str = DEFAULT_DB_PATH) -> str:
+    open_lines: List[str] = []
+    recent_lines: List[str] = []
+    pnl_total = 0.0
+    wins = 0
+    total = 0
+    try:
+        if os.path.exists(db_path):
+            with sqlite_connection(db_path, timeout=8.0, configure_pragmas=False) as conn:
+                tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+                if "xtb_positions" in tables:
+                    pos_rows = conn.execute(
+                        "SELECT symbol, side, entry_price, sl_price, tp_price, lots FROM xtb_positions ORDER BY id DESC LIMIT 6"
+                    ).fetchall()
+                    for r in pos_rows:
+                        open_lines.append(
+                            f"• {r['symbol']} {r['side']} ({r['lots']}L) @ {float(r['entry_price']):,.4f} "
+                            f"| TP {float(r['tp_price'] or 0):,.4f} / SL {float(r['sl_price'] or 0):,.4f}"
+                        )
+                if "xtb_trades" in tables:
+                    tr_rows = conn.execute(
+                        "SELECT symbol, side, pnl_usd, reason, closed_at FROM xtb_trades ORDER BY id DESC LIMIT 6"
+                    ).fetchall()
+                    for r in tr_rows:
+                        p = float(r["pnl_usd"] or 0.0)
+                        icon = "✅" if p >= 0 else "❌"
+                        recent_lines.append(f"{icon} {r['symbol']} {r['side']}: ${p:+.2f} ({r['reason'] or 'CLOSED'})")
+                    agg = conn.execute(
+                        "SELECT COUNT(*) AS n, SUM(CASE WHEN pnl_usd > 0 THEN 1 ELSE 0 END) AS w, COALESCE(SUM(pnl_usd), 0.0) AS s FROM xtb_trades"
+                    ).fetchone()
+                    if agg:
+                        total = int(agg["n"] or 0)
+                        wins = int(agg["w"] or 0)
+                        pnl_total = float(agg["s"] or 0.0)
+    except Exception:
+        pass
+
+    wr = (wins / total * 100.0) if total > 0 else 0.0
+    open_block = "\n".join(open_lines) if open_lines else "• Nenhuma posição aberta agora (aguardando setup 4h/1d)."
+    rec_block = "\n".join(recent_lines) if recent_lines else "• Nenhuma operação fechada registrada."
+    return (
+        f"📈 OPERAÇÕES & RESULTADOS (Swing 4h–2d)\n\n"
+        f"Resumo Mesa Multi-Ativos: {total} trades | {wins}V ({wr:.1f}%) | PnL: ${pnl_total:+.2f}\n\n"
+        f"Posições Abertas:\n{open_block}\n\n"
+        f"Últimas Fechadas:\n{rec_block}"
+    )
+
+
+def build_pending_approvals_report(*, db_path: str = DEFAULT_DB_PATH) -> str:
+    from core.trading.live_approvals import LiveOrderApprovalStore
+
+    store = LiveOrderApprovalStore(db_path=db_path)
+    pending = store.list_proposals(status="PENDING", limit=8)
+    if not pending:
+        return (
+            "🔐 ORDENS PENDENTES (CONTA REAL)\n\n"
+            "Nenhuma ordem aguardando aprovação no momento.\n"
+            "A IA segue escaneando oportunidades em 4h/1d."
+        )
+    lines = [
+        f"• #{p['id']} | {p['symbol']} ({p['timeframe']}) {p['side']} @ ${float(p['entry_price']):,.4f} "
+        f"(Conf: {float(p['prob_up']) * 100:.1f}%) — /aprovar {p['id']} | /rejeitar {p['id']}"
+        for p in pending
+    ]
+    return "🔐 ORDENS PENDENTES (CONTA REAL)\n\n" + "\n".join(lines)
+
+
+def build_market_pulse_report(
+    *,
+    db_path: str = DEFAULT_DB_PATH,
+    models_dir: str = DEFAULT_MODELS_DIR,
+) -> str:
+    """Boletim compacto 4h unificando Servidor/Site + Mercado + IA + Metas."""
+    conn = check_connectivity_status(db_path=db_path, probe_network=True)
+    from core.intelligence.ai_goals import AIGoalsStore, evaluate_goal_posture
+
+    gs = AIGoalsStore(db_path=db_path, models_dir=models_dir).evaluate_all_goals(auto_escalate=True)
+    post = evaluate_goal_posture(db_path=db_path, models_dir=models_dir)
+
+    api_ok = "🟢 ON" if conn["api"]["online"] else "🔴 OFF"
+    site_ok = (
+        ("🟢 ON" if conn["site"]["online"] else "🔴 OFF")
+        if conn["site"]["configured"]
+        else "⚪ local"
+    )
+    demo_ok = "🟢 ON" if conn["bots"]["demo_running"] else "🔴 OFF"
+    daily_pnl = gs["live_metrics"].get("daily_profit_usd", 0.0)
+    daily_goal = next((g for g in gs["goals"] if g["code"] == "daily_profit_usd"), None)
+    daily_tgt = float(daily_goal["target_value"]) if daily_goal else 25.0
+
+    return (
+        f"📡 BOLETIM 4H — FYNEX QUANT AI\n\n"
+        f"• Conectividade: API {api_ok} | Site {site_ok} | Robô Demo 4h {demo_ok}\n"
+        f"• Regime 4h ({post['regime']['symbol']}): {post['regime']['label']} (ADX {post['regime']['adx_14']})\n"
+        f"• Postura IA: {post['label']}\n"
+        f"• Evolução: Nível {gs['infinite_level']} ({gs['total_xp']:,} XP) | Lucro Hoje: ${daily_pnl:+.2f} / ${daily_tgt:.2f}\n\n"
+        f"Envie /menu para consultas rápidas."
+    )
+
+
+def dispatch_telegram_report(
+    kind: str,
+    *,
+    db_path: str = DEFAULT_DB_PATH,
+    models_dir: str = DEFAULT_MODELS_DIR,
+    probe_network: bool = True,
+) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """Gera `(mensagem, reply_markup)` para um comando ou tipo de relatório."""
+    k = str(kind or "menu").strip().lower().lstrip("/")
+    if k in ("start", "ajuda", "help", "menu"):
+        return build_menu_message(), MENU_INLINE_KEYBOARD
+    if k in ("status", "ia", "bot", "robo"):
+        return build_ai_status_report(db_path=db_path, models_dir=models_dir), MENU_INLINE_KEYBOARD
+    if k in ("mercado", "macro", "market"):
+        return build_market_report(db_path=db_path), MENU_INLINE_KEYBOARD
+    if k in ("metas", "meta", "goals", "xp", "evolucao"):
+        return build_goals_report(db_path=db_path, models_dir=models_dir), MENU_INLINE_KEYBOARD
+    if k in ("microcaixa", "caixa", "micro", "dobra"):
+        return build_micro_bankroll_report(db_path=db_path), MENU_INLINE_KEYBOARD
+    if k in ("operacoes", "trades", "posicoes", "pnl"):
+        return build_trades_report(db_path=db_path), MENU_INLINE_KEYBOARD
+    if k in ("servidor", "site", "api", "conexao", "connectivity", "saude", "health"):
+        return build_connectivity_report(db_path=db_path, probe_network=probe_network), MENU_INLINE_KEYBOARD
+    if k in ("pendentes", "ordens", "approvals"):
+        return build_pending_approvals_report(db_path=db_path), MENU_INLINE_KEYBOARD
+    if k in ("resumo", "summary", "daily_summary"):
+        import alerts
+
+        s = alerts.build_daily_summary(db_path=db_path)
+        return f"📊 RESUMO CONSOLIDADO — FYNEX IA\n\n{s['message']}", MENU_INLINE_KEYBOARD
+    if k in ("pulse", "boletim"):
+        return build_market_pulse_report(db_path=db_path, models_dir=models_dir), MENU_INLINE_KEYBOARD
+    return build_menu_message(), MENU_INLINE_KEYBOARD
+
+
+def handle_telegram_admin_message(
+    text: str,
+    *,
+    db_path: str = DEFAULT_DB_PATH,
+    models_dir: str = DEFAULT_MODELS_DIR,
+    probe_network: bool = True,
+) -> Tuple[str, Optional[Dict[str, Any]], str]:
+    """
+    Processa qualquer comando `/...` ou pergunta em linguagem natural enviada pelo
+    administrador no Telegram e retorna `(resposta, reply_markup, intent)`.
+    """
+    raw = str(text or "").strip()
+    if not raw:
+        return build_menu_message(), MENU_INLINE_KEYBOARD, "menu"
+
+    # Comandos slash (ex.: /status, /mercado@MeuBot, /servidor)
+    if raw.startswith("/"):
+        cmd_token = raw.split()[0].lstrip("/").split("@")[0].strip().lower()
+        msg, markup = dispatch_telegram_report(
+            cmd_token,
+            db_path=db_path,
+            models_dir=models_dir,
+            probe_network=probe_network,
+        )
+        with _MONITOR_LOCK:
+            _MONITOR_STATE["commands_handled_count"] = int(_MONITOR_STATE.get("commands_handled_count", 0)) + 1
+        return msg, markup, f"cmd:{cmd_token}"
+
+    # Perguntas livres sobre servidor / API / site / conexão
+    if _SERVER_QUESTION_RE.search(raw):
+        msg = build_connectivity_report(db_path=db_path, probe_network=probe_network)
+        with _MONITOR_LOCK:
+            _MONITOR_STATE["commands_handled_count"] = int(_MONITOR_STATE.get("commands_handled_count", 0)) + 1
+        return msg, MENU_INLINE_KEYBOARD, "connectivity_qa"
+
+    # Delega perguntas livres sobre IA, mercado, ativos, lucros, metas, erros para core.ai_chat
+    from core import ai_chat
+
+    ans = ai_chat.answer_ai_chat(raw, symbol="BTC/USDT", timeframe="4h", db_path=db_path)
+    clean_reply = _strip_md_bold(ans.get("reply") or "Não consegui responder agora. Use /menu.")
+    with _MONITOR_LOCK:
+        _MONITOR_STATE["commands_handled_count"] = int(_MONITOR_STATE.get("commands_handled_count", 0)) + 1
+    return clean_reply, MENU_INLINE_KEYBOARD, str(ans.get("intent") or "ai_chat")
+
+
+def handle_telegram_callback_command(
+    callback_data: str,
+    *,
+    db_path: str = DEFAULT_DB_PATH,
+    models_dir: str = DEFAULT_MODELS_DIR,
+    probe_network: bool = True,
+) -> Optional[Tuple[str, Optional[Dict[str, Any]], str]]:
+    """Processa cliques nos botões inline `cmd:<comando>` do menu Telegram."""
+    data = str(callback_data or "").strip()
+    if not data.startswith("cmd:"):
+        return None
+    cmd_name = data.split(":", 1)[1].strip().lower()
+    msg, markup = dispatch_telegram_report(
+        cmd_name,
+        db_path=db_path,
+        models_dir=models_dir,
+        probe_network=probe_network,
+    )
+    with _MONITOR_LOCK:
+        _MONITOR_STATE["commands_handled_count"] = int(_MONITOR_STATE.get("commands_handled_count", 0)) + 1
+    return msg, markup, f"callback:{cmd_name}"
+
+
+def send_telegram_report_now(
+    kind: str,
+    *,
+    db_path: str = DEFAULT_DB_PATH,
+    models_dir: str = DEFAULT_MODELS_DIR,
+    probe_network: bool = True,
+) -> Dict[str, Any]:
+    """Gera e envia imediatamente um relatório escolhido para o Telegram."""
+    msg, markup = dispatch_telegram_report(
+        kind,
+        db_path=db_path,
+        models_dir=models_dir,
+        probe_network=probe_network,
+    )
+    res = send_telegram_message(msg, reply_markup=markup)
+    return {
+        "kind": kind,
+        "sent": bool(res.get("sent")),
+        "error": res.get("error"),
+        "preview": msg[:400],
+    }
+
+
+def notify_server_lifecycle(
+    event: str,
+    *,
+    db_path: str = DEFAULT_DB_PATH,
+) -> Dict[str, Any]:
+    """Envia alerta automático no Telegram quando o servidor da API/Site inicia ou encerra."""
+    prefs = get_telegram_assistant_preferences(db_path=db_path)
+    if not prefs.get("configured") or not prefs.get("connectivity_alerts_enabled"):
+        return {"sent": False, "skipped": True}
+
+    port = int(os.environ.get("PORT", "8000") or "8000")
+    site_url = prefs.get("public_site_url") or ""
+    now_s = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+    if event == "started":
+        try:
+            set_telegram_bot_commands(TELEGRAM_BOT_COMMANDS)
+        except Exception:
+            pass
+        site_txt = f"\n• Site Público: {site_url}" if site_url else "\n• Site Público: modo local (127.0.0.1)"
+        text = (
+            f"🟢 SERVIDOR API & DASHBOARD ONLINE — FYNEX QUANT AI\n"
+            f"Horário: {now_s}\n\n"
+            f"• API Local: http://127.0.0.1:{port} (Online)"
+            f"{site_txt}\n"
+            f"• Operação: Swing 4h–2d • 8 Metas Infinitas • 5 Fases\n\n"
+            f"Use /menu ou os botões abaixo para consultar a IA, o mercado ou o site a qualquer hora."
+        )
+        return send_telegram_message(text, reply_markup=MENU_INLINE_KEYBOARD)
+
+    text = (
+        f"🔴 SERVIDOR API & DASHBOARD ENCERRADO — FYNEX QUANT AI\n"
+        f"Horário: {now_s}\n"
+        f"• API Local (porta {port}) foi desligada."
+        + (f"\n• Site Público ({site_url}) ficará indisponível até religar o servidor." if site_url else "")
+    )
+    return send_telegram_message(text)
+
+
+def run_proactive_monitor_tick(
+    *,
+    db_path: str = DEFAULT_DB_PATH,
+    models_dir: str = DEFAULT_MODELS_DIR,
+    probe_network: bool = True,
+    now_ts: Optional[float] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Executa 1 rodada do monitor proativo:
+    - Detecta queda/recuperação da API Local e do Site Público;
+    - Detecta mudança de regime de mercado (4h) e alerta;
+    - Detecta metas recém-batidas ou estagnação e alerta;
+    - Envia boletim periódico 4h quando habilitado.
+    """
+    events: List[Dict[str, Any]] = []
+    prefs = get_telegram_assistant_preferences(db_path=db_path)
+    if not prefs.get("configured"):
+        return events
+
+    now_m = time.time() if now_ts is None else float(now_ts)
+
+    # 1. Monitor de Conectividade (API + Site Público)
+    if prefs.get("connectivity_alerts_enabled"):
+        conn = check_connectivity_status(db_path=db_path, probe_network=probe_network)
+        api_on = bool(conn["api"]["online"])
+        site_cfg = bool(conn["site"]["configured"])
+        site_on = bool(conn["site"]["online"]) if site_cfg else None
+
+        with _MONITOR_LOCK:
+            prev_api = _MONITOR_STATE["last_api_online"]
+            prev_site = _MONITOR_STATE["last_site_online"]
+            _MONITOR_STATE["last_api_online"] = api_on
+            _MONITOR_STATE["last_site_online"] = site_on
+
+        if prev_api is not None and api_on != prev_api:
+            msg = (
+                f"✅ API RESTABELECIDA ONLINE ({conn['api']['url']} • {conn['api']['latency_ms']}ms)"
+                if api_on
+                else f"🚨 QUEDA DETECTADA NA API LOCAL ({conn['api']['url']} • erro: {conn['api']['error']})"
+            )
+            send_telegram_message(msg, reply_markup=MENU_INLINE_KEYBOARD)
+            events.append({"event": "api_recovered" if api_on else "api_down", "online": api_on})
+
+        if site_cfg and prev_site is not None and site_on != prev_site:
+            msg = (
+                f"✅ SITE PÚBLICO VOLTOU ONLINE!\nURL: {conn['site']['url']}\nLatência: {conn['site']['latency_ms']}ms (HTTP {conn['site']['http_status']})"
+                if site_on
+                else f"🚨 SITE PÚBLICO FORA DO AR!\nURL: {conn['site']['url']}\nErro: {conn['site']['error']}"
+            )
+            send_telegram_message(msg, reply_markup=MENU_INLINE_KEYBOARD)
+            events.append({"event": "site_recovered" if site_on else "site_down", "online": site_on})
+
+    # 2. Mudança de Regime 4h + Metas Recém-Batidas + Anti-Estagnação
+    try:
+        from core.intelligence.ai_goals import AIGoalsStore, evaluate_goal_posture
+
+        gs = AIGoalsStore(db_path=db_path, models_dir=models_dir).evaluate_all_goals(auto_escalate=True)
+        for comp in gs.get("newly_completed") or []:
+            msg = (
+                f"🏆 META BATIDA PELA IA! (+{comp['xp_earned']} XP)\n\n"
+                f"• Meta: {comp['title']} (Nível {comp['tier_completed']})\n"
+                f"• Atingido: {comp['achieved_value']} (alvo era {comp['old_target']})\n"
+                f"• Novo alvo imediato: {comp['new_target']} (sem estagnar!)\n"
+                f"• Patente: Nível {gs['infinite_level']} — {gs['rank_title']} ({gs['total_xp']:,} XP)"
+            )
+            send_telegram_message(msg, reply_markup=MENU_INLINE_KEYBOARD)
+            events.append({"event": "goal_completed", "code": comp["code"]})
+
+        post = evaluate_goal_posture(db_path=db_path, models_dir=models_dir)
+        cur_regime = str(post["regime"].get("regime") or "TRANSITION")
+        with _MONITOR_LOCK:
+            prev_regime = _MONITOR_STATE["last_regime"]
+            _MONITOR_STATE["last_regime"] = cur_regime
+
+        if prev_regime is not None and cur_regime != prev_regime:
+            msg = (
+                f"🧭 MUDANÇA DE REGIME DE MERCADO (4h)\n\n"
+                f"• {prev_regime} → {cur_regime}\n"
+                f"• Diagnóstico: {post['regime']['label']} em {post['regime']['symbol']} (ADX {post['regime']['adx_14']})\n"
+                f"• Nova Postura IA: {post['label']}"
+            )
+            send_telegram_message(msg, reply_markup=MENU_INLINE_KEYBOARD)
+            events.append({"event": "regime_changed", "from": prev_regime, "to": cur_regime})
+
+        # 3. Boletim periódico 4h (Mercado + IA + Conectividade)
+        if prefs.get("market_pulse_enabled"):
+            interval_sec = float(prefs.get("market_pulse_minutes", 240)) * 60.0
+            with _MONITOR_LOCK:
+                last_p = float(_MONITOR_STATE.get("last_pulse_ts") or 0.0)
+            if last_p == 0.0:
+                with _MONITOR_LOCK:
+                    _MONITOR_STATE["last_pulse_ts"] = now_m
+            elif (now_m - last_p) >= interval_sec:
+                with _MONITOR_LOCK:
+                    _MONITOR_STATE["last_pulse_ts"] = now_m
+                pulse_msg = build_market_pulse_report(db_path=db_path, models_dir=models_dir)
+                send_telegram_message(pulse_msg, reply_markup=MENU_INLINE_KEYBOARD)
+                events.append({"event": "market_pulse_sent"})
+    except Exception as exc:
+        logger.debug("Aviso no monitor proativo Telegram: %s", exc)
+
+    return events
+
+
+def get_telegram_monitor_status(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any]:
+    """Retorna estado atual do monitor Telegram + conectividade + preferências."""
+    prefs = get_telegram_assistant_preferences(db_path=db_path)
+    with _MONITOR_LOCK:
+        st = dict(_MONITOR_STATE)
+    return {
+        "preferences": prefs,
+        "monitor": st,
+        "commands": TELEGRAM_BOT_COMMANDS,
+    }
+
+
+def _telegram_monitor_loop(db_path: str, models_dir: str, poll_sec: float = 8.0, health_sec: float = 60.0) -> None:
+    logger.info("Central Interativa & Monitor Telegram iniciados (polling 8s | saúde API/Site 60s).")
+    last_health = 0.0
+    # Notifica startup com pequeno atraso para o Uvicorn já estar aceitando /healthz
+    if not _MONITOR_STOP_EVENT.wait(3.0):
+        try:
+            notify_server_lifecycle("started", db_path=db_path)
+        except Exception as err:
+            logger.debug("Aviso ao enviar alerta de startup Telegram: %s", err)
+
+    while not _MONITOR_STOP_EVENT.is_set():
+        try:
+            prefs = get_telegram_assistant_preferences(db_path=db_path)
+            if prefs.get("configured") and prefs.get("assistant_enabled"):
+                from core.trading.live_approvals import LiveOrderApprovalStore
+
+                LiveOrderApprovalStore(db_path=db_path).poll_telegram_admin_commands()
+                with _MONITOR_LOCK:
+                    _MONITOR_STATE["last_poll_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+            now_m = time.monotonic()
+            if (now_m - last_health) >= health_sec:
+                last_health = now_m
+                run_proactive_monitor_tick(db_path=db_path, models_dir=models_dir, probe_network=True)
+        except Exception as exc:
+            logger.debug("Aviso no loop do Monitor Telegram: %s", exc)
+
+        _MONITOR_STOP_EVENT.wait(poll_sec)
+    logger.info("Central Interativa & Monitor Telegram encerrados.")
+
+
+def start_telegram_monitor(
+    *,
+    db_path: str = DEFAULT_DB_PATH,
+    models_dir: str = DEFAULT_MODELS_DIR,
+    force: bool = False,
+) -> bool:
+    """Inicia a thread daemon de atendimento interativo e monitor de conectividade Telegram."""
+    global _MONITOR_THREAD
+    if not force and (
+        os.environ.get("PYTEST_CURRENT_TEST")
+        or os.environ.get("FYNEX_DISABLE_TELEGRAM_MONITOR", "").strip() in ("1", "true", "yes")
+    ):
+        return False
+
+    with _MONITOR_LOCK:
+        if _MONITOR_THREAD is not None and _MONITOR_THREAD.is_alive():
+            return False
+        _MONITOR_STOP_EVENT.clear()
+        _MONITOR_STATE["running"] = True
+        _MONITOR_STATE["started_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+        _MONITOR_THREAD = threading.Thread(
+            target=_telegram_monitor_loop,
+            args=(db_path, models_dir),
+            name="fynex-telegram-assistant-monitor",
+            daemon=True,
+        )
+        _MONITOR_THREAD.start()
+        return True
+
+
+def stop_telegram_monitor(*, db_path: str = DEFAULT_DB_PATH) -> None:
+    """Encerra o monitor Telegram e envia aviso de encerramento do servidor (fora de pytest)."""
+    global _MONITOR_THREAD
+    _MONITOR_STOP_EVENT.set()
+    with _MONITOR_LOCK:
+        t = _MONITOR_THREAD
+        _MONITOR_THREAD = None
+        was_running = bool(_MONITOR_STATE.get("running"))
+        _MONITOR_STATE["running"] = False
+    if t is not None and t.is_alive():
+        t.join(timeout=2.0)
+    if was_running and not os.environ.get("PYTEST_CURRENT_TEST"):
+        try:
+            notify_server_lifecycle("stopped", db_path=db_path)
+        except Exception:
+            pass
