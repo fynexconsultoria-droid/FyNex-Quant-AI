@@ -38,7 +38,7 @@ echo O robô continuará aprendendo e operando mesmo se você fechar esta janela
 echo Todos os registros são salvos em 'logs\trading_bot_demo.log' e 'trading_data.db'.
 echo.
 
-start "" "%PYW_EXE%" supervisor.py --account demo --timeframe 1h
+start "" "%PYW_EXE%" supervisor.py --account demo --timeframe 4h
 if %ERRORLEVEL% NEQ 0 (
     echo [ERRO] Falha ao iniciar o processo em segundo plano.
     pause

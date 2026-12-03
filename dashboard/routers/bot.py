@@ -16,7 +16,7 @@ router = APIRouter(tags=["bot"])
 @router.post("/api/bot/start", dependencies=[Depends(require_csrf)])
 def start_bot(
     symbol: str = Query(default="BTC/USDT", pattern=SYMBOL_PATTERN),
-    timeframe: str = Query(default="1h", pattern=OPERATIONAL_TIMEFRAME_PATTERN),
+    timeframe: str = Query(default="4h", pattern=OPERATIONAL_TIMEFRAME_PATTERN),
     retrain: Optional[int] = Query(default=None, ge=1, le=500),
     trading_mode: Optional[str] = Query(default=None, pattern="^(paper|demo|testnet|live)$"),
     trade_amount: Optional[float] = Query(default=None, ge=10.0, le=10000.0),

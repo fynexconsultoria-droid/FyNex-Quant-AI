@@ -88,8 +88,8 @@ def test_goals_auto_escalate_and_award_infinite_xp(tmp_path):
 
 def test_regime_sideways_triggers_anti_chop_and_trend_triggers_hunter(tmp_path):
     db_chop = str(tmp_path / "chop.db")
-    TradingDatabase(db_path=db_chop).save_candles("US500/USD", "1h", _make_flat_chop_df())
-    reg_chop = detect_market_regime(db_path=db_chop, symbol="US500/USD", timeframe="1h")
+    TradingDatabase(db_path=db_chop).save_candles("US500/USD", "4h", _make_flat_chop_df())
+    reg_chop = detect_market_regime(db_path=db_chop, symbol="US500/USD", timeframe="4h")
     assert reg_chop["regime"] == "SIDEWAYS_CHOP"
     assert reg_chop["is_sideways"] is True
 
@@ -98,8 +98,8 @@ def test_regime_sideways_triggers_anti_chop_and_trend_triggers_hunter(tmp_path):
     assert post_chop["score_delta"] >= 6.0
 
     db_trend = str(tmp_path / "trend.db")
-    TradingDatabase(db_path=db_trend).save_candles("US500/USD", "1h", _make_strong_trend_df())
-    reg_trend = detect_market_regime(db_path=db_trend, symbol="US500/USD", timeframe="1h")
+    TradingDatabase(db_path=db_trend).save_candles("US500/USD", "4h", _make_strong_trend_df())
+    reg_trend = detect_market_regime(db_path=db_trend, symbol="US500/USD", timeframe="4h")
     assert reg_trend["regime"] == "TRENDING_BULL"
 
     post_trend = evaluate_goal_posture(db_path=db_trend, models_dir=str(tmp_path / "m2"))

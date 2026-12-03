@@ -89,41 +89,42 @@ STRATEGY_PROFILES: Dict[str, StrategyProfile] = {
     "4h": StrategyProfile(
         timeframe="4h",
         tp_pct=0.0300,
-        sl_pct=0.0180,
-        horizon_candles=12,
+        sl_pct=0.0170,
+        horizon_candles=12,  # 12 × 4h = 48h (máximo 2 dias de operação)
         confidence=0.65,
-        retrain_every=4,
+        retrain_every=6,
         use_atr_barriers=True,
-        atr_tp_mult=2.0,
+        atr_tp_mult=2.2,
         atr_sl_mult=1.3,
         min_tp_pct=0.0120,
         max_tp_pct=0.0450,
-        min_sl_pct=0.0080,
-        max_sl_pct=0.0250,
+        min_sl_pct=0.0070,
+        max_sl_pct=0.0240,
     ),
     "1d": StrategyProfile(
         timeframe="1d",
-        tp_pct=0.0500,
-        sl_pct=0.0300,
-        horizon_candles=10,
+        tp_pct=0.0400,
+        sl_pct=0.0220,
+        horizon_candles=2,  # 2 × 1d = máximo 2 dias de operação
         confidence=0.65,
         retrain_every=3,
         use_atr_barriers=True,
         atr_tp_mult=2.0,
-        atr_sl_mult=1.3,
-        min_tp_pct=0.0200,
-        max_tp_pct=0.0800,
-        min_sl_pct=0.0120,
-        max_sl_pct=0.0400,
+        atr_sl_mult=1.2,
+        min_tp_pct=0.0160,
+        max_tp_pct=0.0700,
+        min_sl_pct=0.0090,
+        max_sl_pct=0.0350,
     ),
 }
 
-DEFAULT_TIMEFRAME = "1h"
-OPERATIONAL_TIMEFRAMES: Tuple[str, ...] = ("1h", "4h", "1d")
+DEFAULT_TIMEFRAME = "4h"
+OPERATIONAL_TIMEFRAMES: Tuple[str, ...] = ("4h", "1d")
+MAX_TRADE_HORIZON_HOURS: float = 48.0  # Janela operacional: de 4h até no máximo 2 dias
 
 
 def is_operational_timeframe(timeframe: str) -> bool:
-    """Retorna True apenas para timeframes operacionais permitidos (>= 1h: 1h, 4h, 1d)."""
+    """Retorna True apenas para timeframes operacionais permitidos (>= 4h: 4h e 1d, horizonte até 2d)."""
     return str(timeframe or "").strip().lower() in OPERATIONAL_TIMEFRAMES
 
 # Taxa Spot padrão da Binance (0.1%/lado) e slippage estimado no paper trading/backtest

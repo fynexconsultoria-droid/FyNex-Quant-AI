@@ -192,14 +192,25 @@ def test_live_opportunity_scanner_runs_without_ccxt_exchange(monkeypatch):
             checked.append((sym, tf))
             return None
 
-    class _DummyRunner:
+    class _DummyRunner1h:
         symbol = "BTC/USDT"
         timeframe = "1h"
         exchange = None
         positions = object()
         model_storage = _DummyStorage()
 
+    # Política >= 4h: 1h é bloqueado pelo scanner operacional
+    live_proposal_pipeline.scan_additional_live_opportunities(_DummyRunner1h())
+    assert len(checked) == 0
+
+    class _DummyRunner:
+        symbol = "BTC/USDT"
+        timeframe = "4h"
+        exchange = None
+        positions = object()
+        model_storage = _DummyStorage()
+
     live_proposal_pipeline.scan_additional_live_opportunities(_DummyRunner())
-    # Mesmo com exchange=None (modo Exness MT5 / Yahoo Finance), deve varrer o universo multi-ativos
+    # Mesmo com exchange=None (modo Exness MT5 / Yahoo Finance), deve varrer o universo multi-ativos em 4h
     assert len(checked) >= 5
-    assert ("XAU/USD", "1h") in checked
+    assert ("XAU/USD", "4h") in checked

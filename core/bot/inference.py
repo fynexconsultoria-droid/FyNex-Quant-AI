@@ -16,6 +16,7 @@ import pandas as pd
 
 from core import entry_guard, macro_intelligence
 from core.bot.live_proposal_pipeline import submit_live_proposal
+from core.bot.model_lifecycle import build_bot_features
 from core.database import timeframe_to_seconds
 from core.logging_setup import logger
 from core.market_data import get_latest_contiguous_segment, prepare_training_history
@@ -44,7 +45,7 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
     if len(full_history_df) < 250 and len(raw_history_df) > len(full_history_df):
         full_history_df = prepare_training_history(raw_history_df, runner.timeframe, allow_weekend_gaps=True)
     if len(full_history_df) >= 35:
-        feat_full_df, _ = build_fn(full_history_df)
+        feat_full_df, _ = build_bot_features(runner, build_fn, full_history_df)
         closed_features = feat_full_df.iloc[-1:][runner.feature_cols]
     else:
         closed_features = pd.DataFrame()

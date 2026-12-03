@@ -103,7 +103,7 @@ def save_ai_train_schedule(payload: AiTrainSchedulePayload):
     if payload.timeframe is not None and not re.match(OPERATIONAL_TIMEFRAME_PATTERN, payload.timeframe.strip().lower()):
         raise HTTPException(
             status_code=422,
-            detail="Timeframe operacional inválido para auto-treino (use 1h, 4h ou 1d).",
+            detail="Timeframe operacional inválido: opere apenas em 4h ou 1d (horizonte 4h até 2d).",
         )
     if payload.candles is not None and (payload.candles < 300 or payload.candles > 15000):
         raise HTTPException(status_code=422, detail="Quantidade de candles deve estar entre 300 e 15000.")
@@ -131,7 +131,7 @@ def save_ai_train_schedule(payload: AiTrainSchedulePayload):
 @router.post("/api/ai/train", dependencies=[Depends(require_csrf)])
 def start_ai_training(
     symbol: str = Query(default="BTC/USDT", pattern=SYMBOL_PATTERN),
-    timeframe: str = Query(default="1h", pattern=OPERATIONAL_TIMEFRAME_PATTERN),
+    timeframe: str = Query(default="4h", pattern=OPERATIONAL_TIMEFRAME_PATTERN),
     candles: int = Query(default=3000, ge=300, le=15000),
     offline: bool = Query(default=False),
 ):

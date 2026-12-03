@@ -376,7 +376,8 @@ class ForexAITrader:
         forex_min_adx: float = 22.0,
         max_open_forex_positions: int = 2,
         leverage: int = 20,
-        sl_cooldown_hours: float = 4.0,
+        sl_cooldown_hours: float = 8.0,
+        timeframe: str = "4h",
         block_correlated_usd: bool = True,
         models_dir: str = DEFAULT_MODELS_DIR,
         kill_switch_path: str = KILL_SWITCH_PATH,
@@ -384,6 +385,7 @@ class ForexAITrader:
     ):
         self.db_path = db_path
         self.pairs = pairs
+        self.timeframe = "4h" if (timeframe or "").strip().lower() not in ("4h", "1d") else timeframe.strip().lower()
         self.min_score = float(min_score)
         # Pares Forex (moedas) historicamente geram mais ruído lateral em 1h;
         # no perfil padrão (>= 75), exige convicção sniper (>= 90) e ADX >= 22,
@@ -416,9 +418,10 @@ class ForexAITrader:
         }
 
     def _get_symbol_ml_model(self, symbol: str) -> Tuple[Optional[Any], Optional[List[str]]]:
-        """Carrega (com cache + hot-reload por versão) o modelo ML treinado para um par Forex/XTB."""
+        """Carrega (com cache + hot-reload por versão) o modelo ML treinado para um par Forex/XTB (4h/1d)."""
         try:
-            meta = self.model_storage.load_metadata(symbol, "1h")
+            tf = getattr(self, "timeframe", "4h")
+            meta = self.model_storage.load_metadata(symbol, tf)
             if not meta:
                 return None, None
             val = meta.get("validation") if isinstance(meta.get("validation"), dict) else None
@@ -433,7 +436,7 @@ class ForexAITrader:
                 cached = self._ml_cache.get(symbol)
                 if cached and cached[0] == disk_ver:
                     return cached[1], cached[2]
-            loaded = self.model_storage.load_latest_model(symbol, "1h")
+            loaded = self.model_storage.load_latest_model(symbol, tf)
             if not loaded:
                 return None, None
             mdl, ver, _acc, fcols = loaded
@@ -528,7 +531,9 @@ class ForexAITrader:
         opportunities: List[Dict[str, Any]] = []
 
         now_epoch = int(now_dt_check.timestamp())
-        benchmark_dfs = load_intermarket_benchmarks(self.db, timeframe="1h", limit=500)
+        tf_op = getattr(self, "timeframe", "4h")
+        tf_sec = 86400 if tf_op == "1d" else 14400
+        benchmark_dfs = load_intermarket_benchmarks(self.db, timeframe=tf_op, limit=500)
         cross_model, cross_cols = self._get_symbol_ml_model(CROSS_MACRO_SYMBOL)
         posture_info: Dict[str, Any] = {"mode": "BALANCED", "score_delta": 0.0, "min_adx_floor": 0.0}
         if self.min_score >= 75.0:
@@ -548,21 +553,21 @@ class ForexAITrader:
 
         def _analyze_one(sym: str) -> Optional[Dict[str, Any]]:
             try:
-                raw_candles = forex_market.fetch_forex_candles(sym, timeframe="1h", limit=150)
+                raw_candles = forex_market.fetch_forex_candles(sym, timeframe=tf_op, limit=150)
                 if not raw_candles or len(raw_candles) < 35:
                     return None
                 # Descarta sempre o último candle em formação (evita repainting e gravação de vela aberta)
-                if (int(raw_candles[-1]["time"]) + 3600) > now_epoch:
+                if (int(raw_candles[-1]["time"]) + tf_sec) > now_epoch:
                     raw_candles = raw_candles[:-1]
                 if len(raw_candles) < 35:
                     return None
                 df = pd.DataFrame(raw_candles)
                 df["timestamp"] = pd.to_datetime(df["time"], unit="s")
-                # Persiste velas fechadas de Forex/Commodities no SQLite local para alimentar treinos ML futuros
+                # Persiste velas fechadas 4h/1d no SQLite local para alimentar treinos ML futuros
                 try:
                     self.db.save_candles(
                         sym,
-                        "1h",
+                        tf_op,
                         df[["timestamp", "open", "high", "low", "close", "volume"]],
                         drop_last_open=False,
                     )
@@ -665,9 +670,9 @@ class ForexAITrader:
 
                 decimals = int(inst.get("decimals", 5))
                 atr_pct = _safe_float(best.get("atr_pct"), 0.003) or 0.003
-                # TP/SL calibrados com folga contra ruído de 1h (R:R 1.5:1)
-                tp_pct = min(max(atr_pct * 2.4, 0.0055), 0.0220)
-                sl_pct = min(max(atr_pct * 1.6, 0.0035), 0.0130)
+                # TP/SL calibrados para Swing 4h–2d (R:R ~1.7:1, sem ruído intradiário de 1h)
+                tp_pct = min(max(atr_pct * 2.2, 0.0090), 0.0400)
+                sl_pct = min(max(atr_pct * 1.3, 0.0055), 0.0220)
 
                 try:
                     q = forex_market.fetch_forex_quote(sym)
@@ -751,7 +756,7 @@ class ForexAITrader:
 
                             ErrorLearningStore(self.db_path).save_decision_snapshot(
                                 symbol=sym,
-                                timeframe="1h",
+                                timeframe=tf_op,
                                 features_row=dict(best.get("features_snapshot") or {}),
                                 macro_snapshot=macro_snapshot,
                                 prob_up=float(best.get("ml_prob_up") or best.get("cross_prob_up") or 0.0),

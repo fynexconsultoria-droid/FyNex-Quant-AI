@@ -87,7 +87,7 @@ def test_a02_live_approvals_does_not_mark_failed_if_alert_throws_after_open(tmp_
     db_path = str(tmp_path / "appr_alert.db")
     store = LiveOrderApprovalStore(db_path=db_path)
     prop, created = store.create_proposal(
-        symbol="BTC/USDT", timeframe="1h", side="BUY", model_version=1,
+        symbol="BTC/USDT", timeframe="4h", side="BUY", model_version=1,
         prob_up=0.80, confidence_threshold=0.65, entry_price=60000.0,
         sl_pct=0.01, tp_pct=0.02, amount_usdt=50.0, notify=False, collect_intel=False,
     )
@@ -106,7 +106,7 @@ def test_a02_live_approvals_does_not_mark_failed_if_alert_throws_after_open(tmp_
     def fake_try_open(self, *a, **k):
         from core.trading.models import Position
         self.position = Position(
-            symbol="BTC/USDT", timeframe="1h", mode="live", model_version=1,
+            symbol="BTC/USDT", timeframe="4h", mode="live", model_version=1,
             entry_time="2026-12-01 10:00:00", entry_price=60000.0, quantity=0.01,
             order_id="MT5_999111", sl_price=59400.0, tp_price=61200.0, side="BUY",
         )
@@ -125,7 +125,7 @@ def test_a02_live_approvals_recovers_stale_executing_record(tmp_path):
     db_path = str(tmp_path / "stale_exec.db")
     store = LiveOrderApprovalStore(db_path=db_path)
     p1, _ = store.create_proposal(
-        symbol="BTC/USDT", timeframe="1h", side="BUY", model_version=1,
+        symbol="BTC/USDT", timeframe="4h", side="BUY", model_version=1,
         prob_up=0.80, confidence_threshold=0.65, entry_price=60000.0,
         sl_pct=0.01, tp_pct=0.02, amount_usdt=50.0, notify=False, collect_intel=False,
     )
@@ -136,7 +136,7 @@ def test_a02_live_approvals_recovers_stale_executing_record(tmp_path):
             (p1["id"],),
         )
     p2, _ = store.create_proposal(
-        symbol="BTC/USDT", timeframe="1h", side="BUY", model_version=1,
+        symbol="BTC/USDT", timeframe="4h", side="BUY", model_version=1,
         prob_up=0.81, confidence_threshold=0.65, entry_price=60000.0,
         sl_pct=0.01, tp_pct=0.02, amount_usdt=50.0, notify=False, collect_intel=False,
     )

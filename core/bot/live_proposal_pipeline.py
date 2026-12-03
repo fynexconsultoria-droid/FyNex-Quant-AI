@@ -271,11 +271,13 @@ def submit_live_proposal(
 
 def scan_additional_live_opportunities(runner: Any) -> None:
     """
-    Busca continuamente as melhores oportunidades de maior potencial multi-ativo (>= 1h)
+    Busca continuamente as melhores oportunidades de maior potencial multi-ativo (4h–1d)
     na Conta Real, ranqueando candidatos com modelo Campeão validado por expectativa de retorno.
     """
     if not is_operational_timeframe(runner.timeframe) or runner.positions is None:
         return
+    from core.bot.model_lifecycle import build_bot_features
+
     ranked_candidates = []
     for cand_sym in LIVE_OPPORTUNITY_CRYPTO_PAIRS:
         if cand_sym == runner.symbol:
@@ -291,7 +293,7 @@ def scan_additional_live_opportunities(runner: Any) -> None:
             if cand_df.empty or len(cand_df) < 40:
                 continue
             closed_df = cand_df.iloc[:-1]
-            feat_df, _ = build_features(closed_df)
+            feat_df, _ = build_bot_features(runner, build_features, closed_df)
             if feat_df.empty or not all(c in feat_df.columns for c in cand_cols):
                 continue
             row_df = feat_df.iloc[-1:][cand_cols]

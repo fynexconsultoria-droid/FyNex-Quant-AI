@@ -85,9 +85,9 @@ def ensure_demo_training_bot_running(*, force: bool = False) -> Dict[str, Any]:
     sym = (db.get_account_setting("ai_auto_train_symbol", "BTC/USDT") or "BTC/USDT").strip().upper()
     if forex_market.is_forex_symbol(sym):
         sym = "BTC/USDT"
-    tf = (db.get_account_setting("ai_auto_train_timeframe", "1h") or "1h").strip().lower()
+    tf = (db.get_account_setting("ai_auto_train_timeframe", "4h") or "4h").strip().lower()
     if not is_operational_timeframe(tf):
-        tf = "1h"
+        tf = "4h"
 
     return start_bot_process(
         symbol=sym,

@@ -186,6 +186,8 @@ def train_and_select_best_model(
     is_fx = forex_market.is_forex_symbol(symbol)
     profile = _resolve_training_profile(symbol, timeframe)
     clean_df = prepare_training_history(df.copy(), timeframe, allow_weekend_gaps=is_fx)
+    if len(clean_df) < 120 and len(df) >= 120:
+        clean_df = prepare_training_history(df.copy(), timeframe, allow_weekend_gaps=True)
     if len(clean_df) < 120:
         raise InsufficientLabelsError(
             f"Histórico insuficiente para treino ({len(clean_df)} candles < 120)."
@@ -318,7 +320,7 @@ def train_and_select_best_model(
 
 def train_all_forex_models(
     db_path: str = DEFAULT_DB_PATH,
-    timeframe: str = "1h",
+    timeframe: str = "4h",
     target_candles: int = 3000,
     models_dir: str = DEFAULT_MODELS_DIR,
     offline: bool = False,
@@ -379,7 +381,7 @@ def train_all_forex_models(
 
 def train_all_stock_models(
     db_path: str = DEFAULT_DB_PATH,
-    timeframes: Tuple[str, ...] = ("1h", "1d"),
+    timeframes: Tuple[str, ...] = ("4h", "1d"),
     target_candles: int = 3000,
     models_dir: str = DEFAULT_MODELS_DIR,
     offline: bool = False,
@@ -448,7 +450,7 @@ def train_all_stock_models(
 
 def train_all_opportunity_models(
     db_path: str = DEFAULT_DB_PATH,
-    timeframe: str = "1h",
+    timeframe: str = "4h",
     target_candles: int = 3000,
     models_dir: str = DEFAULT_MODELS_DIR,
     offline: bool = False,

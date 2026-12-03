@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 SYMBOL_PATTERN = r"^[A-Z0-9]{2,10}/[A-Z0-9]{2,10}$"
 TIMEFRAME_PATTERN = r"^(1m|3m|5m|15m|30m|1h|4h|1d)$"
-OPERATIONAL_TIMEFRAME_PATTERN = r"^(1h|4h|1d)$"
+OPERATIONAL_TIMEFRAME_PATTERN = r"^(4h|1d)$"
 ACCOUNT_PATTERN = r"^(demo|live)$"
 
 

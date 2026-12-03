@@ -163,7 +163,7 @@ def append_intermarket_features(
 
 def load_intermarket_benchmarks(
     db: Any,
-    timeframe: str = "1h",
+    timeframe: str = "4h",
     limit: int = 5000,
 ) -> Dict[str, pd.DataFrame]:
     """

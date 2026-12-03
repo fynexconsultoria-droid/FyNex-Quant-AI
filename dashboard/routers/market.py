@@ -93,7 +93,7 @@ def get_stocks_ai_status():
         "market_open": is_open,
         "status_message": msg,
         "broker": "Exness (CFDs EUA)",
-        "timeframes": ["1h", "1d"],
+        "timeframes": ["4h", "1d"],
         "monitored_stocks": list(stock_ai_trader.EXNESS_STOCK_SYMBOLS),
     }
 

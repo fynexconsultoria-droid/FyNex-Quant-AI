@@ -609,9 +609,9 @@ class StockAITrader:
             return self.last_scan_report
 
         now_epoch = int(now_dt.timestamp())
-        bench_1h = load_intermarket_benchmarks(self.db, timeframe="1h", limit=500)
+        bench_4h = load_intermarket_benchmarks(self.db, timeframe="4h", limit=500)
         bench_1d = load_intermarket_benchmarks(self.db, timeframe="1d", limit=500)
-        cx_mdl_1h, cx_cols_1h = self._get_symbol_ml_model(CROSS_STOCKS_SYMBOL, "1h")
+        cx_mdl_4h, cx_cols_4h = self._get_symbol_ml_model(CROSS_STOCKS_SYMBOL, "4h")
         cx_mdl_1d, cx_cols_1d = self._get_symbol_ml_model(CROSS_STOCKS_SYMBOL, "1d")
         posture_info: Dict[str, Any] = {"mode": "BALANCED", "score_delta": 0.0, "min_adx_floor": 0.0}
         if self.min_score >= 75.0:
@@ -639,18 +639,18 @@ class StockAITrader:
                 return raw_c[:-1]
             return raw_c
 
-        # Varredura paralela 1h + 1d das Ações Exness
+        # Varredura paralela Swing 4h + 1d das Ações Exness (horizonte 4h até 2d — sem 1h!)
         def _scan_one(sym: str) -> Optional[Dict[str, Any]]:
             try:
-                c_1h = _drop_if_open(forex_market.fetch_forex_candles(sym, timeframe="1h", limit=120), 3600) if is_open else []
+                c_4h = _drop_if_open(forex_market.fetch_forex_candles(sym, timeframe="4h", limit=120), 14400) if is_open else []
                 c_1d = _drop_if_open(forex_market.fetch_forex_candles(sym, timeframe="1d", limit=120), 86400)
-                df_1h = self._candles_to_df(c_1h)
+                df_4h = self._candles_to_df(c_4h)
                 df_1d = self._candles_to_df(c_1d)
 
-                # Persiste candles comprovadamente fechados no SQLite para treinos futuros
-                if len(df_1h) >= 35:
+                # Persiste candles comprovadamente fechados (4h e 1d) no SQLite para treinos futuros
+                if len(df_4h) >= 35:
                     try:
-                        self.db.save_candles(sym, "1h", df_1h.copy(), drop_last_open=False)
+                        self.db.save_candles(sym, "4h", df_4h.copy(), drop_last_open=False)
                     except Exception:
                         pass
                 if len(df_1d) >= 35:
@@ -659,22 +659,22 @@ class StockAITrader:
                     except Exception:
                         pass
 
-                mdl_1h, cols_1h = self._get_symbol_ml_model(sym, "1h")
+                mdl_4h, cols_4h = self._get_symbol_ml_model(sym, "4h")
                 mdl_1d, cols_1d = self._get_symbol_ml_model(sym, "1d")
 
                 return evaluate_stock_opportunity(
                     symbol=sym,
-                    df_1h=df_1h if len(df_1h) >= 35 else None,
+                    df_1h=df_4h if len(df_4h) >= 35 else None,
                     df_1d=df_1d if len(df_1d) >= 35 else None,
                     macro_snapshot=macro_snapshot,
-                    ml_model_1h=mdl_1h,
-                    ml_feature_cols_1h=cols_1h,
+                    ml_model_1h=mdl_4h,
+                    ml_feature_cols_1h=cols_4h,
                     ml_model_1d=mdl_1d,
                     ml_feature_cols_1d=cols_1d,
-                    benchmark_dfs_1h=bench_1h if bench_1h else None,
+                    benchmark_dfs_1h=bench_4h if bench_4h else None,
                     benchmark_dfs_1d=bench_1d if bench_1d else None,
-                    cross_model_1h=cx_mdl_1h,
-                    cross_feature_cols_1h=cx_cols_1h,
+                    cross_model_1h=cx_mdl_4h,
+                    cross_feature_cols_1h=cx_cols_4h,
                     cross_model_1d=cx_mdl_1d,
                     cross_feature_cols_1d=cx_cols_1d,
                 )
@@ -774,7 +774,7 @@ class StockAITrader:
 
                         ErrorLearningStore(self.db_path).save_decision_snapshot(
                             symbol=sym,
-                            timeframe="1h",
+                            timeframe="4h",
                             features_row=dict(opp.get("features_snapshot") or {}),
                             macro_snapshot=macro_snapshot,
                             prob_up=float(opp.get("ml_prob_up_1h") or opp.get("ml_prob_up_1d") or opp.get("cross_prob_up") or 0.0),

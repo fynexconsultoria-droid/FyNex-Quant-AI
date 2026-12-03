@@ -20,6 +20,7 @@ from core.ml import (
     InsufficientLabelsError,
     build_features,
     create_target_for_profile,
+    load_intermarket_benchmarks,
     promote_and_record_champion,
     should_promote_challenger,
     train_model,
@@ -34,12 +35,33 @@ def _tb_attr(name: str, default: Any) -> Any:
     return default
 
 
+def build_bot_features(runner: Any, build_fn: Any, df: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:
+    """Constrói features (incluindo intermercado quando disponíveis no SQLite), preservando mocks 1-arg."""
+    bench_dfs = None
+    db = getattr(runner, "db", None)
+    if db is not None and hasattr(db, "get_recent_candles"):
+        try:
+            bench_dfs = load_intermarket_benchmarks(
+                db,
+                timeframe=getattr(runner, "timeframe", "4h"),
+                limit=max(len(df), 1200),
+            )
+        except Exception:
+            bench_dfs = None
+    if bench_dfs:
+        try:
+            return build_fn(df, benchmark_dfs=bench_dfs)
+        except TypeError:
+            return build_fn(df)
+    return build_fn(df)
+
+
 def load_or_train_initial_model(runner: Any, recent_df: pd.DataFrame) -> None:
     """Carrega modelo válido do disco ou treina o modelo inicial com Triple Barrier."""
     build_fn = _tb_attr("build_features", build_features)
     train_fn = _tb_attr("train_model", train_model)
 
-    _, current_feature_cols = build_fn(recent_df.iloc[:40])
+    _, current_feature_cols = build_bot_features(runner, build_fn, recent_df.iloc[:40])
     if runner.account == "live":
         if runner.db.is_auto_evolution_enabled():
             demo_meta = runner.model_storage.load_metadata(runner.symbol, runner.timeframe)
@@ -101,7 +123,7 @@ def load_or_train_initial_model(runner: Any, recent_df: pd.DataFrame) -> None:
     if runner.model is not None:
         return
 
-    feat_df, runner.feature_cols = build_fn(recent_df)
+    feat_df, runner.feature_cols = build_bot_features(runner, build_fn, recent_df)
     dataset = create_target_for_profile(
         feat_df,
         runner.profile,
@@ -182,7 +204,7 @@ def background_retrain_worker(runner: Any, df_snapshot: pd.DataFrame, ver: int) 
 
     try:
         logger.info(f"\n🔄 [THREAD RETREINO] Treinando desafiante v{ver} em segundo plano...")
-        feat_retrain_df, f_cols = build_fn(df_snapshot)
+        feat_retrain_df, f_cols = build_bot_features(runner, build_fn, df_snapshot)
         retrain_dataset = create_target_for_profile(
             feat_retrain_df,
             runner.profile,

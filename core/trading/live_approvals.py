@@ -275,7 +275,7 @@ class LiveOrderApprovalStore:
         if not is_operational_timeframe(tf):
             raise ValueError(
                 f"Timeframe '{timeframe}' não permitido para Conta Real. "
-                f"Use apenas gráficos >= 1h: {', '.join(OPERATIONAL_TIMEFRAMES)}."
+                f"Use apenas gráficos >= 4h (Swing 4h–2d): {', '.join(OPERATIONAL_TIMEFRAMES)}."
             )
         sym = str(symbol or "").strip().upper()
         side_u = str(side or "BUY").strip().upper()

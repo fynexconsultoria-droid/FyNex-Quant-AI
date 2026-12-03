@@ -23,7 +23,7 @@ def test_auto_train_schedule_defaults_persistence_and_api(tmp_path, monkeypatch)
     assert sched["enabled"] is True
     assert sched["interval_minutes"] == 60
     assert sched["symbol"] == "BTC/USDT"
-    assert sched["timeframe"] == "1h"
+    assert sched["timeframe"] == "4h"
     assert sched["candles"] == 3000
     assert sched["seconds_until_next"] is not None
     assert 0 <= sched["seconds_until_next"] <= 3600
@@ -41,18 +41,18 @@ def test_auto_train_schedule_defaults_persistence_and_api(tmp_path, monkeypatch)
 
     headers = {"X-CSRF-Token": server.CSRF_TOKEN}
 
-    # 4. Intervalo < 60 min ou timeframe < 1h devem ser rejeitados (422)
+    # 4. Intervalo < 60 min ou timeframe < 4h (ex.: 1h/15m) devem ser rejeitados (422)
     r_bad_int = client.post(
         "/api/ai/train/schedule",
         headers=headers,
-        json={"enabled": True, "interval_minutes": 15, "timeframe": "1h"},
+        json={"enabled": True, "interval_minutes": 15, "timeframe": "4h"},
     )
     assert r_bad_int.status_code == 422
 
     r_bad_tf = client.post(
         "/api/ai/train/schedule",
         headers=headers,
-        json={"enabled": True, "interval_minutes": 60, "timeframe": "15m"},
+        json={"enabled": True, "interval_minutes": 60, "timeframe": "1h"},
     )
     assert r_bad_tf.status_code == 422
 
@@ -118,7 +118,7 @@ def test_auto_train_scheduler_completion_and_trigger(tmp_path, monkeypatch):
     training_jobs._auto_train_scheduler_loop(poll_seconds=0.02)
 
     assert len(calls) == 1
-    assert calls[0] == ("BTC/USDT", "1h", 3000, False, "auto")
+    assert calls[0] == ("BTC/USDT", "4h", 3000, False, "auto")
 
 
 def test_live_high_potential_sniper_filter_and_demo_always_on(tmp_path, monkeypatch):

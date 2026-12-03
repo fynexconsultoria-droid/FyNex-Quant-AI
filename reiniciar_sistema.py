@@ -287,7 +287,7 @@ def _start_dashboard(py_exe: str, host: str = "127.0.0.1", port: int = 8000) -> 
     return proc.pid, healthy
 
 
-def _start_bot(pyw_exe: str, timeframe: str = "1h", account: str = "demo", symbol: str = "") -> Tuple[int, bool]:
+def _start_bot(pyw_exe: str, timeframe: str = "4h", account: str = "demo", symbol: str = "") -> Tuple[int, bool]:
     _cleanup_all_stop_files()
     os.makedirs(os.path.join(BASE_DIR, "logs"), exist_ok=True)
     env = os.environ.copy()
@@ -323,7 +323,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Reinicia servidor Dashboard e Robô FyNex sem perda de dados.")
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8000)
-    parser.add_argument("--timeframe", default="1h")
+    parser.add_argument("--timeframe", default="4h")
     parser.add_argument("--only-server", action="store_true")
     parser.add_argument("--only-bot", action="store_true")
     args = parser.parse_args()

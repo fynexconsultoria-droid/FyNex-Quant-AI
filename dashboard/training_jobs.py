@@ -44,7 +44,7 @@ _SCHED_NEXT_RUN_TS: Optional[float] = None
 DEFAULT_AUTO_TRAIN_ENABLED = True
 DEFAULT_AUTO_TRAIN_INTERVAL_MINUTES = 60
 DEFAULT_AUTO_TRAIN_SYMBOL = "BTC/USDT"
-DEFAULT_AUTO_TRAIN_TIMEFRAME = "1h"
+DEFAULT_AUTO_TRAIN_TIMEFRAME = "4h"
 DEFAULT_AUTO_TRAIN_CANDLES = 3000
 MIN_AUTO_TRAIN_INTERVAL_MINUTES = 60
 MAX_AUTO_TRAIN_INTERVAL_MINUTES = 1440
@@ -106,7 +106,7 @@ def _load_schedule_config(db_path: Optional[str] = None) -> Dict[str, Any]:
     )
     symbol = (db.get_account_setting("ai_auto_train_symbol", DEFAULT_AUTO_TRAIN_SYMBOL) or DEFAULT_AUTO_TRAIN_SYMBOL).strip().upper()
     timeframe = (db.get_account_setting("ai_auto_train_timeframe", DEFAULT_AUTO_TRAIN_TIMEFRAME) or DEFAULT_AUTO_TRAIN_TIMEFRAME).strip().lower()
-    if timeframe not in ("1h", "4h", "1d"):
+    if timeframe not in ("4h", "1d"):
         timeframe = DEFAULT_AUTO_TRAIN_TIMEFRAME
     candles = _parse_int(
         db.get_account_setting("ai_auto_train_candles", str(DEFAULT_AUTO_TRAIN_CANDLES)),
@@ -188,7 +188,7 @@ def update_auto_train_schedule(
     )
     new_symbol = (symbol or current["symbol"]).strip().upper()
     new_tf = (timeframe or current["timeframe"]).strip().lower()
-    if new_tf not in ("1h", "4h", "1d"):
+    if new_tf not in ("4h", "1d"):
         new_tf = DEFAULT_AUTO_TRAIN_TIMEFRAME
     new_candles = (
         current["candles"]
@@ -435,7 +435,7 @@ def _run_evolution_phase_job(
 
         _set_train_state(
             symbol=phase_code,
-            timeframe="1h",
+            timeframe="4h",
             progress_pct=15,
             stage=f"[{tag}] {phase['label']}...",
         )
@@ -448,26 +448,26 @@ def _run_evolution_phase_job(
             if not offline:
                 for sym in INTERMARKET_BENCHMARKS:
                     try:
-                        updated += train_ai.download_deep_history(db, symbol=sym, timeframe="1h", target_candles=1500, prefer_mt5=False)
-                        updated += train_ai.download_deep_history(db, symbol=sym, timeframe="1d", target_candles=1500, prefer_mt5=False)
+                        updated += train_ai.download_deep_history(db, symbol=sym, timeframe="4h", target_candles=2000, prefer_mt5=False)
+                        updated += train_ai.download_deep_history(db, symbol=sym, timeframe="1d", target_candles=2000, prefer_mt5=False)
                     except Exception:
                         pass
                 for sym in CROSS_MACRO_UNIVERSE[:4]:
                     try:
-                        updated += train_ai.download_deep_history(db, symbol=sym, timeframe="1h", target_candles=2000, prefer_mt5=True)
+                        updated += train_ai.download_deep_history(db, symbol=sym, timeframe="4h", target_candles=3000, prefer_mt5=True)
                     except Exception:
                         pass
             db.optimize_database()
             result_payload["candles_synced"] = updated
-            final_stage = f"[{tag}] Fase 1 concluída: {updated} velas macro/MT5 sincronizadas e SQLite otimizado."
+            final_stage = f"[{tag}] Fase 1 concluída: {updated} velas 4h/1d macro/MT5 sincronizadas e SQLite otimizado."
 
         elif phase_code == "CROSS_MACRO_EVOLVE":
-            _set_train_state(progress_pct=35, stage=f"[{tag}] Retreinando Cross-Asset Ranker CROSS/MACRO [1h]...")
+            _set_train_state(progress_pct=35, stage=f"[{tag}] Retreinando Cross-Asset Ranker CROSS/MACRO [4h]...")
             res = train_cross_asset_ranker(
                 db,
                 asset_class="macro",
-                timeframe="1h",
-                per_symbol_limit=2500,
+                timeframe="4h",
+                per_symbol_limit=3000,
                 models_dir=models_dir,
                 save_winner=True,
             )
@@ -477,28 +477,28 @@ def _run_evolution_phase_job(
             try:
                 macro_intelligence.MacroLearningStore(db_path).record_learning_cycle(
                     symbol=res["symbol"],
-                    timeframe="1h",
+                    timeframe="4h",
                     model_version=int(res.get("model_version", 1)),
                     model_type=str(w.get("model_type", "rf")),
                     metrics=w,
                     macro_score=0.0,
                     promoted=True,
-                    notes=f"Evolução Contínua Fase 2 ({res['samples']} amostras)",
+                    notes=f"Evolução Contínua Fase 2 — 4h ({res['samples']} amostras)",
                 )
             except Exception:
                 pass
             final_stage = (
-                f"[{tag}] Fase 2 concluída: CROSS/MACRO v{res['model_version']} "
+                f"[{tag}] Fase 2 concluída: CROSS/MACRO [4h] v{res['model_version']} "
                 f"(PF {w.get('profit_factor', 0):.2f} | AUC {w.get('roc_auc', 0):.3f} | PnL {w.get('sim_pnl_pct', 0):+.1f}%)"
             )
 
         elif phase_code == "CROSS_STOCKS_EVOLVE":
-            _set_train_state(progress_pct=35, stage=f"[{tag}] Retreinando Cross-Asset Ranker CROSS/STOCKS [1h]...")
+            _set_train_state(progress_pct=35, stage=f"[{tag}] Retreinando Cross-Asset Ranker CROSS/STOCKS [4h]...")
             res = train_cross_asset_ranker(
                 db,
                 asset_class="stocks",
-                timeframe="1h",
-                per_symbol_limit=2500,
+                timeframe="4h",
+                per_symbol_limit=3000,
                 models_dir=models_dir,
                 save_winner=True,
             )
@@ -508,35 +508,35 @@ def _run_evolution_phase_job(
             try:
                 macro_intelligence.MacroLearningStore(db_path).record_learning_cycle(
                     symbol=res["symbol"],
-                    timeframe="1h",
+                    timeframe="4h",
                     model_version=int(res.get("model_version", 1)),
                     model_type=str(w.get("model_type", "hgb")),
                     metrics=w,
                     macro_score=0.0,
                     promoted=True,
-                    notes=f"Evolução Contínua Fase 3 ({res['samples']} amostras)",
+                    notes=f"Evolução Contínua Fase 3 — 4h ({res['samples']} amostras)",
                 )
             except Exception:
                 pass
             final_stage = (
-                f"[{tag}] Fase 3 concluída: CROSS/STOCKS v{res['model_version']} "
+                f"[{tag}] Fase 3 concluída: CROSS/STOCKS [4h] v{res['model_version']} "
                 f"(PF {w.get('profit_factor', 0):.2f} | AUC {w.get('roc_auc', 0):.3f} | PnL {w.get('sim_pnl_pct', 0):+.1f}%)"
             )
 
         else:
             leader_sym = ROTATING_LEADER_SYMBOLS[leader_idx % len(ROTATING_LEADER_SYMBOLS)]
-            _set_train_state(progress_pct=30, stage=f"[{tag}] Fase 4: Especializando líder {leader_sym} [1h]...")
+            _set_train_state(progress_pct=30, stage=f"[{tag}] Fase 4: Especializando líder {leader_sym} [4h]...")
             if not offline:
                 try:
-                    train_ai.download_deep_history(db, symbol=leader_sym, timeframe="1h", target_candles=3000, prefer_mt5=True)
+                    train_ai.download_deep_history(db, symbol=leader_sym, timeframe="4h", target_candles=3000, prefer_mt5=True)
                 except Exception:
                     pass
-            df_l = db.get_recent_candles(leader_sym, "1h", limit=3000)
+            df_l = db.get_recent_candles(leader_sym, "4h", limit=3000)
             if len(df_l) >= 120:
                 summ = train_ai.train_and_select_best_model(
                     df_l,
                     symbol=leader_sym,
-                    timeframe="1h",
+                    timeframe="4h",
                     models_dir=models_dir,
                     save_winner=True,
                     db_path=db_path,
@@ -546,18 +546,18 @@ def _run_evolution_phase_job(
                 try:
                     macro_intelligence.MacroLearningStore(db_path).record_learning_cycle(
                         symbol=leader_sym,
-                        timeframe="1h",
+                        timeframe="4h",
                         model_version=int(summ.get("model_version", 1)),
                         model_type=str(w.get("model_type", "ensemble")),
                         metrics=w,
                         macro_score=0.0,
                         promoted=True,
-                        notes=f"Evolução Contínua Fase 4 — Líder {leader_sym}",
+                        notes=f"Evolução Contínua Fase 4 — Líder {leader_sym} [4h]",
                     )
                 except Exception:
                     pass
                 final_stage = (
-                    f"[{tag}] Fase 4 concluída: {leader_sym} v{summ['model_version']} "
+                    f"[{tag}] Fase 4 concluída: {leader_sym} [4h] v{summ['model_version']} "
                     f"(PF {w.get('profit_factor', 0):.2f} | PnL {w.get('sim_pnl_pct', 0):+.1f}%)"
                 )
             else:

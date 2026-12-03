@@ -176,8 +176,8 @@ def test_stock_ai_trader_sector_limit_and_execution(tmp_path):
         for r in df_1d.itertuples()
     ]
 
-    def _fake_candles(symbol: str, timeframe: str = "1h", limit: int = 120):
-        return candles_1h if timeframe == "1h" else candles_1d
+    def _fake_candles(symbol: str, timeframe: str = "4h", limit: int = 120):
+        return candles_1h if timeframe in ("1h", "4h") else candles_1d
 
     def _fake_quote(symbol: str):
         return {"symbol": symbol, "price": 140.0, "bid": 139.95, "ask": 140.05}
@@ -208,7 +208,7 @@ def test_stocks_dashboard_api_endpoints():
     assert "market_open" in body
     assert body["broker"] == "Exness (CFDs EUA)"
     assert "AAPL/USD" in body["monitored_stocks"]
-    assert body["timeframes"] == ["1h", "1d"]
+    assert body["timeframes"] == ["4h", "1d"]
 
     sig = xtb_router.get_xtb_copilot_signals(limit=5)
     assert "stocks_market_open" in sig

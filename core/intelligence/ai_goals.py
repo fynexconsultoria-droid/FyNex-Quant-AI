@@ -92,13 +92,13 @@ TRAINING_CURRICULUM_PHASES: Tuple[Dict[str, str], ...] = (
     },
     {
         "code": "CROSS_MACRO_EVOLVE",
-        "label": "Fase 2 — Evolução Cross-Asset Macro (Ouro, Energia & Índices)",
-        "focus": "Retreina CROSS/MACRO [1h] em painel consolidado para capturar tendências macro.",
+        "label": "Fase 2 — Evolução Cross-Asset Macro 4h (Ouro, Energia & Índices)",
+        "focus": "Retreina CROSS/MACRO [4h] (Swing 4h–2d) em painel consolidado para tendências limpas.",
     },
     {
         "code": "CROSS_STOCKS_EVOLVE",
-        "label": "Fase 3 — Evolução Cross-Asset Ações EUA (16 papéis Exness)",
-        "focus": "Retreina CROSS/STOCKS [1h] em 39k+ velas com força relativa seccional.",
+        "label": "Fase 3 — Evolução Cross-Asset Ações EUA 4h (16 papéis Exness)",
+        "focus": "Retreina CROSS/STOCKS [4h] (Swing 4h–2d) em 46k+ velas com força relativa seccional.",
     },
     {
         "code": "LEADER_SPECIALIZATION",
@@ -323,7 +323,7 @@ class AIGoalsStore:
 
             storage = ModelPersistence(models_dir=self.models_dir)
             for sym in (CROSS_MACRO_SYMBOL, CROSS_STOCKS_SYMBOL):
-                for tf in ("1h", "1d"):
+                for tf in ("4h", "1d", "1h"):
                     meta = storage.load_metadata(sym, tf)
                     if meta and isinstance(meta.get("validation"), dict):
                         v = meta["validation"]
@@ -466,7 +466,7 @@ class AIGoalsStore:
 def detect_market_regime(
     db_path: str = DEFAULT_DB_PATH,
     symbol: str = "US500/USD",
-    timeframe: str = "1h",
+    timeframe: str = "4h",
 ) -> Dict[str, Any]:
     """
     Detecta o regime de mercado atual (`TRENDING_BULL`, `TRENDING_BEAR`,
@@ -605,7 +605,7 @@ def evaluate_goal_posture(
     """
     store = AIGoalsStore(db_path=db_path, models_dir=models_dir)
     goals_state = store.evaluate_all_goals(auto_escalate=True)
-    regime = detect_market_regime(db_path=db_path, symbol=regime_symbol, timeframe="1h")
+    regime = detect_market_regime(db_path=db_path, symbol=regime_symbol, timeframe="4h")
     drift = detect_concept_drift(db_path=db_path)
 
     daily_goal = next((g for g in goals_state["goals"] if g["code"] == "daily_profit_usd"), None)

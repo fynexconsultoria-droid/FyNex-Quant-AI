@@ -3,7 +3,6 @@
  */
 
 export const TIMEFRAME_SECONDS = {
-  "1h": 3600,
   "4h": 14400,
   "1d": 86400,
 };
@@ -28,7 +27,7 @@ export const state = {
   isPolling: false,
   lastKnownPrice: 0,
   activeSymbol: "BTC/USDT",
-  activeTimeframe: "1h",
+  activeTimeframe: "4h",
 
   // WebSocket Binance
   liveWs: null,
