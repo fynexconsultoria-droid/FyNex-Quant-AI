@@ -69,8 +69,8 @@ function renderSummary(summary) {
     bar.style.width = `${freePct.toFixed(1)}%`;
     bar.style.background =
       freePct < 30
-        ? "linear-gradient(90deg, #e11d48, #f59e0b)"
-        : "linear-gradient(90deg, #10b981, #00f2fe)";
+        ? "linear-gradient(90deg, #f6465d, #f0b90b)"
+        : "linear-gradient(90deg, #0ecb81, #00d4aa)";
   }
 
   const net = Number(summary.net_pnl_usd || 0);

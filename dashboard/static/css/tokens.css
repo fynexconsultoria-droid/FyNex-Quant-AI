@@ -1,30 +1,51 @@
-/* FyNex Quant AI — Design Tokens & Variables */
+/* ==========================================================================
+   FyNex Quant Desk v3 — Institutional Obsidian Carbon Design Tokens
+   ========================================================================== */
 :root {
-  --bg-dark: #060911;
-  --bg-card: #0d1424;
-  --bg-card-hover: #131d33;
-  --border-subtle: rgba(148, 163, 184, 0.13);
-  --border-glow: rgba(0, 242, 254, 0.3);
-  
-  --text-main: #f8fafc;
-  --text-muted: #94a3b8;
-  --text-dim: #64748b;
+  /* Neutral Obsidian Carbon Surfaces */
+  --bg-dark: #08090c;
+  --bg-rail: #0b0d12;
+  --bg-topbar: #0c0e13;
+  --bg-card: #11141b;
+  --bg-card-elevated: #151922;
+  --bg-card-hover: #181c26;
+  --bg-input: #0c0e14;
+  --bg-subtle: rgba(255, 255, 255, 0.035);
 
-  --accent-cyan: #00f2fe;
-  --accent-blue: #38bdf8;
-  --accent-purple: #8b5cf6;
-  --accent-emerald: #10b981;
-  --accent-rose: #f43f5e;
-  --accent-amber: #f59e0b;
+  /* Hairline Structural Borders */
+  --border-subtle: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-glow: rgba(0, 212, 170, 0.35);
 
-  --font-sans: 'Outfit', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
+  /* High-Contrast Typography */
+  --text-main: #f3f5f8;
+  --text-secondary: #cbd2dc;
+  --text-muted: #8b95a5;
+  --text-dim: #636d7e;
 
-  --radius-sm: 8px;
-  --radius-md: 11px;
-  --radius-lg: 14px;
+  /* Institutional Quant Accents */
+  --accent-cyan: #00d4aa;
+  --accent-mint: #00d4aa;
+  --accent-blue: #3b82f6;
+  --accent-purple: #6366f1;
+  --accent-emerald: #0ecb81;
+  --accent-rose: #f6465d;
+  --accent-amber: #f0b90b;
+  --accent-gold: #eab308;
+
+  /* Typography */
+  --font-sans: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'JetBrains Mono', 'IBM Plex Mono', 'Fira Code', monospace;
+
+  /* Precision Radii */
+  --radius-xs: 5px;
+  --radius-sm: 7px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
   --radius-full: 9999px;
 
-  --shadow-glow-cyan: 0 0 20px rgba(0, 242, 254, 0.18);
-  --shadow-card: 0 8px 24px -8px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  /* Clean Institutional Depth */
+  --shadow-glow-cyan: 0 0 18px rgba(0, 212, 170, 0.16);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.45), 0 8px 24px -12px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.035);
+  --shadow-modal: 0 24px 64px -12px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(255, 255, 255, 0.08);
 }

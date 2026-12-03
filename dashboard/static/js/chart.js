@@ -18,46 +18,46 @@ export function initTradingViewChart() {
     width: container.clientWidth,
     height: container.clientHeight || 440,
     layout: {
-      background: { color: "#07090e" },
-      textColor: "#94a3b8",
-      fontSize: 12,
-      fontFamily: "'JetBrains Mono', 'Outfit', sans-serif",
+      background: { color: "#0b0d12" },
+      textColor: "#8b95a5",
+      fontSize: 11,
+      fontFamily: "'JetBrains Mono', 'Plus Jakarta Sans', sans-serif",
     },
     grid: {
-      vertLines: { color: "rgba(255, 255, 255, 0.04)" },
-      horzLines: { color: "rgba(255, 255, 255, 0.04)" },
+      vertLines: { color: "rgba(255, 255, 255, 0.032)" },
+      horzLines: { color: "rgba(255, 255, 255, 0.032)" },
     },
     crosshair: {
       mode: LWC.CrosshairMode.Normal,
       vertLine: {
-        color: "rgba(0, 242, 254, 0.4)",
+        color: "rgba(0, 212, 170, 0.42)",
         width: 1,
         style: LWC.LineStyle.Dashed,
       },
       horzLine: {
-        color: "rgba(0, 242, 254, 0.4)",
+        color: "rgba(0, 212, 170, 0.42)",
         width: 1,
         style: LWC.LineStyle.Dashed,
       },
     },
     rightPriceScale: {
-      borderColor: "rgba(255, 255, 255, 0.08)",
+      borderColor: "rgba(255, 255, 255, 0.075)",
       autoScale: true,
     },
     timeScale: {
-      borderColor: "rgba(255, 255, 255, 0.08)",
+      borderColor: "rgba(255, 255, 255, 0.075)",
       timeVisible: true,
       secondsVisible: false,
     },
   });
 
   state.candleSeries = state.tvChart.addCandlestickSeries({
-    upColor: "#10b981",
-    downColor: "#f43f5e",
-    borderUpColor: "#10b981",
-    borderDownColor: "#f43f5e",
-    wickUpColor: "#10b981",
-    wickDownColor: "#f43f5e",
+    upColor: "#0ecb81",
+    downColor: "#f6465d",
+    borderUpColor: "#0ecb81",
+    borderDownColor: "#f6465d",
+    wickUpColor: "#0ecb81",
+    wickDownColor: "#f6465d",
   });
 
   state.volumeSeries = state.tvChart.addHistogramSeries({
@@ -69,7 +69,7 @@ export function initTradingViewChart() {
   });
 
   state.ema9Series = state.tvChart.addLineSeries({
-    color: "#00f2fe",
+    color: "#00d4aa",
     lineWidth: 1.5,
     priceLineVisible: false,
     lastValueVisible: false,
@@ -77,7 +77,7 @@ export function initTradingViewChart() {
   });
 
   state.ema21Series = state.tvChart.addLineSeries({
-    color: "#f59e0b",
+    color: "#f0b90b",
     lineWidth: 1.5,
     priceLineVisible: false,
     lastValueVisible: false,

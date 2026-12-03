@@ -30,6 +30,7 @@ import {
 } from "./ai_center.js";
 import { fetchAiPerformanceAndWelcome, sendAiChatMessage, toggleAiChatDrawer } from "./ai_chat.js";
 import { initBrokerModal, openBrokerModal } from "./broker_modal.js";
+import { initInstitutionalShell } from "./command_palette.js";
 import {
   clearPositionPriceLines,
   fitChartContent,
@@ -444,6 +445,12 @@ document.addEventListener("DOMContentLoaded", () => {
   applyAccountTheme(initialAcc);
 
   bindUIEvents();
+  initInstitutionalShell({
+    onSwitchView: switchView,
+    onSwitchAccount: switchAccount,
+    onSymbolChange,
+    onTimeframeChange,
+  });
   initBrokerModal();
   initFinanceUI();
   initTradingViewChart();

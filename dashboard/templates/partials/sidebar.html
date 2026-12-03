@@ -1,30 +1,27 @@
     <aside class="sidebar" id="appSidebar">
       <div class="sidebar-brand">
-        <div class="brand-logo">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
-            <path d="M12 2L2 7L12 12L22 7L12 2Z" stroke="url(#paint0_linear)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M2 17L12 22L22 17" stroke="url(#paint1_linear)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M2 12L12 17L22 12" stroke="url(#paint2_linear)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
-            <defs>
-              <linearGradient id="paint0_linear" x1="2" y1="2" x2="22" y2="12" gradientUnits="userSpaceOnUse">
-                <stop stop-color="#00f2fe"/><stop offset="1" stop-color="#4facfe"/>
-              </linearGradient>
-              <linearGradient id="paint1_linear" x1="2" y1="17" x2="22" y2="22" gradientUnits="userSpaceOnUse">
-                <stop stop-color="#4facfe"/><stop offset="1" stop-color="#8b5cf6"/>
-              </linearGradient>
-              <linearGradient id="paint2_linear" x1="2" y1="12" x2="22" y2="17" gradientUnits="userSpaceOnUse">
-                <stop stop-color="#00f2fe"/><stop offset="1" stop-color="#8b5cf6"/>
-              </linearGradient>
-            </defs>
-          </svg>
+        <div class="sidebar-brand-left">
+          <div class="brand-logo" aria-hidden="true">
+            <svg width="19" height="19" viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M4 17L10 11L14 15L20 7" stroke="url(#fx_v3_g1)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M16 7H20V11" stroke="url(#fx_v3_g1)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M4 20H20" stroke="rgba(255,255,255,0.22)" stroke-width="1.5" stroke-linecap="round"/>
+              <defs>
+                <linearGradient id="fx_v3_g1" x1="4" y1="17" x2="20" y2="7" gradientUnits="userSpaceOnUse">
+                  <stop stop-color="#00d4aa"/><stop offset="1" stop-color="#3b82f6"/>
+                </linearGradient>
+              </defs>
+            </svg>
+          </div>
+          <div class="brand-text">
+            <span class="brand-name">FyNex <span class="highlight">QUANT</span></span>
+            <span class="brand-subtitle">Institutional Desk</span>
+          </div>
         </div>
-        <div class="brand-text">
-          <span class="brand-name">FyNex <span class="highlight">PRO</span></span>
-          <span class="brand-subtitle">Cripto • Forex • IA</span>
-        </div>
+        <span class="brand-version-chip">v3</span>
       </div>
 
-      <!-- Seletor de Conta Estilo Corretora Internacional (Demo / Treino IA vs Conta Real) -->
+      <!-- Seletor de Conta Estilo Prime Brokerage (Demo vs Conta Real) -->
       <div class="account-switcher-card" id="accountSwitcherCard" role="region" aria-label="Divisão de Contas">
         <div class="account-switcher-header">
           <span>CONTA ATIVA</span>
@@ -33,19 +30,19 @@
         <div class="account-switcher-tabs">
           <button type="button" class="acc-switch-btn demo active" id="btnSwitchDemo" title="Abrir Conta Demo / Laboratório de Treinamento da IA (/demo)">
             <span class="acc-switch-top">
-              <span>🧪 DEMO</span>
+              <span>DEMO</span>
               <span class="acc-mini-dot demo" id="accDotDemo"></span>
             </span>
             <span class="acc-switch-bal" id="accBalDemo">$1,000.00</span>
-            <span class="acc-switch-sub">Treino IA</span>
+            <span class="acc-switch-sub">Treino IA v2</span>
           </button>
           <button type="button" class="acc-switch-btn live" id="btnSwitchLive" title="Abrir Conta Real — Dinheiro Real Exness MT5 (/live)">
             <span class="acc-switch-top">
-              <span>💎 REAL</span>
+              <span>REAL</span>
               <span class="acc-mini-dot live" id="accDotLive"></span>
             </span>
             <span class="acc-switch-bal" id="accBalLive">Sem chaves</span>
-            <span class="acc-switch-sub">Dinheiro Real</span>
+            <span class="acc-switch-sub">Exness MT5</span>
           </button>
         </div>
         <div class="parallel-bots-strip" title="Os robôs Demo e Real podem operar em paralelo de forma isolada">
@@ -55,36 +52,74 @@
       </div>
 
       <nav class="sidebar-nav" aria-label="Áreas do Terminal">
-        <button type="button" class="nav-item active" data-view="terminal">
-          <span class="nav-icon">📊</span>
+        <div class="nav-group-label">Operações</div>
+        <button type="button" class="nav-item active" data-view="terminal" title="Terminal Ao Vivo (Atalho: 1)">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 3v18h18"/><path d="M7 14v3"/><path d="M12 9v8"/><path d="M17 5v12"/>
+            </svg>
+          </span>
           <span class="nav-label">Terminal Ao Vivo</span>
           <span class="nav-pill" id="navOpenPosBadge">0</span>
+          <span class="nav-kbd">1</span>
         </button>
-        <button type="button" class="nav-item" data-view="news">
-          <span class="nav-icon">📰</span>
-          <span class="nav-label">Notícias Ao Vivo</span>
-          <span class="nav-pill live-pill" id="navNewsBadge">LIVE</span>
+
+        <button type="button" class="nav-item" data-view="ai" title="Robô IA, Metas & Conexões (Atalho: 2)">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="4" y="4" width="16" height="16" rx="3"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/>
+            </svg>
+          </span>
+          <span class="nav-label">Robô IA &amp; Sinais</span>
+          <span class="nav-kbd">2</span>
         </button>
-        <button type="button" class="nav-item" data-view="ai">
-          <span class="nav-icon">🤖</span>
-          <span class="nav-label">Robô IA & Sinais</span>
+
+        <button type="button" class="nav-item" data-view="portfolio" title="Portfólio & Mesa Multi-Ativos (Atalho: 3)">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/><path d="M2 12h20"/>
+            </svg>
+          </span>
+          <span class="nav-label">Portfólio &amp; Mesa</span>
+          <span class="nav-kbd">3</span>
         </button>
-        <button type="button" class="nav-item" data-view="finance">
-          <span class="nav-icon">💰</span>
+
+        <div class="nav-group-label">Inteligência</div>
+        <button type="button" class="nav-item" data-view="finance" title="Central Financeira & Analytics (Atalho: 4)">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M3 17l6-6 4 4 8-8"/><path d="M17 7h4v4"/>
+            </svg>
+          </span>
           <span class="nav-label">Financeiro</span>
           <span class="nav-pill" id="navFinancePnlBadge">$0</span>
+          <span class="nav-kbd">4</span>
         </button>
-        <button type="button" class="nav-item" data-view="portfolio">
-          <span class="nav-icon">💼</span>
-          <span class="nav-label">Portfólio & Mesa</span>
+
+        <button type="button" class="nav-item" data-view="news" title="Notícias & Radar Global (Atalho: 5)">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M11.5 3a17 17 0 0 0 0 18M12.5 3a17 17 0 0 1 0 18"/>
+            </svg>
+          </span>
+          <span class="nav-label">Notícias Ao Vivo</span>
+          <span class="nav-pill live-pill" id="navNewsBadge">LIVE</span>
+          <span class="nav-kbd">5</span>
         </button>
-        <button type="button" class="nav-item" data-view="system">
-          <span class="nav-icon">🖥️</span>
-          <span class="nav-label">Console & APIs</span>
+
+        <div class="nav-group-label">Infraestrutura</div>
+        <button type="button" class="nav-item" data-view="system" title="Console, Logs & APIs (Atalho: 6)">
+          <span class="nav-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>
+            </svg>
+          </span>
+          <span class="nav-label">Console &amp; APIs</span>
+          <span class="nav-kbd">6</span>
         </button>
       </nav>
 
-      <!-- Barra de Evolução Contínua da IA (sempre visível) -->
+      <!-- Barra de Evolução Contínua da IA -->
       <div class="sidebar-evo-box" id="sidebarEvoBox" title="Evolução automática contínua nas contas Demo e Real — clique para ver detalhes">
         <div class="sidebar-acc-header">
           <span>EVOLUÇÃO IA</span>
@@ -99,11 +134,11 @@
         </div>
       </div>
 
-      <!-- Resumo Rápido da Conta XTB na Sidebar -->
+      <!-- Resumo Rápido da Mesa Multi-Ativos -->
       <div class="sidebar-account-box">
         <div class="sidebar-acc-header">
           <span>MESA MULTI-ATIVOS</span>
-          <span class="xtb-tag">MODO XTB</span>
+          <span class="xtb-tag">EXNESS / SIM</span>
         </div>
         <div class="sidebar-acc-row">
           <span class="dim">Equity</span>

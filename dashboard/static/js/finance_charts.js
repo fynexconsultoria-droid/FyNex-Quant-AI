@@ -5,13 +5,13 @@
 import { escapeHtml, fmtSignedCompactUsd, fmtSignedUsd, fmtUsd } from "./utils.js";
 
 const PALETTE = [
-  "#00f2fe",
-  "#10b981",
-  "#8b5cf6",
-  "#f59e0b",
-  "#38bdf8",
-  "#f43f5e",
-  "#22d3ee",
+  "#00d4aa",
+  "#0ecb81",
+  "#3b82f6",
+  "#f0b90b",
+  "#6366f1",
+  "#f6465d",
+  "#14b8a6",
 ];
 
 function setupHiDpiCanvas(canvas) {
@@ -56,8 +56,8 @@ export function renderEquityChart(financeState) {
   }
 
   if (series.length < 2) {
-    ctx.fillStyle = "#94a3b8";
-    ctx.font = "500 13px Outfit, sans-serif";
+    ctx.fillStyle = "#8b95a5";
+    ctx.font = "500 13px 'Plus Jakarta Sans', sans-serif";
     ctx.textAlign = "center";
     ctx.fillText("Sem operações suficientes no período para traçar a curva.", width / 2, height / 2);
     return;
