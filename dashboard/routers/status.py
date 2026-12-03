@@ -6,7 +6,7 @@ import os
 import sqlite3
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from core import forex_market
 from core.infra.sqlite import sqlite_readonly_optional, table_exists
@@ -20,6 +20,7 @@ from core.logging_setup import (
     get_account_log_path,
 )
 from dashboard.schemas import ACCOUNT_PATTERN, SYMBOL_PATTERN, TIMEFRAME_PATTERN
+from dashboard.security import require_csrf
 from dashboard.services.db_queries import (
     account_mode_clause,
 )
@@ -61,15 +62,25 @@ def get_bot_status(
 @router.get("/api/candles")
 def get_candles(
     symbol: str = Query(default="BTC/USDT", pattern=SYMBOL_PATTERN),
-    timeframe: str = Query(default="1h", pattern=TIMEFRAME_PATTERN),
+    timeframe: str = Query(default="4h", pattern=TIMEFRAME_PATTERN),
     limit: int = Query(default=150, ge=1, le=1000),
     source: str = Query(default="auto", pattern="^(auto|db|live)$"),
 ):
-    """Retorna candles OHLCV prontos para o gráfico TradingView (Feed Unificado Yahoo / SQLite)."""
+    """Retorna candles OHLCV prontos para o gráfico TradingView com failover automático ao SQLite."""
     if source == "live" or forex_market.is_forex_symbol(symbol):
         try:
             return forex_market.fetch_forex_candles(symbol=symbol, timeframe=timeframe, limit=limit)
         except Exception:
+            # Failover automático para o histórico local SQLite (evita tela em branco se o feed externo oscilar)
+            fallback = load_crypto_candles(
+                db_path=_status_db_path(),
+                symbol=symbol,
+                timeframe=timeframe,
+                limit=limit,
+                source="db",
+            )
+            if fallback:
+                return fallback
             raise HTTPException(status_code=503, detail=f"Falha ao buscar candles ao vivo para {symbol}.")
 
     return load_crypto_candles(
@@ -84,7 +95,7 @@ def get_candles(
 @router.get("/api/predictions")
 def get_predictions(
     symbol: str = Query(default="BTC/USDT", pattern=SYMBOL_PATTERN),
-    timeframe: str = Query(default="1h", pattern=TIMEFRAME_PATTERN),
+    timeframe: str = Query(default="4h", pattern=TIMEFRAME_PATTERN),
     limit: int = Query(default=15, ge=1, le=200),
 ):
     """Retorna as últimas previsões e seus status de validação."""
@@ -167,3 +178,26 @@ def get_recent_logs(
         return {"logs": [scrub_secrets(ln, max_len=600) for ln in raw_lines], "account": account or "demo"}
     except Exception:
         return {"logs": ["Erro interno ao ler arquivo de log."], "account": account or "demo"}
+
+
+@router.get("/api/connectivity/hub")
+def get_connectivity_hub(
+    force: bool = Query(default=False),
+    probe: bool = Query(default=True),
+):
+    """Retorna diagnóstico unificado dos 8 elos críticos (API, Site, MT5, Yahoo, Binance, Telegram, Robôs, SQLite)."""
+    from core.infra.connectivity_hub import collect_connectivity_hub
+
+    return collect_connectivity_hub(
+        db_path=_status_db_path(),
+        probe_network=probe,
+        force_refresh=force,
+    )
+
+
+@router.post("/api/connectivity/heal", dependencies=[Depends(require_csrf)])
+def trigger_connectivity_auto_heal():
+    """Executa Auto-Healing de todas as conexões (limpa caches stale, reconecta Exness MT5 e verifica Robô Demo 4h)."""
+    from core.infra.connectivity_hub import run_auto_heal
+
+    return run_auto_heal(db_path=_status_db_path(), probe_network=True)

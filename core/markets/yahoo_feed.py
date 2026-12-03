@@ -77,26 +77,70 @@ def _http_get_json(url: str, timeout: float = 6.0, max_bytes: int = 2_097_152) -
 def _fetch_yahoo_chart(yahoo_ticker: str, interval: str = "1m", range_str: str = "1d") -> Dict[str, Any]:
     encoded = urllib.parse.quote(yahoo_ticker, safe="")
     last_err: Optional[Exception] = None
-    for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
-        url = (
-            f"https://{host}/v8/finance/chart/{encoded}"
-            f"?interval={interval}&range={range_str}&includePrePost=false"
-        )
-        try:
-            data = _http_get_json(url, timeout=6.0)
-            results = (data.get("chart") or {}).get("result") or []
-            if results:
-                return results[0]
-        except Exception as e:
-            last_err = e
-            continue
+    hosts = ("query1.finance.yahoo.com", "query2.finance.yahoo.com")
+    for attempt in range(2):
+        for host in hosts:
+            url = (
+                f"https://{host}/v8/finance/chart/{encoded}"
+                f"?interval={interval}&range={range_str}&includePrePost=false"
+            )
+            try:
+                data = _http_get_json(url, timeout=6.0)
+                results = (data.get("chart") or {}).get("result") or []
+                if results:
+                    return results[0]
+            except Exception as e:
+                last_err = e
+                continue
+        if attempt == 0:
+            time.sleep(0.35)
     if last_err is not None:
         raise last_err
     raise ValueError(f"Sem dados de mercado retornados para {yahoo_ticker}")
 
 
+def _fallback_quote_from_mt5(sym: str, info: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Failover automático para Exness MT5 quando o feed Yahoo oscilar."""
+    try:
+        from core import mt5 as mt5_broker
+
+        tk = mt5_broker.fetch_mt5_ticker(sym)
+        if not tk:
+            return None
+        px = float(tk.get("price") or tk.get("bid") or 0.0)
+        if not (px > 0 and px == px and px < float("inf")):
+            return None
+        bid = float(tk.get("bid") or px)
+        ask = float(tk.get("ask") or px)
+        spread = max(0.0, ask - bid)
+        spread_pct = (spread / px * 100.0) if px > 0 else 0.0
+        dec = int(info.get("decimals", 4))
+        return {
+            "symbol": sym,
+            "name": info["name"],
+            "category": info["category"],
+            "badge": info["badge"],
+            "price": round(px, dec),
+            "bid": round(bid, dec),
+            "ask": round(ask, dec),
+            "spread": round(spread, dec + 1),
+            "spread_pips": round(spread / max(1e-9, float(info.get("pip_size", 0.0001))), 2),
+            "spread_pct": round(spread_pct, 5),
+            "open_24h": round(px, dec),
+            "change_24h_pct": 0.0,
+            "high_24h": round(px, dec),
+            "low_24h": round(px, dec),
+            "volume_24h": 0.0,
+            "latency_ms": float(tk.get("latency_ms", 0.0) or 0.0),
+            "source_mirror": "exness-mt5-failover",
+            "timestamp": int(time.time() * 1000),
+        }
+    except Exception:
+        return None
+
+
 def fetch_forex_quote(symbol: str, ttl_seconds: float = 15.0) -> Dict[str, Any]:
-    """Retorna cotação ao vivo de qualquer ativo do catálogo (Ações, Forex, Metais, Índices ou Cripto) via Yahoo Finance."""
+    """Retorna cotação ao vivo multi-fonte (Yahoo query1/query2 → Failover Exness MT5 → Cache Stale seguro)."""
     sym = symbol.upper()
     info = MARKET_INSTRUMENTS.get(sym)
     if not info or not info.get("yahoo"):
@@ -107,7 +151,20 @@ def fetch_forex_quote(symbol: str, ttl_seconds: float = 15.0) -> Dict[str, Any]:
         return dict(cached)
 
     t0 = time.perf_counter()
-    chart = _fm_fn("_fetch_yahoo_chart", _fetch_yahoo_chart)(info["yahoo"], interval="5m", range_str="1d")
+    try:
+        chart = _fm_fn("_fetch_yahoo_chart", _fetch_yahoo_chart)(info["yahoo"], interval="5m", range_str="1d")
+    except Exception as yahoo_err:
+        mt5_q = _fallback_quote_from_mt5(sym, info)
+        if mt5_q is not None:
+            FOREX_QUOTE_CACHE.set(sym, mt5_q)
+            return dict(mt5_q)
+        stale_hit, stale_q = FOREX_QUOTE_CACHE.peek(sym)
+        if stale_hit and stale_q is not None:
+            out = dict(stale_q)
+            out["stale"] = True
+            out["source_mirror"] = f"{out.get('source_mirror', 'cache')}-stale-fallback"
+            return out
+        raise yahoo_err
     latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
 
     meta = chart.get("meta") or {}

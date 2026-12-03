@@ -386,6 +386,141 @@ export async function fetchAiEvolution() {
 
     await fetchAiGoalsPanel();
     await fetchMicroBankrollPanel();
+    await fetchConnectivityHubPanel(false);
+  } catch (_) {
+    // silencioso
+  }
+}
+
+let connHubBound = false;
+
+export async function fetchConnectivityHubPanel(force = false) {
+  try {
+    const probeBtn = document.getElementById("btnProbeConnHub");
+    const healBtn = document.getElementById("btnHealConnHub");
+    if ((probeBtn || healBtn) && !connHubBound) {
+      connHubBound = true;
+      if (probeBtn) {
+        probeBtn.addEventListener("click", async () => {
+          probeBtn.disabled = true;
+          try {
+            await fetchConnectivityHubPanel(true);
+            showToast("🔄 Diagnóstico completo de conexões atualizado!", "info");
+          } finally {
+            probeBtn.disabled = false;
+          }
+        });
+      }
+      if (healBtn) {
+        healBtn.addEventListener("click", async () => {
+          healBtn.disabled = true;
+          healBtn.textContent = "⏳ Reconectando...";
+          try {
+            const r = await fetch("/api/connectivity/heal", {
+              method: "POST",
+              headers: csrfHeaders(),
+            });
+            const data = await r.json().catch(() => ({}));
+            if (r.ok && data.hub) {
+              showToast(`🔧 Auto-Healing concluído — Saúde Global: ${data.hub.health_score}%`, "success");
+              await fetchConnectivityHubPanel(false);
+            } else {
+              showToast("Falha ao executar Auto-Healing de conexões.", "error");
+            }
+          } catch (_) {
+            showToast("Erro ao acionar Auto-Healing.", "error");
+          } finally {
+            healBtn.disabled = false;
+            healBtn.textContent = "🔧 Auto-Reconectar";
+          }
+        });
+      }
+    }
+
+    const res = await fetch(`/api/connectivity/hub?force=${force ? "true" : "false"}`);
+    if (!res.ok) return;
+    const h = await res.json();
+    const score = Number(h.health_score || 0);
+    setText("connHubScoreBadge", `Saúde: ${score}% (${h.overall_ok ? "100% Estável" : `${(h.degraded_components || []).length} alerta(s)`})`);
+    setText("connHubSubtitle", `Última sonda: ${h.checked_at || "--"} • Auto-heals: ${(h.stats && h.stats.auto_heals_total) || 0}`);
+
+    const grid = document.getElementById("connHubGrid");
+    if (!grid) return;
+
+    const api = h.api || {};
+    const site = h.site || {};
+    const mt5 = h.mt5 || {};
+    const yahoo = (h.feeds && h.feeds.yahoo) || {};
+    const binance = (h.feeds && h.feeds.binance) || {};
+    const tg = (h.notifications && h.notifications.telegram) || {};
+    const bots = h.bots || {};
+    const db = h.database || {};
+
+    const cards = [
+      {
+        label: "Servidor API Local",
+        ok: Boolean(api.online),
+        val: api.online ? `🟢 ON (${api.latency_ms}ms)` : `🔴 OFF (${api.error || "erro"})`,
+      },
+      {
+        label: "Site Público",
+        ok: !site.configured || Boolean(site.online),
+        val: site.configured
+          ? site.online
+            ? `🟢 ON (${site.latency_ms}ms)`
+            : `🔴 OFF (${site.error || "fora"})`
+          : "⚪ Local (não definido)",
+      },
+      {
+        label: "Exness MT5",
+        ok: !mt5.configured || Boolean(mt5.connected),
+        val: mt5.connected
+          ? `🟢 ${String(mt5.mode || "demo").toUpperCase()} (${mt5.latency_ms ?? 0}ms)`
+          : mt5.configured
+          ? "🟡 Aguardando terminal"
+          : "⚪ Sem credenciais",
+      },
+      {
+        label: "Yahoo Finance (Multi-Host)",
+        ok: Boolean(yahoo.online),
+        val: yahoo.online ? `🟢 ON (${yahoo.latency_ms}ms)` : "⚠️ Failover ativo",
+      },
+      {
+        label: "Binance (3 Mirrors)",
+        ok: Boolean(binance.online),
+        val: binance.online ? `🟢 ON (${binance.latency_ms}ms)` : "🔴 OFF",
+      },
+      {
+        label: "Telegram Bot 24/7",
+        ok: !tg.configured || Boolean(tg.online),
+        val: tg.online
+          ? `🟢 ${tg.bot_username || "ON"} (${tg.latency_ms}ms)`
+          : tg.configured
+          ? "🔴 Erro API"
+          : "⚪ Não configurado",
+      },
+      {
+        label: "Robô IA Demo (4h)",
+        ok: Boolean(bots.demo_running),
+        val: bots.demo_running ? `🟢 PID ${bots.demo_pid}` : "🔴 Parado",
+      },
+      {
+        label: "SQLite (WAL)",
+        ok: Boolean(db.ok),
+        val: db.ok ? `🟢 ${Number(db.candles || 0).toLocaleString("pt-BR")} velas (${db.size_mb} MB)` : "🔴 Erro DB",
+      },
+    ];
+
+    grid.innerHTML = cards
+      .map(
+        (c) => `
+          <div class="evo-pillar">
+            <span class="market-metric-label">${escapeHtml(c.label)}</span>
+            <strong class="mono-val ${c.ok ? "text-up" : "text-down"}">${escapeHtml(c.val)}</strong>
+          </div>
+        `
+      )
+      .join("");
   } catch (_) {
     // silencioso
   }

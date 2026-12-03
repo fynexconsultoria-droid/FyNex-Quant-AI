@@ -175,6 +175,7 @@ def _ensure_initialized(
             mt5.shutdown()
         except Exception:
             pass
+        time.sleep(0.35)
         ok = mt5.initialize(**kwargs) if kwargs else mt5.initialize()
     if not ok:
         err = mt5.last_error() if hasattr(mt5, "last_error") else ("?", "Falha ao inicializar MT5")
@@ -350,6 +351,64 @@ def get_mt5_health(ttl_seconds: float = 8.0, env_path: Optional[str] = None) -> 
     if not res.get("connected"):
         _MT5_HEALTH_CACHE.set("health", res)
     return res
+
+
+def reconnect_mt5_session(
+    *,
+    max_attempts: int = 2,
+    env_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Reconexão resiliente da sessão MetaTrader 5 com backoff exponencial.
+    Limpa caches de saúde/símbolos, reinicializa IPC e retorna status atualizado + latência em ms.
+    """
+    _MT5_HEALTH_CACHE.clear()
+    _MT5_SYMBOLS_CACHE.clear()
+    cfg = load_mt5_config(env_path=env_path)
+    if not cfg.get("has_credentials"):
+        return {
+            "success": False,
+            "connected": False,
+            "configured": False,
+            "error": "Credenciais MT5 não configuradas.",
+            "attempts": 0,
+        }
+    mt5 = _import_mt5()
+    if mt5 is None:
+        return {
+            "success": False,
+            "connected": False,
+            "configured": True,
+            "error": "Pacote MetaTrader5 não instalado neste ambiente.",
+            "attempts": 0,
+        }
+
+    attempts = max(1, min(4, int(max_attempts)))
+    last_res: Dict[str, Any] = {"success": False, "connected": False, "error": "Falha ao reconectar MT5."}
+    for attempt in range(1, attempts + 1):
+        t0 = time.perf_counter()
+        with _MT5_LOCK:
+            if hasattr(mt5, "shutdown"):
+                try:
+                    mt5.shutdown()
+                except Exception:
+                    pass
+        if attempt > 1:
+            time.sleep(min(2.0, 0.5 * attempt))
+        res = test_mt5_connection(env_path=env_path)
+        res["latency_ms"] = round((time.perf_counter() - t0) * 1000.0, 1)
+        res["attempts"] = attempt
+        last_res = res
+        if res.get("connected"):
+            logger.info(
+                "🔄 [MT5 RECONNECT] Sessão reconectada com sucesso na tentativa %d/%d (%sms).",
+                attempt,
+                attempts,
+                res["latency_ms"],
+            )
+            return res
+    logger.warning("⚠️ [MT5 RECONNECT] Falha após %d tentativa(s): %s", attempts, last_res.get("error") or last_res.get("message"))
+    return last_res
 
 
 def _available_symbol_names(mt5: Any, *, force_refresh: bool = False) -> List[str]:

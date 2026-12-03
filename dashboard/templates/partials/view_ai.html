@@ -454,6 +454,22 @@
             </div>
           </div>
 
+          <!-- Central Unificada de Conexões, Latência & Auto-Reconexão (8 Elos) -->
+          <div class="card" id="connectivityHubCard">
+            <div class="card-header">
+              <div>
+                <h3>🌐 Central de Conexões, Failover &amp; Auto-Reconexão (8 Elos)</h3>
+                <span class="ticket-sub" id="connHubSubtitle">Monitoramento em paralelo da API, Site Público, Exness MT5, Yahoo Finance, Binance Mirrors, Telegram, Robôs 4h e SQLite</span>
+              </div>
+              <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                <span class="xtb-tag" id="connHubScoreBadge">Saúde: --%</span>
+                <button type="button" class="btn btn-secondary" id="btnProbeConnHub" style="height:30px;font-size:0.75rem;padding:0 0.65rem;">🔄 Sondar Agora</button>
+                <button type="button" class="btn btn-primary" id="btnHealConnHub" style="height:30px;font-size:0.75rem;padding:0 0.65rem;">🔧 Auto-Reconectar</button>
+              </div>
+            </div>
+            <div id="connHubGrid" class="evo-pillars-grid" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr));"></div>
+          </div>
+
           <!-- Laboratório de Auto-Análise de Erros & Aprendizado Adaptativo -->
           <div class="card" id="errorLearningCard">
             <div class="card-header">

@@ -41,7 +41,8 @@ TELEGRAM_BOT_COMMANDS: List[Dict[str, str]] = [
     {"command": "metas", "description": "Progresso das 8 metas infinitas, XP e anti-estagnacao"},
     {"command": "microcaixa", "description": "Escada infinita de dobra (R$ 200 -> 2x -> 4x -> 8x)"},
     {"command": "operacoes", "description": "Posicoes abertas e resultado das ultimas operacoes"},
-    {"command": "servidor", "description": "Conexao da API, Site Publico, MT5 e SQLite"},
+    {"command": "servidor", "description": "Central de conexoes (API, Site, MT5, Feeds, DB)"},
+    {"command": "reconectar", "description": "Auto-healing: reconecta MT5, limpa feeds e checa robos"},
     {"command": "pendentes", "description": "Ordens da Conta Real aguardando aprovacao"},
     {"command": "resumo", "description": "Resumo consolidado completo do dia"},
     {"command": "ajuda", "description": "Menu interativo de comandos da FyNex IA"},
@@ -59,10 +60,10 @@ MENU_INLINE_KEYBOARD: Dict[str, Any] = {
         ],
         [
             {"text": "📈 Operações", "callback_data": "cmd:operacoes"},
-            {"text": "🌐 API & Site", "callback_data": "cmd:servidor"},
+            {"text": "🌐 Conexões (8)", "callback_data": "cmd:servidor"},
         ],
         [
-            {"text": "🔐 Pendentes Live", "callback_data": "cmd:pendentes"},
+            {"text": "🔧 Reconectar", "callback_data": "cmd:reconectar"},
             {"text": "📊 Resumo Hoje", "callback_data": "cmd:resumo"},
         ],
     ]
@@ -78,6 +79,8 @@ _MONITOR_STATE: Dict[str, Any] = {
     "last_health_check_at": None,
     "last_api_online": None,
     "last_site_online": None,
+    "last_mt5_connected": None,
+    "last_yahoo_online": None,
     "last_regime": None,
     "last_stagnation_alert_ts": 0.0,
     "last_pulse_ts": 0.0,
@@ -195,104 +198,25 @@ def check_connectivity_status(
     api_url: Optional[str] = None,
     site_url: Optional[str] = None,
     probe_network: bool = True,
+    force_refresh: bool = False,
 ) -> Dict[str, Any]:
     """
-    Consolida saúde em tempo real de todos os elos críticos do sistema:
-    API local, Site Público, Exness MT5, Robôs (Demo 4h / Conta Real) e SQLite.
+    Consolida saúde em tempo real dos 8 elos críticos via `core.infra.connectivity_hub`:
+    API Local, Site Público, Exness MT5, Yahoo Finance, Binance Multi-Mirror,
+    Telegram Bot API, Robôs (Demo 4h / Conta Real) e Banco SQLite.
     """
-    port = int(os.environ.get("PORT", "8000") or "8000")
-    local_api = (api_url or f"http://127.0.0.1:{port}/healthz").strip()
-    tg_cfg = get_telegram_config()
-    public_site = (site_url if site_url is not None else tg_cfg.get("public_site_url") or "").strip()
+    from core.infra.connectivity_hub import collect_connectivity_hub
 
-    if probe_network:
-        api_probe = probe_http_endpoint(local_api, timeout=3.0)
-        site_probe = probe_http_endpoint(public_site, timeout=5.0) if public_site else {
-            "configured": False,
-            "online": False,
-            "url": "",
-            "http_status": None,
-            "latency_ms": None,
-            "error": "Site público não configurado (defina FYNEX_PUBLIC_SITE_URL ou no painel)",
-        }
-    else:
-        api_probe = {"configured": True, "online": True, "url": local_api, "http_status": 200, "latency_ms": 0.0, "error": None}
-        site_probe = {
-            "configured": bool(public_site),
-            "online": bool(public_site),
-            "url": public_site,
-            "http_status": 200 if public_site else None,
-            "latency_ms": 0.0 if public_site else None,
-            "error": None if public_site else "Não configurado",
-        }
-
-    # Status dos robôs Demo & Live
-    demo_running, demo_pid = False, None
-    live_running, live_pid = False, None
-    try:
-        from dashboard.bot_controller import is_bot_running
-
-        demo_running, demo_pid = is_bot_running(use_cache=False, account="demo")
-        live_running, live_pid = is_bot_running(use_cache=False, account="live")
-    except Exception:
-        pass
-
-    # Status Exness MT5 (leve, sem bloquear)
-    mt5_info: Dict[str, Any] = {"configured": False, "connected": False, "mode": "demo", "server": ""}
-    try:
-        from core import mt5 as mt5_broker
-
-        mcfg = mt5_broker.load_mt5_config()
-        mt5_info["configured"] = bool(mcfg.get("has_credentials"))
-        mt5_info["mode"] = "demo" if mcfg.get("is_demo", True) else "live"
-        mt5_info["server"] = str(mcfg.get("server") or "")
-        if probe_network and mt5_info["configured"]:
-            summ = mt5_broker.get_mt5_account_summary()
-            mt5_info["connected"] = bool(summ and summ.get("connected"))
-            if mt5_info["connected"]:
-                mt5_info["equity"] = float(summ.get("equity") or 0.0)
-                mt5_info["balance"] = float(summ.get("balance") or 0.0)
-    except Exception:
-        pass
-
-    # Saúde SQLite
-    db_ok = False
-    db_size_mb = 0.0
-    candles_count = 0
-    try:
-        if os.path.exists(db_path):
-            db_size_mb = round(os.path.getsize(db_path) / (1024.0 * 1024.0), 1)
-            with sqlite_connection(db_path, timeout=5.0, configure_pragmas=False) as conn:
-                row = conn.execute("SELECT COUNT(*) AS n FROM ohlcv_candles").fetchone()
-                candles_count = int(row["n"] or 0) if row else 0
-            db_ok = True
-    except Exception:
-        pass
-
-    checked_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    overall_ok = bool(api_probe["online"] and db_ok and (not site_probe["configured"] or site_probe["online"]))
-
-    snap = {
-        "overall_ok": overall_ok,
-        "checked_at": checked_at,
-        "api": api_probe,
-        "site": site_probe,
-        "bots": {
-            "demo_running": demo_running,
-            "demo_pid": demo_pid,
-            "live_running": live_running,
-            "live_pid": live_pid,
-        },
-        "mt5": mt5_info,
-        "database": {
-            "ok": db_ok,
-            "size_mb": db_size_mb,
-            "candles": candles_count,
-        },
-    }
+    snap = collect_connectivity_hub(
+        db_path=db_path,
+        api_url=api_url,
+        site_url=site_url,
+        probe_network=probe_network,
+        force_refresh=force_refresh,
+    )
     with _MONITOR_LOCK:
         _MONITOR_STATE["last_connectivity"] = snap
-        _MONITOR_STATE["last_health_check_at"] = checked_at
+        _MONITOR_STATE["last_health_check_at"] = snap["checked_at"]
     return snap
 
 
@@ -305,7 +229,8 @@ def build_menu_message() -> str:
         "• /metas — 8 Metas Infinitas, XP e Anti-Estagnação\n"
         "• /microcaixa — Escada de Dobra (R$ 200 → 2× → 4× → 8×)\n"
         "• /operacoes — Posições abertas e PnL recente\n"
-        "• /servidor — Conexão da API, Site Público, Exness MT5 e DB\n"
+        "• /servidor — Central de Conexões (API, Site, MT5, Feeds, DB)\n"
+        "• /reconectar — Auto-Healing (reconecta MT5, limpa feeds e checa robôs)\n"
         "• /pendentes — Ordens da Conta Real aguardando aprovação\n"
         "• /resumo — Relatório consolidado de hoje\n\n"
         "💬 Dica: você também pode fazer qualquer pergunta livre aqui (ex.: 'como está o ouro?', 'o site está online?', 'estamos lucrando?')."
@@ -324,12 +249,18 @@ def build_connectivity_report(
         api_url=api_url,
         site_url=site_url,
         probe_network=probe_network,
+        force_refresh=probe_network,
     )
     api = st["api"]
     site = st["site"]
     bots = st["bots"]
     mt5 = st["mt5"]
+    feeds = st.get("feeds") or {}
+    yahoo = feeds.get("yahoo") or {}
+    binance = feeds.get("binance") or {}
+    tg_api = (st.get("notifications") or {}).get("telegram") or {}
     db = st["database"]
+    score = int(st.get("health_score", 100 if st["overall_ok"] else 50))
 
     api_line = (
         f"🟢 ONLINE (HTTP {api['http_status']} • {api['latency_ms']}ms)"
@@ -343,27 +274,76 @@ def build_connectivity_report(
             else f"🔴 OFFLINE ({site['error'] or 'inacessível'})\n   URL: {site['url']}"
         )
     else:
-        site_line = "⚪ Não configurado (defina a URL pública do site no painel ou em FYNEX_PUBLIC_SITE_URL)"
+        site_line = "⚪ Local (configure FYNEX_PUBLIC_SITE_URL ou no painel)"
 
+    mt5_lat = f" • {mt5['latency_ms']}ms" if mt5.get("latency_ms") is not None else ""
     mt5_line = (
-        f"🟢 CONECTADO ({mt5['mode'].upper()} • {mt5['server'] or 'Exness'})"
+        f"🟢 CONECTADO ({mt5['mode'].upper()} • {mt5['server'] or 'Exness'}{mt5_lat})"
         if mt5["connected"]
         else ("🟡 Configurado, aguardando terminal MT5" if mt5["configured"] else "⚪ Sem credenciais MT5")
+    )
+    yahoo_line = (
+        f"🟢 ONLINE ({yahoo.get('latency_ms')}ms)"
+        if yahoo.get("online")
+        else f"🔴 DEGRADADO ({yahoo.get('error') or 'failover ativo'})"
+    )
+    binance_line = (
+        f"🟢 ONLINE ({binance.get('latency_ms')}ms)"
+        if binance.get("online")
+        else f"🔴 OFFLINE ({binance.get('error') or 'sem resposta'})"
+    )
+    tg_line = (
+        f"🟢 ONLINE {tg_api.get('bot_username') or ''} ({tg_api.get('latency_ms')}ms)"
+        if tg_api.get("online")
+        else ("⚪ Não configurado" if not tg_api.get("configured") else f"🔴 ERRO ({tg_api.get('error')})")
     )
     demo_line = f"🟢 RODANDO (PID {bots['demo_pid']})" if bots["demo_running"] else "🔴 PARADO"
     live_line = f"💎 RODANDO (PID {bots['live_pid']})" if bots["live_running"] else "🛡️ EM ESPERA (protegido)"
     db_line = f"🟢 OK ({db['candles']:,} velas • {db['size_mb']} MB)" if db["ok"] else "🔴 ERRO"
 
-    header = "🌐 CONECTIVIDADE API, SITE & INFRAESTRUTURA" if st["overall_ok"] else "🚨 ALERTA DE CONECTIVIDADE API / SITE"
+    header = (
+        f"🌐 CENTRAL DE CONEXÕES — SAÚDE {score}%"
+        if st["overall_ok"]
+        else f"🚨 ALERTA DE CONEXÕES — SAÚDE {score}%"
+    )
     return (
         f"{header}\n"
         f"Verificado em: {st['checked_at']}\n\n"
         f"• Servidor API Local: {api_line}\n"
         f"• Site Público: {site_line}\n"
         f"• Exness MT5: {mt5_line}\n"
+        f"• Feed Yahoo Finance: {yahoo_line}\n"
+        f"• Feed Binance Mirrors: {binance_line}\n"
+        f"• Telegram Bot API: {tg_line}\n"
         f"• Robô IA Demo (4h): {demo_line}\n"
         f"• Robô Conta Real: {live_line}\n"
-        f"• Banco SQLite: {db_line}"
+        f"• Banco SQLite: {db_line}\n\n"
+        f"Envie /reconectar para executar Auto-Healing de todas as conexões."
+    )
+
+
+def build_auto_heal_report(
+    *,
+    db_path: str = DEFAULT_DB_PATH,
+    probe_network: bool = True,
+) -> str:
+    """Executa Auto-Healing de conexões e formata o relatório para o Telegram."""
+    from core.infra.connectivity_hub import run_auto_heal
+
+    res = run_auto_heal(db_path=db_path, probe_network=probe_network)
+    hub = res["hub"]
+    act_lines = [
+        f"{'✅' if a.get('ok') else '⚠️'} {a.get('component')}: {a.get('action')}"
+        + (f" ({a.get('detail')})" if a.get("detail") else "")
+        for a in (res.get("actions") or [])
+    ]
+    return (
+        f"🔧 AUTO-HEALING DE CONEXÕES CONCLUÍDO\n"
+        f"Score Atual de Saúde: {hub['health_score']}%\n\n"
+        + ("\n".join(act_lines) if act_lines else "• Nenhum reparo pendente.")
+        + f"\n\n• API: {'🟢 ON' if hub['api']['online'] else '🔴 OFF'} | "
+        f"MT5: {'🟢 ON' if hub['mt5']['connected'] else '🟡 OFF'} | "
+        f"Robô Demo 4h: {'🟢 ON' if hub['bots']['demo_running'] else '🔴 OFF'}"
     )
 
 
@@ -592,8 +572,10 @@ def dispatch_telegram_report(
         return build_micro_bankroll_report(db_path=db_path), MENU_INLINE_KEYBOARD
     if k in ("operacoes", "trades", "posicoes", "pnl"):
         return build_trades_report(db_path=db_path), MENU_INLINE_KEYBOARD
-    if k in ("servidor", "site", "api", "conexao", "connectivity", "saude", "health"):
+    if k in ("servidor", "site", "api", "conexao", "conexoes", "connectivity", "saude", "health"):
         return build_connectivity_report(db_path=db_path, probe_network=probe_network), MENU_INLINE_KEYBOARD
+    if k in ("reconectar", "reconnect", "heal", "curar", "reparar"):
+        return build_auto_heal_report(db_path=db_path, probe_network=probe_network), MENU_INLINE_KEYBOARD
     if k in ("pendentes", "ordens", "approvals"):
         return build_pending_approvals_report(db_path=db_path), MENU_INLINE_KEYBOARD
     if k in ("resumo", "summary", "daily_summary"):
@@ -757,20 +739,30 @@ def run_proactive_monitor_tick(
 
     now_m = time.time() if now_ts is None else float(now_ts)
 
-    # 1. Monitor de Conectividade (API + Site Público)
+    # 1. Monitor de Conectividade (API + Site Público + Exness MT5 + Feeds) com Auto-Healing
     if prefs.get("connectivity_alerts_enabled"):
+        from core.infra.connectivity_hub import record_connectivity_event, run_auto_heal
+
         conn = check_connectivity_status(db_path=db_path, probe_network=probe_network)
         api_on = bool(conn["api"]["online"])
         site_cfg = bool(conn["site"]["configured"])
         site_on = bool(conn["site"]["online"]) if site_cfg else None
+        mt5_cfg = bool((conn.get("mt5") or {}).get("configured"))
+        mt5_on = bool((conn.get("mt5") or {}).get("connected")) if mt5_cfg else None
+        yahoo_on = bool(((conn.get("feeds") or {}).get("yahoo") or {}).get("online", True))
 
         with _MONITOR_LOCK:
             prev_api = _MONITOR_STATE["last_api_online"]
             prev_site = _MONITOR_STATE["last_site_online"]
+            prev_mt5 = _MONITOR_STATE["last_mt5_connected"]
+            prev_yahoo = _MONITOR_STATE["last_yahoo_online"]
             _MONITOR_STATE["last_api_online"] = api_on
             _MONITOR_STATE["last_site_online"] = site_on
+            _MONITOR_STATE["last_mt5_connected"] = mt5_on
+            _MONITOR_STATE["last_yahoo_online"] = yahoo_on
 
         if prev_api is not None and api_on != prev_api:
+            record_connectivity_event("api", "ONLINE" if api_on else "DOWN", str(conn["api"].get("error") or "OK"), latency_ms=conn["api"].get("latency_ms"))
             msg = (
                 f"✅ API RESTABELECIDA ONLINE ({conn['api']['url']} • {conn['api']['latency_ms']}ms)"
                 if api_on
@@ -780,6 +772,7 @@ def run_proactive_monitor_tick(
             events.append({"event": "api_recovered" if api_on else "api_down", "online": api_on})
 
         if site_cfg and prev_site is not None and site_on != prev_site:
+            record_connectivity_event("public_site", "ONLINE" if site_on else "DOWN", str(conn["site"].get("error") or "OK"), latency_ms=conn["site"].get("latency_ms"))
             msg = (
                 f"✅ SITE PÚBLICO VOLTOU ONLINE!\nURL: {conn['site']['url']}\nLatência: {conn['site']['latency_ms']}ms (HTTP {conn['site']['http_status']})"
                 if site_on
@@ -787,6 +780,34 @@ def run_proactive_monitor_tick(
             )
             send_telegram_message(msg, reply_markup=MENU_INLINE_KEYBOARD)
             events.append({"event": "site_recovered" if site_on else "site_down", "online": site_on})
+
+        if mt5_cfg and prev_mt5 is not None and mt5_on != prev_mt5:
+            if not mt5_on:
+                heal = run_auto_heal(db_path=db_path, reconnect_mt5=True, restart_demo_bot=False, clear_feed_caches=False, probe_network=probe_network)
+                recovered = bool(heal["hub"]["mt5"].get("connected"))
+                with _MONITOR_LOCK:
+                    _MONITOR_STATE["last_mt5_connected"] = recovered
+                msg = (
+                    "🔄 EXNESS MT5 OSCILOU E FOI RECONECTADA AUTOMATICAMENTE!"
+                    if recovered
+                    else "🚨 QUEDA NA CONEXÃO EXNESS MT5! Auto-reconexão tentada — verifique o terminal MT5 ou envie /reconectar."
+                )
+                send_telegram_message(msg, reply_markup=MENU_INLINE_KEYBOARD)
+                events.append({"event": "mt5_auto_healed" if recovered else "mt5_down", "online": recovered})
+            else:
+                record_connectivity_event("exness_mt5", "ONLINE", "Conexão Exness MT5 restabelecida")
+                send_telegram_message("✅ CONEXÃO EXNESS MT5 RESTABELECIDA!", reply_markup=MENU_INLINE_KEYBOARD)
+                events.append({"event": "mt5_recovered", "online": True})
+
+        if prev_yahoo is not None and yahoo_on != prev_yahoo:
+            record_connectivity_event("yahoo_feed", "ONLINE" if yahoo_on else "DEGRADED", "Feed Yahoo Finance")
+            msg = (
+                "✅ FEED DE MERCADO YAHOO FINANCE RESTABELECIDO!"
+                if yahoo_on
+                else "⚠️ FEED YAHOO FINANCE INSTÁVEL — Failover automático via Exness MT5 / SQLite ativado."
+            )
+            send_telegram_message(msg, reply_markup=MENU_INLINE_KEYBOARD)
+            events.append({"event": "yahoo_recovered" if yahoo_on else "yahoo_degraded", "online": yahoo_on})
 
     # 2. Mudança de Regime 4h + Metas Recém-Batidas + Anti-Estagnação
     try:
