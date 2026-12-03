@@ -24,6 +24,7 @@ function formatCountdownSeconds(sec) {
 }
 
 function tickAutoTrainCountdownUI() {
+  if (document.hidden || state.activeView !== "ai") return;
   const el = document.getElementById("aiAutoTrainCountdown");
   if (!el) return;
   if (autoTrainRunningState) {
@@ -88,7 +89,7 @@ export function renderAiTrainScheduleUI(sched, isRunning = false) {
   if (meta) {
     const lastStr = sched.last_run_at ? `Último: ${sched.last_run_at} UTC` : "Aguardando 1º ciclo";
     const runs = Number(sched.total_runs || 0);
-    meta.textContent = `${sched.symbol || "BTC/USDT"} (${sched.timeframe || "1h"} • ${Number(sched.candles || 3000).toLocaleString("pt-BR")} candles) • ${lastStr} • ${runs} ciclo(s) auto`;
+    meta.textContent = `${sched.symbol || "BTC/USDT"} (${sched.timeframe || "4h"} • ${Number(sched.candles || 3000).toLocaleString("pt-BR")} candles) • ${lastStr} • ${runs} ciclo(s) auto`;
   }
 
   if (sched.enabled && typeof sched.seconds_until_next === "number") {
@@ -117,7 +118,7 @@ export async function fetchAiTrainSchedule() {
 export async function saveAiTrainScheduleUI() {
   const enabled = Boolean(document.getElementById("chkAiAutoTrainEnabled")?.checked ?? true);
   const intervalMinutes = Number(document.getElementById("aiAutoTrainIntervalSelect")?.value || 60);
-  const timeframe = document.getElementById("aiTrainTimeframe")?.value || "1h";
+  const timeframe = document.getElementById("aiTrainTimeframe")?.value || "4h";
   const candles = Number(document.getElementById("aiTrainCandles")?.value || 3000);
   const symbol = state.activeSymbol || "BTC/USDT";
 
@@ -150,7 +151,7 @@ export async function startAiTraining() {
   const btn = document.getElementById("btnStartAiTrain");
   const stageEl = document.getElementById("aiTrainStage");
   const progEl = document.getElementById("aiTrainProgress");
-  const trainTf = document.getElementById("aiTrainTimeframe")?.value || "1h";
+  const trainTf = document.getElementById("aiTrainTimeframe")?.value || "4h";
   const candles = document.getElementById("aiTrainCandles")?.value || "3000";
   if (btn) {
     btn.disabled = true;

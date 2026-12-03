@@ -3,8 +3,15 @@
  */
 
 import { fetchAccountsOverview } from "./accounts.js";
+import { fetchWithTimeout, reportServerReachability } from "./api.js";
 import { fetchLiveApprovals } from "./live_approvals.js";
-import { fetchAiErrorLessons, fetchAiEvolution } from "./ai_center.js";
+import {
+  fetchAiErrorLessons,
+  fetchAiEvolution,
+  fetchAiGoalsPanel,
+  fetchConnectivityHubPanel,
+  fetchMicroBankrollPanel,
+} from "./ai_center.js";
 import { refreshEmaSeries, renderOpenPositionLines, updateLoadedCandlesWithTick } from "./chart.js";
 import { fetchXtbCopilotSignals } from "./copilot_alerts.js";
 import { fetchNewsFeed } from "./news.js";
@@ -151,8 +158,12 @@ export async function fetchStatus() {
   try {
     const acc = state.activeAccount === "live" ? "live" : "demo";
     const q = new URLSearchParams({ symbol: state.activeSymbol, timeframe: state.activeTimeframe, account: acc });
-    const res = await fetch(`/api/status?${q.toString()}`);
-    if (!res.ok) return;
+    const res = await fetchWithTimeout(`/api/status?${q.toString()}`, {}, 10000);
+    if (!res.ok) {
+      if (res.status >= 502) reportServerReachability(false, `HTTP ${res.status}`);
+      return;
+    }
+    reportServerReachability(true);
     const data = await res.json();
 
     const tfTag = document.getElementById("activeTimeframeTag");
@@ -265,6 +276,7 @@ export async function fetchStatus() {
     state.binanceHasKeys = Boolean(data.broker && data.broker.has_credentials);
     updateBrokerButtonUI(data.broker);
   } catch (err) {
+    reportServerReachability(false, err && err.name === "AbortError" ? "Timeout" : "Sem resposta");
     console.error("Erro ao buscar status do robô:", err);
   }
 }
@@ -490,30 +502,63 @@ export async function toggleBot() {
   }
 }
 
+let lastAccountsFetchAt = 0;
+let lastApprovalsFetchAt = 0;
+let lastCandlesPollAt = 0;
+let lastAiPanelsFetchAt = 0;
+let lastLogsFetchAt = 0;
+let secondaryBootTimer = null;
+
 export async function fetchInitialData(syncAssetUiCb = null) {
   if (Object.keys(state.instrumentsMap).length === 0) {
     await fetchInstrumentsCatalog();
     if (typeof syncAssetUiCb === "function") syncAssetUiCb();
   }
+
+  // Onda 1: Carregamento crítico para primeiro frame instantâneo (PC e servidor remoto)
   await Promise.all([
     fetchStatus(),
     fetchAccountsOverview(),
-    fetchLiveApprovals(),
     fetchCandles(true),
-    fetchPredictions(),
-    fetchTrades(),
-    fetchLogs(),
     fetchLiveTickerFallback(),
-    fetchMarketDepth(),
-    fetchBinanceHealth(),
     fetchWatchlist(),
     fetchXtbAccount(),
-    fetchXtbCopilotSignals(),
-    fetchNewsFeed(false),
-    fetchAiEvolution(),
-    fetchAiErrorLessons(),
   ]);
-  if (state.binanceHasKeys) await fetchBinanceBalanceAuto(true);
+  const now = Date.now();
+  lastAccountsFetchAt = now;
+  lastCandlesPollAt = now;
+
+  // Onda 2: Dados secundários em segundo plano sem travar a renderização inicial
+  if (secondaryBootTimer) clearTimeout(secondaryBootTimer);
+  secondaryBootTimer = setTimeout(async () => {
+    const wave2 = [
+      fetchLiveApprovals(),
+      fetchMarketDepth(),
+      fetchBinanceHealth(),
+      fetchNewsFeed(false),
+      fetchAiEvolution(),
+    ];
+    if (state.activeView === "ai") {
+      wave2.push(
+        fetchPredictions(),
+        fetchTrades(),
+        fetchXtbCopilotSignals(),
+        fetchAiErrorLessons(),
+        fetchAiGoalsPanel(),
+        fetchMicroBankrollPanel(),
+        fetchConnectivityHubPanel(false)
+      );
+      lastAiPanelsFetchAt = Date.now();
+    } else if (state.activeView === "system") {
+      wave2.push(fetchLogs());
+      lastLogsFetchAt = Date.now();
+    } else {
+      wave2.push(fetchPredictions(), fetchTrades());
+    }
+    await Promise.all(wave2);
+    lastApprovalsFetchAt = Date.now();
+    if (state.binanceHasKeys) await fetchBinanceBalanceAuto(true);
+  }, 160);
 }
 
 export async function pollDashboardData() {
@@ -521,22 +566,57 @@ export async function pollDashboardData() {
   state.isPolling = true;
   try {
     const now = Date.now();
-    const tasks = [fetchStatus(), fetchAccountsOverview(), fetchLiveApprovals(), fetchPredictions(), fetchTrades(), fetchLogs()];
-    if (!state.liveWsConnected || isActiveForex()) {
-      tasks.push(fetchCandles(false));
+    const view = state.activeView || "terminal";
+
+    // Heartbeat essencial sempre ativo (leve)
+    const tasks = [fetchStatus()];
+
+    if (now - lastAccountsFetchAt >= (view === "ai" ? 6000 : 12000)) {
+      lastAccountsFetchAt = now;
+      tasks.push(fetchAccountsOverview());
+    }
+    if (now - lastApprovalsFetchAt >= (view === "ai" ? 8000 : 18000)) {
+      lastApprovalsFetchAt = now;
+      tasks.push(fetchLiveApprovals());
+    }
+
+    // Polling orientado à aba ativa (reduz em ~70% a carga em PC e servidor)
+    if (view === "terminal") {
       tasks.push(fetchLiveTickerFallback());
+      if (now - lastCandlesPollAt >= 10000) {
+        lastCandlesPollAt = now;
+        tasks.push(fetchCandles(false));
+      }
+      if (now - state.lastDepthFetchAt >= 10000) tasks.push(fetchMarketDepth());
+      if (now - state.lastXtbFetchAt >= 8000) tasks.push(fetchXtbAccount());
+      if (now - state.lastWatchlistFetchAt >= 15000) tasks.push(fetchWatchlist());
+      if (now - state.lastHealthFetchAt >= 25000) tasks.push(fetchBinanceHealth());
+      if (now - state.lastNewsFetchAt >= 120000) tasks.push(fetchNewsFeed(false));
+    } else if (view === "ai") {
+      tasks.push(fetchPredictions(), fetchTrades());
+      if (now - state.lastWatchlistFetchAt >= 20000) {
+        state.lastWatchlistFetchAt = now;
+        tasks.push(fetchXtbCopilotSignals());
+      }
+      if (now - lastAiPanelsFetchAt >= 25000) {
+        lastAiPanelsFetchAt = now;
+        tasks.push(fetchAiGoalsPanel(), fetchMicroBankrollPanel(), fetchConnectivityHubPanel(false));
+      }
+    } else if (view === "system") {
+      if (now - lastLogsFetchAt >= 5000) {
+        lastLogsFetchAt = now;
+        tasks.push(fetchLogs());
+      }
+      if (now - state.lastHealthFetchAt >= 15000) tasks.push(fetchBinanceHealth());
+    } else if (view === "portfolio") {
+      if (now - state.lastXtbFetchAt >= 8000) tasks.push(fetchXtbAccount());
+      if (state.binanceHasKeys && now - state.lastBalanceFetchAt >= 25000) {
+        tasks.push(fetchBinanceBalanceAuto(false));
+      }
+    } else if (view === "news") {
+      if (now - state.lastNewsFetchAt >= 60000) tasks.push(fetchNewsFeed(false));
     }
-    if (now - state.lastDepthFetchAt >= 6000) tasks.push(fetchMarketDepth());
-    if (now - state.lastXtbFetchAt >= 4000) tasks.push(fetchXtbAccount());
-    if (now - state.lastWatchlistFetchAt >= 12000) {
-      tasks.push(fetchWatchlist());
-      tasks.push(fetchXtbCopilotSignals());
-    }
-    if (now - state.lastHealthFetchAt >= 15000) tasks.push(fetchBinanceHealth());
-    if (now - state.lastNewsFetchAt >= 90000) tasks.push(fetchNewsFeed(false));
-    if (state.binanceHasKeys && now - state.lastBalanceFetchAt >= 25000) {
-      tasks.push(fetchBinanceBalanceAuto(false));
-    }
+
     await Promise.all(tasks);
   } finally {
     state.isPolling = false;

@@ -22,6 +22,7 @@ import time
 from contextlib import asynccontextmanager, contextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -112,6 +113,7 @@ async def _dashboard_lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="FyNex Quant AI Dashboard", lifespan=_dashboard_lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=1024)
 app.middleware("http")(security_middleware)
 
 for _router in ALL_ROUTERS:

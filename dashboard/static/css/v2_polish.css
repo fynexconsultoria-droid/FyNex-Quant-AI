@@ -1,0 +1,500 @@
+/* ==========================================================================
+   FyNex Quant AI — Frontend v2 Polish, Responsive Alignment & Performance
+   Otimizado para PCs (notebook a ultrawide), Mobile e Servidores Remotos
+   ========================================================================== */
+
+/* 1. Proteção Global contra Overflow Horizontal & Box Sizing Seguro */
+html,
+body {
+  max-width: 100%;
+  overflow-x: clip;
+  text-rendering: optimizeLegibility;
+}
+
+.app-shell,
+.app-main,
+main.dashboard-container,
+.view-section {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Impede que filhos de grid/flex estourem a largura do container */
+.card,
+.card-header,
+.card-header > div,
+.view-header,
+.view-header > div,
+.evo-pillar,
+.kpi-card,
+.market-metric,
+.gov-metric-box,
+.finance-hero-metric,
+.finance-chart-title-wrap,
+.acc-banner-left,
+.acc-banner-copy,
+.acc-banner-right {
+  min-width: 0;
+}
+
+/* 2. Alinhamento Numérico Estável (Zero Jitter em Cotações/KPIs ao Vivo) */
+.ticker-price,
+.ticker-change,
+.kpi-value,
+.fin-kpi-val,
+.finance-hero-equity,
+.finance-hero-metric-val,
+.mono-val,
+.market-metric-value,
+.xtb-btn-price,
+.acc-balance,
+.data-table td,
+.data-table th {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 3. Tipografia Limpa, Quebra Segura de Textos & Hierarquia Visual */
+.ticket-sub,
+.view-subtitle,
+.acc-banner-desc,
+.market-metric-sub,
+.subtext-muted {
+  overflow-wrap: break-word;
+  word-break: normal;
+  line-height: 1.45;
+}
+
+.card {
+  position: relative;
+  border-color: rgba(148, 163, 184, 0.14);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.card:hover {
+  border-color: rgba(56, 189, 248, 0.24);
+}
+
+.card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem 1rem;
+  flex-wrap: wrap;
+}
+
+.card-header h3 {
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.card-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+/* 4. Consistência de Altura e Alinhamento em Grades de Cards & Pilares */
+.evo-pillars-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+  gap: 0.7rem;
+  align-items: stretch;
+}
+
+.evo-pillar {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 0.3rem;
+  padding: 0.72rem 0.85rem;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.56);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+  transition: border-color 0.18s ease, background-color 0.18s ease;
+}
+
+.evo-pillar:hover {
+  border-color: rgba(56, 189, 248, 0.26);
+  background: rgba(15, 23, 42, 0.72);
+}
+
+.evo-pillar .market-metric-label {
+  font-size: 0.71rem;
+  line-height: 1.3;
+  letter-spacing: 0.02em;
+}
+
+.evo-pillar strong,
+.evo-pillar .mono-val {
+  font-size: 0.86rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+#connHubGrid {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)) !important;
+}
+
+#aiGoalsList {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)) !important;
+}
+
+/* 5. Barras de Formulário Alinhadas (Metas, Micro-Caixa, Treino IA, Telegram) */
+.inline-form-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+  margin-top: 0.75rem;
+  padding-top: 0.7rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.inline-form-bar.no-divider {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
+.inline-field-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  font-size: 0.78rem;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+
+.inline-form-bar .ticket-input,
+.inline-form-bar select.ticket-input,
+.inline-form-bar select.btn {
+  height: 34px;
+  min-height: 34px;
+  padding: 0 0.6rem;
+  font-size: 0.78rem;
+  line-height: 1.2;
+}
+
+.inline-form-bar .btn {
+  height: 34px;
+  min-height: 34px;
+  padding: 0 0.8rem;
+  font-size: 0.77rem;
+  white-space: nowrap;
+}
+
+.inline-input-wide {
+  width: 220px;
+  max-width: 100%;
+}
+
+.inline-input-sm {
+  width: 112px;
+}
+
+.inline-input-xs {
+  width: 92px;
+}
+
+.tg-quick-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+  margin-top: 0.35rem;
+}
+
+.tg-quick-actions .btn {
+  height: 30px;
+  padding: 0 0.68rem;
+  font-size: 0.74rem;
+}
+
+/* 6. Correção Crítica de Grid do Telegram (4 colunas alinhadas) e WhatsApp */
+.copilot-tg-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 170px minmax(0, 1.15fr) auto;
+  gap: 0.55rem;
+  align-items: center;
+}
+
+.copilot-tg-grid .search-input,
+.copilot-wa-grid .search-input {
+  width: 100%;
+  min-width: 0;
+  height: 36px;
+}
+
+.copilot-tg-grid .btn,
+.copilot-wa-grid .btn {
+  height: 36px;
+  white-space: nowrap;
+}
+
+/* 7. Banner Global de Reconexão do Servidor (PC / VPS / Railway / Render) */
+.server-reconnect-banner {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.62rem 1rem;
+  border-radius: var(--radius-md);
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.16), rgba(225, 29, 72, 0.14));
+  border: 1px solid rgba(245, 158, 11, 0.42);
+  color: #fde68a;
+  font-size: 0.81rem;
+  font-weight: 500;
+}
+
+.server-reconnect-banner.visible {
+  display: flex;
+}
+
+.server-reconnect-copy {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+.server-reconnect-banner .btn {
+  height: 30px;
+  padding: 0 0.72rem;
+  font-size: 0.75rem;
+}
+
+/* 8. Tabelas Responsivas, Sticky Header e Scroll Suave */
+.table-scroll {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border-radius: 8px;
+}
+
+.data-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.data-table th {
+  white-space: nowrap;
+  position: sticky;
+  top: 0;
+  z-index: 1;
+}
+
+.data-table td {
+  vertical-align: middle;
+}
+
+/* 9. Otimização de Watchlist 5 Abas (Evita Aperto ou Corte de Texto) */
+.watchlist-tabs.five-tabs {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 0.25rem;
+}
+
+.watchlist-tabs.five-tabs .wl-tab {
+  padding: 0.32rem 0.22rem;
+  font-size: 0.7rem;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 10. Otimização de Performance em Telas Longas (sem afetar gráficos/canvas) */
+.view-section > .card:not(.chart-card):not(.finance-hero-card):not(.watchlist-card) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 240px;
+}
+
+/* 11. Foco Acessível em Botões e Inputs */
+.btn:focus-visible,
+input:focus-visible,
+select:focus-visible,
+button:focus-visible {
+  outline: 2px solid var(--accent-cyan);
+  outline-offset: 2px;
+}
+
+/* ==========================================================================
+   Breakpoints Responsivos (Ultrawide -> Desktop -> Laptop -> Tablet -> Mobile)
+   ========================================================================== */
+
+/* Ultrawide (>= 1800px): aproveita melhor a tela sem esticar excessivamente */
+@media (min-width: 1800px) {
+  .dashboard-container {
+    max-width: 1820px;
+    padding: 1.2rem 1.8rem;
+  }
+}
+
+/* Laptop Médio (<= 1366px): espaçamentos equilibrados para 1366x768 e 1280x720 */
+@media (max-width: 1366px) {
+  .dashboard-container {
+    padding: 0.9rem 1rem;
+    gap: 0.9rem;
+  }
+
+  .card {
+    padding: 0.95rem 1rem;
+  }
+
+  .copilot-tg-grid {
+    grid-template-columns: minmax(0, 1fr) 150px minmax(0, 1fr) auto;
+  }
+}
+
+/* Tablet / Notebook Compacto (<= 1180px) */
+@media (max-width: 1180px) {
+  .copilot-tg-grid,
+  .copilot-wa-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .copilot-tg-grid .btn {
+    justify-content: center;
+  }
+}
+
+/* Tablet Vertical & Mobile Landscape (<= 1024px) */
+@media (max-width: 1024px) {
+  /* Desativa blur pesado em dispositivos menores para 60fps constantes */
+  .topbar {
+    backdrop-filter: none;
+    background: rgba(10, 15, 26, 0.96);
+  }
+
+  .account-context-banner {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.65rem;
+  }
+
+  .acc-banner-right {
+    width: 100%;
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+
+  .view-header {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.65rem;
+  }
+
+  .finance-toolbar {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.55rem;
+  }
+
+  .finance-filter-group {
+    max-width: 100%;
+    overflow-x: auto;
+    flex-wrap: nowrap;
+  }
+}
+
+/* Mobile (<= 680px — iPhone 390px, Android 360–430px) */
+@media (max-width: 680px) {
+  .dashboard-container {
+    padding: 0.7rem 0.68rem;
+    gap: 0.75rem;
+  }
+
+  .card {
+    padding: 0.82rem 0.85rem;
+    border-radius: 12px;
+  }
+
+  .card-header {
+    gap: 0.55rem;
+  }
+
+  .card-header-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .copilot-tg-grid,
+  .copilot-wa-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .inline-form-bar {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.5rem;
+  }
+
+  .inline-field-group {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .inline-input-wide,
+  .inline-input-sm,
+  .inline-input-xs,
+  .inline-form-bar .ticket-input,
+  .inline-form-bar select.ticket-input,
+  .inline-form-bar select.btn,
+  .inline-form-bar .btn {
+    width: 100%;
+    min-height: 38px;
+    height: 38px;
+  }
+
+  .inline-field-group .ticket-input,
+  .inline-field-group select.ticket-input {
+    width: 55%;
+    min-width: 130px;
+  }
+
+  .evo-pillars-grid,
+  #connHubGrid,
+  #aiGoalsList {
+    grid-template-columns: 1fr !important;
+  }
+
+  .copilot-actions {
+    width: 100%;
+  }
+
+  .copilot-actions .btn {
+    flex: 1 1 calc(50% - 0.3rem);
+    justify-content: center;
+    min-height: 36px;
+  }
+
+  .finance-hero-equity {
+    font-size: 1.65rem;
+  }
+
+  .server-reconnect-banner {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .server-reconnect-banner .btn {
+    width: 100%;
+    justify-content: center;
+  }
+}
+
+/* Acessibilidade: Redução de Movimento */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

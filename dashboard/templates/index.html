@@ -14,13 +14,22 @@
   <!-- TradingView Lightweight Charts CDN -->
   <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
 
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=2">
 </head>
 <body>
   <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
   <div class="app-shell">
     <!-- Sidebar de Navegação Multi-Áreas -->
 <!-- @include partials/sidebar.html --><!-- @include partials/topbar.html -->      <main class="dashboard-container">
+
+        <!-- Banner de Reconexão do Servidor (aparece automaticamente em queda de rede/VPS) -->
+        <div class="server-reconnect-banner" id="serverReconnectBanner" role="status" aria-live="polite">
+          <div class="server-reconnect-copy">
+            <span>⚠️</span>
+            <span id="serverReconnectMsg">Conexão instável com o servidor API — tentando reconectar automaticamente...</span>
+          </div>
+          <button type="button" class="btn btn-secondary" id="btnRetryServerNow">🔄 Reconectar agora</button>
+        </div>
 
         <!-- Faixa Global de Contexto da Conta (Demo vs Conta Real) -->
         <div class="account-context-banner" id="accountContextBanner">
@@ -47,6 +56,6 @@
   <!-- Modal de Conexão / Troca de Conta MetaTrader 5 (Exness) -->
 <!-- @include partials/modal_broker.html -->
   <!-- Drawer do Assistente IA -->
-<!-- @include partials/drawer_ai_chat.html -->  <script type="module" src="/static/js/main.js"></script>
+<!-- @include partials/drawer_ai_chat.html -->  <script type="module" src="/static/js/main.js?v=2"></script>
 </body>
 </html>

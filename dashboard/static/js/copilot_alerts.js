@@ -243,7 +243,7 @@ export async function scanXtbCopilotNow() {
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "🔎 Rodar Scanner 1h+";
+      btn.textContent = "🔎 Rodar Scanner 4h+";
     }
   }
 }
@@ -265,7 +265,7 @@ export async function scanStocksCopilotNow() {
     if (data.last_action && typeof data.last_action === "object") {
       playCopilotChime();
       const act = data.last_action;
-      showToast(`📈 ${act.action} ${act.symbol} (${act.horizon_mode || "1H+1D"}) • Score ${Number(act.score || 0).toFixed(0)}/100`, "success");
+      showToast(`📈 ${act.action} ${act.symbol} (${act.horizon_mode || "4H+1D"}) • Score ${Number(act.score || 0).toFixed(0)}/100`, "success");
     } else {
       const top = (data.opportunities || [])[0];
       const prefix = data.market_open ? "Pregão EUA aberto" : "Análise Swing 1D (fora do pregão)";

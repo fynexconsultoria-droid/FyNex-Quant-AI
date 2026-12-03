@@ -112,7 +112,7 @@ export function setLiveBadgeState(badgeState) {
     badge.textContent = "Spot Live • WS";
     badge.style.color = "#10b981";
   } else if (badgeState === "forex") {
-    badge.textContent = "Forex Live • XTB";
+    badge.textContent = "Live • Exness / Yahoo";
     badge.style.color = "#38bdf8";
   } else if (badgeState === "reconnecting") {
     badge.textContent = "Reconectando...";

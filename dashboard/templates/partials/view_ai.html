@@ -379,17 +379,17 @@
                 <strong class="mono-val" id="aiGoalsDriftVal">Expansão Ativa</strong>
               </div>
             </div>
-            <div id="aiGoalsList" class="evo-pillars-grid" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr));"></div>
-            <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-top:0.75rem;padding-top:0.65rem;border-top:1px solid rgba(255,255,255,0.06);">
-              <input type="text" id="newGoalTitleInput" class="ticket-input" placeholder="Nova meta (ex: Lucro Trimestral)" style="width:200px;padding:0.25rem 0.5rem;font-size:0.78rem;">
-              <input type="number" id="newGoalTargetInput" class="ticket-input" placeholder="Alvo (ex: 500)" min="1" step="10" style="width:110px;padding:0.25rem 0.45rem;font-size:0.78rem;">
-              <select id="newGoalUnitSelect" class="ticket-input" style="padding:0.25rem 0.45rem;font-size:0.78rem;">
+            <div id="aiGoalsList" class="evo-pillars-grid"></div>
+            <div class="inline-form-bar">
+              <input type="text" id="newGoalTitleInput" class="ticket-input inline-input-wide" placeholder="Nova meta (ex: Lucro Trimestral)">
+              <input type="number" id="newGoalTargetInput" class="ticket-input inline-input-sm" placeholder="Alvo (ex: 500)" min="1" step="10">
+              <select id="newGoalUnitSelect" class="ticket-input inline-input-xs">
                 <option value="USD">USD</option>
                 <option value="BRL">BRL</option>
                 <option value="%">%</option>
                 <option value="ciclos">ciclos</option>
               </select>
-              <button type="button" class="btn btn-secondary" id="btnAddCustomGoal" style="height:30px;font-size:0.75rem;padding:0 0.65rem;">➕ Adicionar Nova Meta</button>
+              <button type="button" class="btn btn-secondary" id="btnAddCustomGoal">➕ Adicionar Nova Meta</button>
             </div>
           </div>
 
@@ -400,7 +400,7 @@
                 <h3>💰 Gestão de Micro-Caixa — Escada Infinita de Dobra (R$ 200 → 2× → 4× → 8×)</h3>
                 <span class="ticket-sub" id="microBankrollTip">Juros compostos sem teto: ao bater cada meta, avança automaticamente para o próximo ciclo blindando 90% do lucro conquistado</span>
               </div>
-              <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <div class="card-header-actions">
                 <span class="xtb-tag" id="microStageBadge">Ciclo #1 • Fase 1</span>
                 <span class="badge badge-subtle" id="microProgressBadge">0% p/ 2×</span>
               </div>
@@ -426,31 +426,31 @@
             <div class="kpi-progress-bar" style="margin-bottom:0.75rem;">
               <div class="kpi-progress-fill" id="microProgressBar" style="width:0%;"></div>
             </div>
-            <div style="display:flex;align-items:center;gap:0.65rem;flex-wrap:wrap;">
-              <label style="display:flex;align-items:center;gap:0.35rem;font-size:0.78rem;">
+            <div class="inline-form-bar no-divider">
+              <label class="inline-field-group">
                 <span>Capital (R$)</span>
-                <input type="number" id="microInitialBrlInput" class="ticket-input" value="200" min="50" step="10" style="width:90px;padding:0.25rem 0.45rem;">
+                <input type="number" id="microInitialBrlInput" class="ticket-input inline-input-xs" value="200" min="50" step="10">
               </label>
-              <label style="display:flex;align-items:center;gap:0.35rem;font-size:0.78rem;">
+              <label class="inline-field-group">
                 <span>Meta / Ciclo</span>
-                <select id="microTargetMultSelect" class="ticket-input" style="padding:0.25rem 0.45rem;">
+                <select id="microTargetMultSelect" class="ticket-input">
                   <option value="1.5">1.5× (+50%)</option>
                   <option value="2" selected>2.0× (Dobrar)</option>
                   <option value="3">3.0× (Triplicar)</option>
                 </select>
               </label>
-              <label style="display:flex;align-items:center;gap:0.35rem;font-size:0.78rem;">
+              <label class="inline-field-group">
                 <span>Tipo de Conta Exness</span>
-                <select id="microAccountTypeSelect" class="ticket-input" style="padding:0.25rem 0.45rem;">
+                <select id="microAccountTypeSelect" class="ticket-input">
                   <option value="cent">Standard Cent (USC — Recomendado p/ R$ 200)</option>
                   <option value="standard">Standard (USD)</option>
                 </select>
               </label>
-              <label style="display:flex;align-items:center;gap:0.35rem;font-size:0.78rem;" title="Ao bater a meta (ex: R$ 400), sobe automaticamente para o próximo ciclo (R$ 800 → R$ 1.600) blindando 90% do lucro">
+              <label class="inline-field-group" title="Ao bater a meta (ex: R$ 400), sobe automaticamente para o próximo ciclo (R$ 800 → R$ 1.600) blindando 90% do lucro">
                 <input type="checkbox" id="microAutoAdvanceCheck" checked>
                 <span>♾️ Auto-Rollover Infinito</span>
               </label>
-              <button type="button" class="btn btn-acc-gold" id="btnSaveMicroBankroll" style="height:32px;font-size:0.76rem;padding:0 0.75rem;">💾 Salvar Plano Micro-Caixa</button>
+              <button type="button" class="btn btn-acc-gold" id="btnSaveMicroBankroll">💾 Salvar Plano Micro-Caixa</button>
             </div>
           </div>
 
@@ -461,13 +461,13 @@
                 <h3>🌐 Central de Conexões, Failover &amp; Auto-Reconexão (8 Elos)</h3>
                 <span class="ticket-sub" id="connHubSubtitle">Monitoramento em paralelo da API, Site Público, Exness MT5, Yahoo Finance, Binance Mirrors, Telegram, Robôs 4h e SQLite</span>
               </div>
-              <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <div class="card-header-actions">
                 <span class="xtb-tag" id="connHubScoreBadge">Saúde: --%</span>
-                <button type="button" class="btn btn-secondary" id="btnProbeConnHub" style="height:30px;font-size:0.75rem;padding:0 0.65rem;">🔄 Sondar Agora</button>
-                <button type="button" class="btn btn-primary" id="btnHealConnHub" style="height:30px;font-size:0.75rem;padding:0 0.65rem;">🔧 Auto-Reconectar</button>
+                <button type="button" class="btn btn-secondary" id="btnProbeConnHub">🔄 Sondar Agora</button>
+                <button type="button" class="btn btn-primary" id="btnHealConnHub">🔧 Auto-Reconectar</button>
               </div>
             </div>
-            <div id="connHubGrid" class="evo-pillars-grid" style="grid-template-columns:repeat(auto-fit,minmax(190px,1fr));"></div>
+            <div id="connHubGrid" class="evo-pillars-grid"></div>
           </div>
 
           <!-- Laboratório de Auto-Análise de Erros & Aprendizado Adaptativo -->
@@ -655,10 +655,10 @@
                 <input type="text" id="tgPublicSiteInput" class="search-input" placeholder="URL do Site Público (opcional, ex: https://seu-site.up.railway.app)" autocomplete="off">
                 <button type="button" class="btn btn-primary" id="btnSaveTelegram">💾 Salvar &amp; Testar</button>
               </div>
-              <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;margin-top:0.45rem;">
-                <button type="button" class="btn btn-secondary" id="btnTgSendConnectivity" style="height:28px;font-size:0.74rem;padding:0 0.6rem;">🌐 Enviar Status API &amp; Site</button>
-                <button type="button" class="btn btn-secondary" id="btnTgSendAiStatus" style="height:28px;font-size:0.74rem;padding:0 0.6rem;">🤖 Enviar Status IA</button>
-                <button type="button" class="btn btn-secondary" id="btnTgSendMarket" style="height:28px;font-size:0.74rem;padding:0 0.6rem;">🌍 Enviar Mercado 4h</button>
+              <div class="tg-quick-actions">
+                <button type="button" class="btn btn-secondary" id="btnTgSendConnectivity">🌐 Enviar Status API &amp; Site</button>
+                <button type="button" class="btn btn-secondary" id="btnTgSendAiStatus">🤖 Enviar Status IA</button>
+                <button type="button" class="btn btn-secondary" id="btnTgSendMarket">🌍 Enviar Mercado 4h</button>
               </div>
               <span class="ticket-sub" id="tgConfigStatus">Central Interativa Telegram: comandos /status, /mercado, /metas, /microcaixa, /servidor, /site, /pendentes, /resumo + alertas automáticos de queda/volta da API e do Site.</span>
             </div>
@@ -668,7 +668,7 @@
                 <thead>
                   <tr>
                     <th>Horário</th>
-                    <th>Ticker xStation 5</th>
+                    <th>Ticker Exness</th>
                     <th>Direção</th>
                     <th>Score IA</th>
                     <th>Entrada</th>
@@ -680,30 +680,30 @@
                   </tr>
                 </thead>
                 <tbody id="xtbCopilotBody">
-                  <tr><td colspan="10" class="empty-cell">Nenhum sinal 1h+ gerado ainda. Clique em "🔎 Rodar Scanner 1h+" quando o mercado global estiver aberto.</td></tr>
+                  <tr><td colspan="10" class="empty-cell">Nenhum sinal 4h+ gerado ainda. Clique em "🔎 Rodar Scanner 4h+" quando o mercado global estiver aberto.</td></tr>
                 </tbody>
               </table>
             </div>
           </div>
 
-          <!-- Centro de Treinamento da IA -->
+          <!-- Centro de Treinamento da IA (ML v2 Quant Stack) -->
           <div class="card">
             <div class="card-header">
               <div>
-                <h3>Centro de Treinamento Profundo da IA (Cripto &amp; Forex/XTB + Macro)</h3>
-                <span class="ticket-sub" id="aiTrainStage">Baixa histórico real para o SQLite local (Ações EUA, Commodities, Índices, Forex e Cripto), compara RF, ExtraTrees, HistGB e Ensemble e promove o campeão</span>
+                <h3>Centro de Treinamento Profundo da IA v2 (Stacking Cronológico • 4h–2d)</h3>
+                <span class="ticket-sub" id="aiTrainStage">Reaproveita o SQLite histórico real (45 features causais), compara Logit v2, HistGB v2 e Chronological Stacking calibrado e promove o campeão</span>
               </div>
-              <div style="display:flex;align-items:center;gap:0.55rem;flex-wrap:wrap;">
-                <select id="aiTrainTimeframe" class="btn btn-secondary" style="height:34px;" title="Timeframe Operacional Swing (somente 4h até 2d)">
+              <div class="card-header-actions inline-form-bar no-divider">
+                <select id="aiTrainTimeframe" class="btn btn-secondary" title="Timeframe Operacional Swing (somente 4h até 2d)">
                   <option value="4h" selected>4h (Swing 4h–2d • Padrão)</option>
                   <option value="1d">1d (Swing 1d–2d)</option>
                 </select>
-                <select id="aiTrainCandles" class="btn btn-secondary" style="height:34px;">
+                <select id="aiTrainCandles" class="btn btn-secondary">
                   <option value="1500">1.500 candles</option>
                   <option value="3000" selected>3.000 candles</option>
                   <option value="5000">5.000 candles</option>
                 </select>
-                <button type="button" class="btn btn-primary" id="btnStartAiTrain" style="height:34px;">🧠 Treinar IA Agora</button>
+                <button type="button" class="btn btn-primary" id="btnStartAiTrain">🧠 Treinar IA Agora</button>
               </div>
             </div>
             <div class="ai-autotrain-bar" id="aiAutoTrainBar">

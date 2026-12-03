@@ -14,12 +14,16 @@ import {
   syncPromoteButtonLabel,
   updateAutoPromotePolicy,
 } from "./accounts.js";
+import { getServerBackoffMs, resetServerBackoff } from "./api.js";
 import { fetchLiveApprovals, pollTelegramApprovalsNow } from "./live_approvals.js";
 import {
   fetchAiErrorLessons,
   fetchAiEvolution,
+  fetchAiGoalsPanel,
   fetchAiTrainSchedule,
+  fetchConnectivityHubPanel,
   fetchMacroIntelligence,
+  fetchMicroBankrollPanel,
   pollAiTrainStatus,
   saveAiTrainScheduleUI,
   startAiTraining,
@@ -133,7 +137,7 @@ async function onSymbolChange(newSym) {
 }
 
 async function onTimeframeChange(newTf) {
-  state.activeTimeframe = newTf || "1h";
+  state.activeTimeframe = newTf || "4h";
   const trainTf = document.getElementById("aiTrainTimeframe");
   if (trainTf && Array.from(trainTf.options).some((o) => o.value === state.activeTimeframe)) {
     trainTf.value = state.activeTimeframe;
@@ -181,6 +185,9 @@ function switchView(viewName) {
     fetchLiveApprovals();
     fetchMacroIntelligence(false);
     fetchAiEvolution();
+    fetchAiGoalsPanel();
+    fetchMicroBankrollPanel();
+    fetchConnectivityHubPanel(false);
     fetchAiErrorLessons();
     fetchXtbCopilotSignals();
     fetchAiPerformanceAndWelcome();
@@ -206,6 +213,10 @@ function bindUIEvents() {
     if (el) el.addEventListener(evt, handler);
   };
 
+  on("btnRetryServerNow", "click", async () => {
+    resetServerBackoff();
+    await pollDashboardData();
+  });
   on("btnMobileMenu", "click", toggleMobileSidebar);
   on("sidebarBackdrop", "click", closeMobileSidebar);
   on("btnSwitchDemo", "click", () => switchAccount("demo"));
@@ -444,7 +455,9 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   fetchInitialData(syncActiveAssetUI);
-  fetchFinanceOverview(false);
+  if (state.activeView === "finance") {
+    fetchFinanceOverview(false);
+  }
   fetchAiTrainSchedule();
   connectLiveMarketStream();
 
@@ -453,26 +466,45 @@ document.addEventListener("DOMContentLoaded", () => {
     switchAccount(acc, { pushUrl: false, refresh: true });
   });
 
+  // Polling adaptativo com backoff automático para PCs e servidores remotos
   let pollTick = 0;
-  state.pollingInterval = setInterval(() => {
-    if (document.hidden) return;
-    pollTick += 1;
-    pollDashboardData();
-    if (state.activeView === "finance") fetchFinanceOverview(false);
-    if (state.activeView === "ai" && pollTick % 5 === 0) pollAiTrainStatus();
-  }, 3000);
+  const scheduleNextPoll = () => {
+    const delayMs = getServerBackoffMs(5000);
+    state.pollingInterval = setTimeout(async () => {
+      if (!document.hidden) {
+        pollTick += 1;
+        await pollDashboardData();
+        if (state.activeView === "finance" && pollTick % 2 === 0) fetchFinanceOverview(false);
+        if (state.activeView === "ai" && pollTick % 3 === 0) pollAiTrainStatus();
+      }
+      scheduleNextPoll();
+    }, delayMs);
+  };
+  scheduleNextPoll();
+
   updateCandleCountdown();
   state.countdownInterval = setInterval(() => {
-    if (!document.hidden) updateCandleCountdown();
+    if (!document.hidden && state.activeView === "terminal") updateCandleCountdown();
   }, 1000);
 
-  window.addEventListener("resize", resizeChart);
+  let resizeDebounceTimer = null;
+  window.addEventListener("resize", () => {
+    if (resizeDebounceTimer) clearTimeout(resizeDebounceTimer);
+    resizeDebounceTimer = setTimeout(resizeChart, 120);
+  });
+  window.addEventListener("online", () => {
+    resetServerBackoff();
+    pollDashboardData();
+  });
   window.addEventListener("beforeunload", () => {
-    if (state.pollingInterval) clearInterval(state.pollingInterval);
+    if (state.pollingInterval) clearTimeout(state.pollingInterval);
     if (state.countdownInterval) clearInterval(state.countdownInterval);
     disconnectLiveMarketStream();
   });
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) pollDashboardData();
+    if (!document.hidden) {
+      updateCandleCountdown();
+      pollDashboardData();
+    }
   });
 });
