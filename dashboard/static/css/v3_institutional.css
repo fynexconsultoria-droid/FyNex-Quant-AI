@@ -53,9 +53,9 @@ main.dashboard-container,
 
 .card,
 .card-header,
-.card-header > div,
+.card-header>div,
 .view-header,
-.view-header > div,
+.view-header>div,
 .evo-pillar,
 .kpi-card,
 .market-metric,
@@ -91,22 +91,26 @@ main.dashboard-container,
   width: 6px;
   height: 6px;
 }
+
 *::-webkit-scrollbar-track,
 ::-webkit-scrollbar-track,
 .sidebar::-webkit-scrollbar-track {
   background: #08090c;
 }
+
 *::-webkit-scrollbar-thumb,
 ::-webkit-scrollbar-thumb,
 .sidebar::-webkit-scrollbar-thumb {
   background: #1c202b;
   border-radius: 999px;
 }
+
 *::-webkit-scrollbar-thumb:hover,
 ::-webkit-scrollbar-thumb:hover,
 .sidebar::-webkit-scrollbar-thumb:hover {
   background: #2c3344;
 }
+
 *::-webkit-scrollbar-corner,
 ::-webkit-scrollbar-corner,
 .sidebar::-webkit-scrollbar-corner {
@@ -114,6 +118,7 @@ main.dashboard-container,
 }
 
 @supports (-moz-appearance: none) {
+
   html,
   body,
   .sidebar {
@@ -180,12 +185,14 @@ body[data-account="live"] .brand-logo {
 
 .brand-name .highlight {
   background: linear-gradient(135deg, var(--accent-mint), #5eead4);
+  background-clip: text;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
 }
 
 body[data-account="live"] .brand-name .highlight {
   background: linear-gradient(135deg, #fde047, #eab308);
+  background-clip: text;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
 }
@@ -1326,7 +1333,7 @@ body[data-account="demo"] .topbar {
 }
 
 /* Performance em cards fora da dobra (preservando charts e canvas) */
-.view-section > .card:not(.chart-card):not(.finance-hero-card):not(.watchlist-card) {
+.view-section>.card:not(.chart-card):not(.finance-hero-card):not(.watchlist-card) {
   content-visibility: auto;
   contain-intrinsic-size: auto 240px;
 }
@@ -1370,6 +1377,7 @@ button:focus-visible {
 }
 
 @media (max-width: 1180px) {
+
   .copilot-tg-grid,
   .copilot-wa-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1711,6 +1719,7 @@ button:focus-visible {
 
   .acc-banner-desc {
     display: -webkit-box;
+    line-clamp: 2;
     -webkit-line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
@@ -1734,6 +1743,7 @@ button:focus-visible {
   }
 
   .acc-banner-desc {
+    line-clamp: 3;
     -webkit-line-clamp: 3;
   }
 
@@ -1750,6 +1760,7 @@ button:focus-visible {
 }
 
 @media (max-width: 440px) {
+
   .ticker-latency,
   .asset-category-pill {
     display: none;
@@ -1864,6 +1875,7 @@ button:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
+
   *,
   *::before,
   *::after {

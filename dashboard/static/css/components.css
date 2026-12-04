@@ -231,6 +231,7 @@ input:focus-visible {
 
 .view-header h2 {
   background: linear-gradient(90deg, #ffffff 0%, #cbd5e1 100%);
+  background-clip: text;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
 }

@@ -104,13 +104,13 @@ def query_status_metrics(
             ).fetchone()
             if t_row and t_row["total_trades"]:
                 tot = t_row["total_trades"]
-                w = t_row["wins"] or 0
-                l = t_row["losses"] or 0
+                wins = t_row["wins"] or 0
+                losses = t_row["losses"] or 0
                 trade_stats = {
                     "total_trades": tot,
-                    "wins": w,
-                    "losses": l,
-                    "win_rate": (w / tot * 100.0) if tot > 0 else 0.0,
+                    "wins": wins,
+                    "losses": losses,
+                    "win_rate": (wins / tot * 100.0) if tot > 0 else 0.0,
                     "total_pnl_pct": t_row["total_pnl_pct"] or 0.0,
                     "total_pnl_usd": t_row["total_pnl_usd"] or 0.0,
                 }

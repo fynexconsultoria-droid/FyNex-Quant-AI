@@ -835,7 +835,7 @@ def main() -> None:
         print("[1/2] Modo offline: usando candles existentes no SQLite.")
 
     df = db.get_recent_candles(args.symbol, args.timeframe, limit=max(args.candles, 2000))
-    print(f"[2/2] Treinando e comparando arquiteturas (RF vs ExtraTrees vs HistGradientBoosting vs Ensemble)...")
+    print("[2/2] Treinando e comparando arquiteturas ML v2 (Logit v2 vs HistGB v2 vs Chronological Stacking)...")
 
     summary = train_and_select_best_model(df, symbol=args.symbol, timeframe=args.timeframe, db_path=args.db_path)
 

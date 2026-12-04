@@ -172,7 +172,7 @@ def fetch_forex_quote(symbol: str, ttl_seconds: float = 15.0) -> Dict[str, Any]:
     quote_block = raw_quotes[0] if (raw_quotes and isinstance(raw_quotes[0], dict)) else {}
     closes = [c for c in (quote_block.get("close") or []) if c is not None]
     highs = [h for h in (quote_block.get("high") or []) if h is not None]
-    lows = [l for l in (quote_block.get("low") or []) if l is not None]
+    lows = [lo for lo in (quote_block.get("low") or []) if lo is not None]
     vols = [v for v in (quote_block.get("volume") or []) if v is not None]
 
     scale = float(info.get("price_scale", 1.0) or 1.0)
@@ -257,14 +257,14 @@ def fetch_forex_candles(
         ts = timestamps[i]
         if ts is None:
             continue
-        o, h, l, c = opens[i], highs[i], lows[i], closes[i]
-        if o is None or h is None or l is None or c is None:
+        o, h, lo, c = opens[i], highs[i], lows[i], closes[i]
+        if o is None or h is None or lo is None or c is None:
             continue
         t_int = int(ts)
         if t_int in seen_times:
             continue
         seen_times.add(t_int)
-        o_f, h_f, l_f, c_f = float(o) * scale, float(h) * scale, float(l) * scale, float(c) * scale
+        o_f, h_f, l_f, c_f = float(o) * scale, float(h) * scale, float(lo) * scale, float(c) * scale
         if not (c_f > 0 and h_f >= l_f):
             continue
         v = float(volumes[i]) if i < len(volumes) and volumes[i] is not None else 0.0
@@ -341,10 +341,10 @@ def fetch_forex_history(
         t_int = int(ts)
         if t_int in seen_times or (t_int + tf_sec) > now_sec:
             continue
-        o, h, l, c = opens[i], highs[i], lows[i], closes[i]
-        if o is None or h is None or l is None or c is None:
+        o, h, lo, c = opens[i], highs[i], lows[i], closes[i]
+        if o is None or h is None or lo is None or c is None:
             continue
-        o_f, h_f, l_f, c_f = float(o) * scale, float(h) * scale, float(l) * scale, float(c) * scale
+        o_f, h_f, l_f, c_f = float(o) * scale, float(h) * scale, float(lo) * scale, float(c) * scale
         if not (c_f > 0 and h_f >= l_f):
             continue
         seen_times.add(t_int)

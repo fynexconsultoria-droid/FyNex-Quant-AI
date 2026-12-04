@@ -39,7 +39,7 @@ class CandlesRepoMixin:
         spread_iter = work_df["spread"] if has_spread else [0.0] * len(work_df)
 
         rows = []
-        for ts_raw, o, h, l, c, v, sp in zip(
+        for ts_raw, o, h, lo, c, v, sp in zip(
             work_df["timestamp"],
             work_df["open"],
             work_df["high"],
@@ -49,7 +49,7 @@ class CandlesRepoMixin:
             spread_iter,
         ):
             try:
-                o_f, h_f, l_f, c_f, v_f = float(o), float(h), float(l), float(c), float(v)
+                o_f, h_f, l_f, c_f, v_f = float(o), float(h), float(lo), float(c), float(v)
             except (TypeError, ValueError):
                 continue
             try:

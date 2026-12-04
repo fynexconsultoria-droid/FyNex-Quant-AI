@@ -85,6 +85,7 @@ body {
 
 .brand-name .highlight {
   background: linear-gradient(135deg, var(--accent-cyan), var(--accent-purple));
+  background-clip: text;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
 }
