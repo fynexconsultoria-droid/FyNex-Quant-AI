@@ -7,5 +7,5 @@
 @import url("/static/css/components.css");
 @import url("/static/css/view_finance.css");
 @import url("/static/css/view_accounts.css");
-@import url("/static/css/layout.css");
-@import url("/static/css/v3_institutional.css");
+@import url("/static/css/layout.css?v=4");
+@import url("/static/css/v3_institutional.css?v=4");

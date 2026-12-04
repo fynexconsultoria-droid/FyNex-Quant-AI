@@ -47,7 +47,6 @@ body {
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 
 .sidebar-brand {
@@ -434,7 +433,6 @@ body {
   gap: 0.52rem;
   padding: 0.88rem 0.95rem;
   overflow-y: auto;
-  scrollbar-width: thin;
 }
 
 .xtb-live-notice {
