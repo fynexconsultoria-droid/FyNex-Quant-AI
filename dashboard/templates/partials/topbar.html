@@ -63,28 +63,20 @@
               <option value="VIX/USD">VIX/USD (Volatilidade VIX)</option>
             </optgroup>
           </select>
-          <span class="asset-category-pill crypto" id="activeCategoryPill">CRIPTO</span>
+          <span class="asset-category-pill crypto topbar-meta-hidden" id="activeCategoryPill">CRIPTO</span>
           <span class="ticker-price" id="tickerPrice">$0.00</span>
           <span class="ticker-change" id="tickerChange24h">--%</span>
-          <span class="ticker-badge" id="tickerBadge">Live • Exness</span>
-          <span class="ticker-latency" id="tickerLatency" title="Latência API">-- ms</span>
+          <span class="ticker-badge topbar-meta-hidden" id="tickerBadge">Live • Exness</span>
+          <span class="ticker-latency topbar-meta-hidden" id="tickerLatency" title="Latência API">-- ms</span>
         </div>
 
         <div class="topbar-actions">
-          <button type="button" class="cmd-trigger-btn" id="btnOpenCmdPalette" title="Abrir Busca Rápida de Ativos e Telas (Ctrl+K)">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
-              <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
-            </svg>
-            <span class="cmd-trigger-label">Ir para...</span>
-            <span class="cmd-trigger-kbd">Ctrl K</span>
-          </button>
-
-          <select id="timeframeSelect" class="btn btn-secondary" title="Selecionar Tempo Gráfico Operacional (somente 4h até 2d)">
-            <option value="4h" selected>4h (Swing)</option>
-            <option value="1d">1d (Swing 2d)</option>
+          <select id="timeframeSelect" class="btn btn-secondary topbar-tf-select" title="Tempo Gráfico Operacional (4h até 2d)">
+            <option value="4h" selected>4h</option>
+            <option value="1d">1d</option>
           </select>
 
-          <button type="button" class="btn btn-binance" id="btnOpenBinance" title="Conectar Corretora Internacional (MetaTrader 5 — Forex, Cripto, Ouro e Índices)">
+          <button type="button" class="btn btn-binance" id="btnOpenBinance" title="Conectar Corretora Internacional (MetaTrader 5 — Exness)">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/>
             </svg>
@@ -92,7 +84,7 @@
             <span class="binance-badge-dot" id="binanceBadgeDot"></span>
           </button>
 
-          <div class="bot-status-pill" id="botStatusPill">
+          <div class="bot-status-pill" id="botStatusPill" title="Status do Robô IA">
             <span class="status-dot" id="statusDot"></span>
             <span class="status-label" id="statusLabel">Conectando...</span>
           </div>
@@ -102,7 +94,13 @@
             <span id="btnBotText">Iniciar Robô</span>
           </button>
 
-          <button type="button" class="btn btn-secondary" id="btnRefreshDashboard" title="Atualizar Dados">
+          <button type="button" class="btn btn-secondary btn-icon-only" id="btnOpenCmdPalette" aria-label="Busca rápida (Ctrl+K)" title="Busca Rápida de Ativos e Telas (Ctrl+K)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
+            </svg>
+          </button>
+
+          <button type="button" class="btn btn-secondary btn-icon-only" id="btnRefreshDashboard" aria-label="Atualizar dados" title="Atualizar Dados">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M23 4v6h-6M1 20v-6h6M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
             </svg>

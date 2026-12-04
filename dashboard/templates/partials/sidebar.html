@@ -15,18 +15,13 @@
           </div>
           <div class="brand-text">
             <span class="brand-name">FyNex <span class="highlight">QUANT</span></span>
-            <span class="brand-subtitle">Institutional Desk</span>
+            <span class="brand-subtitle">Trading Desk</span>
           </div>
         </div>
-        <span class="brand-version-chip">v3</span>
       </div>
 
-      <!-- Seletor de Conta Estilo Prime Brokerage (Demo vs Conta Real) -->
+      <!-- Seletor de Conta (Demo vs Conta Real) -->
       <div class="account-switcher-card" id="accountSwitcherCard" role="region" aria-label="Divisão de Contas">
-        <div class="account-switcher-header">
-          <span>CONTA ATIVA</span>
-          <span class="dim">DEMO / REAL</span>
-        </div>
         <div class="account-switcher-tabs">
           <button type="button" class="acc-switch-btn demo active" id="btnSwitchDemo" title="Abrir Conta Demo / Laboratório de Treinamento da IA (/demo)">
             <span class="acc-switch-top">
@@ -34,7 +29,6 @@
               <span class="acc-mini-dot demo" id="accDotDemo"></span>
             </span>
             <span class="acc-switch-bal" id="accBalDemo">$1,000.00</span>
-            <span class="acc-switch-sub">Treino IA v2</span>
           </button>
           <button type="button" class="acc-switch-btn live" id="btnSwitchLive" title="Abrir Conta Real — Dinheiro Real Exness MT5 (/live)">
             <span class="acc-switch-top">
@@ -42,7 +36,6 @@
               <span class="acc-mini-dot live" id="accDotLive"></span>
             </span>
             <span class="acc-switch-bal" id="accBalLive">Sem chaves</span>
-            <span class="acc-switch-sub">Exness MT5</span>
           </button>
         </div>
         <div class="parallel-bots-strip" title="Os robôs Demo e Real podem operar em paralelo de forma isolada">
@@ -53,39 +46,36 @@
 
       <nav class="sidebar-nav" aria-label="Áreas do Terminal">
         <div class="nav-group-label">Operações</div>
-        <button type="button" class="nav-item active" data-view="terminal" title="Terminal Ao Vivo (Atalho: 1)">
+        <button type="button" class="nav-item active" data-view="terminal" title="Terminal Ao Vivo (Tecla 1)">
           <span class="nav-icon" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <path d="M3 3v18h18"/><path d="M7 14v3"/><path d="M12 9v8"/><path d="M17 5v12"/>
             </svg>
           </span>
-          <span class="nav-label">Terminal Ao Vivo</span>
+          <span class="nav-label">Terminal</span>
           <span class="nav-pill" id="navOpenPosBadge">0</span>
-          <span class="nav-kbd">1</span>
         </button>
 
-        <button type="button" class="nav-item" data-view="ai" title="Robô IA, Metas & Conexões (Atalho: 2)">
+        <button type="button" class="nav-item" data-view="ai" title="Robô IA, Metas & Conexões (Tecla 2)">
           <span class="nav-icon" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <rect x="4" y="4" width="16" height="16" rx="3"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/>
             </svg>
           </span>
           <span class="nav-label">Robô IA &amp; Sinais</span>
-          <span class="nav-kbd">2</span>
         </button>
 
-        <button type="button" class="nav-item" data-view="portfolio" title="Portfólio & Mesa Multi-Ativos (Atalho: 3)">
+        <button type="button" class="nav-item" data-view="portfolio" title="Portfólio & Mesa Multi-Ativos (Tecla 3)">
           <span class="nav-icon" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <rect x="2" y="7" width="20" height="14" rx="2"/><path d="M16 7V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v2"/><path d="M2 12h20"/>
             </svg>
           </span>
-          <span class="nav-label">Portfólio &amp; Mesa</span>
-          <span class="nav-kbd">3</span>
+          <span class="nav-label">Portfólio</span>
         </button>
 
-        <div class="nav-group-label">Inteligência</div>
-        <button type="button" class="nav-item" data-view="finance" title="Central Financeira & Analytics (Atalho: 4)">
+        <div class="nav-group-label">Análise</div>
+        <button type="button" class="nav-item" data-view="finance" title="Central Financeira & Analytics (Tecla 4)">
           <span class="nav-icon" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <path d="M3 17l6-6 4 4 8-8"/><path d="M17 7h4v4"/>
@@ -93,53 +83,41 @@
           </span>
           <span class="nav-label">Financeiro</span>
           <span class="nav-pill" id="navFinancePnlBadge">$0</span>
-          <span class="nav-kbd">4</span>
         </button>
 
-        <button type="button" class="nav-item" data-view="news" title="Notícias & Radar Global (Atalho: 5)">
+        <button type="button" class="nav-item" data-view="news" title="Notícias & Radar Global (Tecla 5)">
           <span class="nav-icon" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8"/><path d="M11.5 3a17 17 0 0 0 0 18M12.5 3a17 17 0 0 1 0 18"/>
             </svg>
           </span>
-          <span class="nav-label">Notícias Ao Vivo</span>
+          <span class="nav-label">Notícias</span>
           <span class="nav-pill live-pill" id="navNewsBadge">LIVE</span>
-          <span class="nav-kbd">5</span>
         </button>
 
-        <div class="nav-group-label">Infraestrutura</div>
-        <button type="button" class="nav-item" data-view="system" title="Console, Logs & APIs (Atalho: 6)">
+        <button type="button" class="nav-item" data-view="system" title="Console, Logs & APIs (Tecla 6)">
           <span class="nav-icon" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
               <polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>
             </svg>
           </span>
           <span class="nav-label">Console &amp; APIs</span>
-          <span class="nav-kbd">6</span>
         </button>
       </nav>
 
-      <!-- Barra de Evolução Contínua da IA -->
-      <div class="sidebar-evo-box" id="sidebarEvoBox" title="Evolução automática contínua nas contas Demo e Real — clique para ver detalhes">
+      <!-- Resumo Compacto da IA e Patrimônio -->
+      <div class="sidebar-evo-box" id="sidebarEvoBox" title="Evolução automática contínua — clique para abrir Robô IA">
         <div class="sidebar-acc-header">
-          <span>EVOLUÇÃO IA</span>
+          <span id="sideEvoLevel">IA • Nível 1</span>
           <span class="mono-val accent-cyan" id="sideEvoPct">0%</span>
         </div>
         <div class="evo-progress-track">
           <div class="evo-progress-fill" id="sideEvoBar" style="width: 10%;"></div>
         </div>
-        <div class="sidebar-evo-meta">
-          <span id="sideEvoLevel">Nível 1</span>
-          <span class="dim" id="sideEvoStatus">Sincronizada</span>
-        </div>
+        <span class="topbar-meta-hidden" id="sideEvoStatus">Sincronizada</span>
       </div>
 
-      <!-- Resumo Rápido da Mesa Multi-Ativos -->
       <div class="sidebar-account-box">
-        <div class="sidebar-acc-header">
-          <span>MESA MULTI-ATIVOS</span>
-          <span class="xtb-tag">EXNESS / SIM</span>
-        </div>
         <div class="sidebar-acc-row">
           <span class="dim">Equity</span>
           <strong class="mono-val" id="sideXtbEquity">$10,000.00</strong>
@@ -148,10 +126,7 @@
           <span class="dim">PnL Aberto</span>
           <strong class="mono-val" id="sideXtbFloating">$0.00</strong>
         </div>
-        <div class="sidebar-acc-row">
-          <span class="dim">Margem Livre</span>
-          <span class="mono-val dim" id="sideXtbFreeMargin">$10,000.00</span>
-        </div>
+        <span class="topbar-meta-hidden" id="sideXtbFreeMargin">$10,000.00</span>
       </div>
     </aside>
 
