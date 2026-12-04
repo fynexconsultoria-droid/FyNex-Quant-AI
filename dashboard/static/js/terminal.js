@@ -175,20 +175,25 @@ export async function fetchStatus() {
     state.isBotOnline = data.bot_online;
     const dot = document.getElementById("statusDot");
     const label = document.getElementById("statusLabel");
+    const statusPill = document.getElementById("botStatusPill");
     const btn = document.getElementById("btnToggleBot");
     const btnText = document.getElementById("btnBotText");
     const btnIcon = document.getElementById("btnBotIcon");
     const accLabel = acc === "live" ? "REAL" : "Demo";
 
     if (state.isBotOnline) {
+      const fullStatus = `${accLabel} Online (PID ${data.bot_pid} • ${data.bot_active_timeframe || state.activeTimeframe})`;
       if (dot) dot.className = "status-dot online";
-      if (label) label.textContent = `${accLabel} Online (PID ${data.bot_pid} • ${data.bot_active_timeframe || state.activeTimeframe})`;
+      if (label) label.textContent = fullStatus;
+      if (statusPill) statusPill.title = fullStatus;
       if (btn) btn.className = "btn btn-danger";
       if (btnText) btnText.textContent = `Parar Robô ${accLabel}`;
       if (btnIcon) btnIcon.textContent = "⏹";
     } else {
+      const fullStatus = `${accLabel} Offline`;
       if (dot) dot.className = "status-dot offline";
-      if (label) label.textContent = `${accLabel} Offline`;
+      if (label) label.textContent = fullStatus;
+      if (statusPill) statusPill.title = fullStatus;
       if (btn) btn.className = acc === "live" ? "btn btn-acc-live" : "btn btn-primary";
       if (btnText) btnText.textContent = acc === "live" ? "Iniciar Robô REAL" : "Iniciar Robô Demo";
       if (btnIcon) btnIcon.textContent = acc === "live" ? "💎" : "▶";

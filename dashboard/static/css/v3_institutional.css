@@ -1782,22 +1782,47 @@ button:focus-visible {
 }
 
 .topbar {
-  gap: 1rem;
-  padding: 0.5rem 1.3rem;
+  min-height: 52px;
+  gap: 1.15rem;
+  padding: 0.45rem 1.35rem;
 }
 
 .ticker-box {
-  gap: 0.65rem;
-  padding: 0.28rem 0.72rem;
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  gap: 0.72rem;
+  padding: 0;
+}
+
+.ticker-symbol-select {
+  background: #131720;
+  border: 1px solid var(--border-subtle);
+  border-radius: 7px;
+  height: 32px;
+  padding: 0 0.58rem;
+}
+
+.ticker-symbol-select:hover {
+  border-color: var(--border-strong);
 }
 
 .topbar-actions {
   gap: 0.55rem;
 }
 
+.bot-status-pill.bot-status-compact {
+  width: 30px;
+  height: 32px;
+  padding: 0;
+  justify-content: center;
+  background: transparent;
+  border: none;
+}
+
 .topbar-tf-select {
-  min-width: 58px;
-  padding: 0 0.52rem;
+  min-width: 54px;
+  padding: 0 0.5rem;
   text-align: center;
 }
 
