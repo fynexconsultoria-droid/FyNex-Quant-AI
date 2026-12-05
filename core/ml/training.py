@@ -41,6 +41,7 @@ from core.ml.calibration import (
     IsotonicCalibratedModel,
     PlattCalibratedModel,
     compute_equity_curve_stats,
+    deduplicate_signal_mask,
     optimize_confidence_threshold,
 )
 from core.ml.labeling import compute_sample_uniqueness_weights
@@ -178,6 +179,14 @@ class ChronologicalStackingModel:
         self.meta_weights_: np.ndarray = np.array([0.35, 0.25, 0.25, 0.15], dtype=float)
         self.model_order_: List[str] = ["hgb", "rf", "et", "logit"]
         self.classes_ = np.asarray([0, 1])
+
+    @property
+    def feature_names_in_(self):
+        for name in self.model_order_:
+            m = self.base_models_.get(name)
+            if m is not None and hasattr(m, "feature_names_in_"):
+                return m.feature_names_in_
+        return None
 
     @staticmethod
     def _to_logit(p: np.ndarray) -> np.ndarray:
@@ -412,39 +421,61 @@ def _fit_calibrated_pipeline(
                 if 1 in classes:
                     p_cal_raw = pre_model.predict_proba(X_fit.iloc[cal_split:])[:, classes.index(1)]
                     y_cal_arr = y_cal.to_numpy(dtype=int)
-                    raw_brier = float(brier_score_loss(y_cal_arr, np.clip(p_cal_raw, 0.0, 1.0)))
 
-                    best_cal_model: Optional[Any] = None
+                    # P1-08: Sub-split cronológico 70/30 dentro da janela de calibração para escolher
+                    # raw vs Platt vs Isotonic ESTRITAMENTE fora da amostra (evita overfitting do Isotonic).
+                    n_cal = len(y_cal_arr)
+                    sub_split = int(n_cal * 0.70)
+                    use_oos_sub = (
+                        n_cal >= 60
+                        and len(np.unique(y_cal_arr[:sub_split])) >= 2
+                        and len(np.unique(y_cal_arr[sub_split:])) >= 2
+                    )
+                    p_fit_cal = p_cal_raw[:sub_split] if use_oos_sub else p_cal_raw
+                    y_fit_cal = y_cal_arr[:sub_split] if use_oos_sub else y_cal_arr
+                    p_ev_cal = p_cal_raw[sub_split:] if use_oos_sub else p_cal_raw
+                    y_ev_cal = y_cal_arr[sub_split:] if use_oos_sub else y_cal_arr
+
+                    raw_brier = float(brier_score_loss(y_ev_cal, np.clip(p_ev_cal, 0.0, 1.0)))
+                    best_cal_kind = "none"
                     best_cal_brier = raw_brier + 0.008
 
                     # 1. Candidato Platt (sigmoide paramétrica com trava estrita de inclinação positiva)
-                    platt = LogisticRegression(C=1.0, solver="lbfgs", max_iter=200)
-                    platt.fit(PlattCalibratedModel._to_logit(p_cal_raw), y_cal_arr)
-                    slope = float(platt.coef_[0][0]) if getattr(platt, "coef_", None) is not None else 0.0
+                    platt_eval = LogisticRegression(C=1.0, solver="lbfgs", max_iter=200)
+                    platt_eval.fit(PlattCalibratedModel._to_logit(p_fit_cal), y_fit_cal)
+                    slope = float(platt_eval.coef_[0][0]) if getattr(platt_eval, "coef_", None) is not None else 0.0
                     if slope >= 0.15:
-                        p_platt = platt.predict_proba(PlattCalibratedModel._to_logit(p_cal_raw))[:, list(platt.classes_).index(1)]
-                        platt_brier = float(brier_score_loss(y_cal_arr, p_platt))
+                        p_platt_ev = platt_eval.predict_proba(PlattCalibratedModel._to_logit(p_ev_cal))[:, list(platt_eval.classes_).index(1)]
+                        platt_brier = float(brier_score_loss(y_ev_cal, p_platt_ev))
                         if platt_brier <= best_cal_brier:
                             best_cal_brier = platt_brier
-                            best_cal_model = PlattCalibratedModel(base_estimator=base_full, calibrator=platt)
+                            best_cal_kind = "platt"
 
-                    # 2. Candidato Isotonic monotônico (v2, somente quando há >= 160 amostras e melhora real em Brier E Log-Loss)
-                    if len(y_cal_arr) >= 160 and slope >= 0.25:
+                    # 2. Candidato Isotonic monotônico (somente com sub-split OOS >= 160 amostras e melhora real OOS)
+                    if use_oos_sub and n_cal >= 160 and slope >= 0.25:
                         try:
-                            iso = IsotonicRegression(y_min=0.02, y_max=0.95, out_of_bounds="clip", increasing=True)
-                            iso.fit(np.clip(p_cal_raw, 1e-6, 1.0 - 1e-6), y_cal_arr)
-                            p_iso = np.clip(iso.predict(np.clip(p_cal_raw, 1e-6, 1.0 - 1e-6)), 1e-4, 1.0 - 1e-4)
-                            iso_brier = float(brier_score_loss(y_cal_arr, p_iso))
-                            raw_ll = float(log_loss(y_cal_arr, np.column_stack([1.0 - np.clip(p_cal_raw, 1e-5, 1.0 - 1e-5), np.clip(p_cal_raw, 1e-5, 1.0 - 1e-5)]), labels=[0, 1]))
-                            iso_ll = float(log_loss(y_cal_arr, np.column_stack([1.0 - p_iso, p_iso]), labels=[0, 1]))
+                            iso_eval = IsotonicRegression(y_min=0.02, y_max=0.95, out_of_bounds="clip", increasing=True)
+                            iso_eval.fit(np.clip(p_fit_cal, 1e-6, 1.0 - 1e-6), y_fit_cal)
+                            p_iso_ev = np.clip(iso_eval.predict(np.clip(p_ev_cal, 1e-6, 1.0 - 1e-6)), 1e-4, 1.0 - 1e-4)
+                            iso_brier = float(brier_score_loss(y_ev_cal, p_iso_ev))
+                            raw_ll = float(log_loss(y_ev_cal, np.column_stack([1.0 - np.clip(p_ev_cal, 1e-5, 1.0 - 1e-5), np.clip(p_ev_cal, 1e-5, 1.0 - 1e-5)]), labels=[0, 1]))
+                            iso_ll = float(log_loss(y_ev_cal, np.column_stack([1.0 - p_iso_ev, p_iso_ev]), labels=[0, 1]))
                             if (iso_brier + 0.004 < best_cal_brier) and (iso_ll < raw_ll):
                                 best_cal_brier = iso_brier
-                                best_cal_model = IsotonicCalibratedModel(base_estimator=base_full, calibrator=iso)
+                                best_cal_kind = "isotonic"
                         except Exception:
                             pass
 
-                    if best_cal_model is not None:
-                        return best_cal_model
+                    # Reajusta o calibrador vencedor em toda a janela de calibração OOF
+                    if best_cal_kind == "platt":
+                        platt_final = LogisticRegression(C=1.0, solver="lbfgs", max_iter=200)
+                        platt_final.fit(PlattCalibratedModel._to_logit(p_cal_raw), y_cal_arr)
+                        if float(platt_final.coef_[0][0]) >= 0.15:
+                            return PlattCalibratedModel(base_estimator=base_full, calibrator=platt_final)
+                    elif best_cal_kind == "isotonic":
+                        iso_final = IsotonicRegression(y_min=0.02, y_max=0.95, out_of_bounds="clip", increasing=True)
+                        iso_final.fit(np.clip(p_cal_raw, 1e-6, 1.0 - 1e-6), y_cal_arr)
+                        return IsotonicCalibratedModel(base_estimator=base_full, calibrator=iso_final)
             except Exception as exc:
                 logger.warning(f"⚠️ Calibração híbrida cronológica falhou ({exc}); usando estimador base.")
     return base_full
@@ -459,8 +490,10 @@ def _compute_validation_metrics(
     confidence_threshold: float = 0.55,
     fee_pct: float = PAPER_FEE_PCT,
     slippage_pct: float = PAPER_SLIPPAGE_PCT,
+    barrier_rets: Optional[np.ndarray] = None,
+    barrier_bars: Optional[np.ndarray] = None,
 ) -> Dict[str, float]:
-    """Calcula métricas orientadas a lucro e risco (precisão, PF, Expectancy, Sharpe, MaxDD, AUC, Brier, PnL)."""
+    """Calcula métricas orientadas a lucro e risco usando `_barrier_ret` e deduplicação de trades quando disponíveis."""
     y_arr = np.asarray(y_true, dtype=int)
     p_arr = np.asarray(probs_up, dtype=float)
     pred_arr = np.asarray(preds, dtype=int)
@@ -468,7 +501,9 @@ def _compute_validation_metrics(
     acc = float(accuracy_score(y_arr, pred_arr)) if len(y_arr) > 0 else 0.5
     brier = float(brier_score_loss(y_arr, np.clip(p_arr, 0.0, 1.0))) if len(y_arr) > 0 else 0.25
 
-    buy_mask = (pred_arr == 1) & (p_arr >= confidence_threshold)
+    raw_buy_mask = (pred_arr == 1) & (p_arr >= confidence_threshold)
+    has_bars = barrier_bars is not None and len(barrier_bars) == len(y_arr)
+    buy_mask = deduplicate_signal_mask(raw_buy_mask, barrier_bars) if has_bars else raw_buy_mask
     buy_signals = int(buy_mask.sum())
     if buy_signals > 0:
         selected_y = y_arr[buy_mask]
@@ -476,18 +511,27 @@ def _compute_validation_metrics(
         buy_misses = buy_signals - buy_hits
         prec_buy = float(buy_hits / buy_signals)
         roundtrip_cost = 2.0 * (fee_pct + slippage_pct)
-        net_win = (tp_pct - roundtrip_cost) * 100.0
-        net_loss = (sl_pct + roundtrip_cost) * 100.0
-        if net_win >= 0:
-            gross_win = buy_hits * net_win
-            gross_loss = buy_misses * net_loss
+        has_real_rets = barrier_rets is not None and len(barrier_rets) == len(y_arr)
+        if has_real_rets:
+            real_rets_raw = np.asarray(barrier_rets, dtype=float)[buy_mask]
+            trade_rets = (real_rets_raw - roundtrip_cost) * 100.0
+            trade_rets = np.where(np.isfinite(trade_rets), trade_rets, -(sl_pct + roundtrip_cost) * 100.0)
+            gross_win = float(np.sum(trade_rets[trade_rets > 0]))
+            gross_loss = float(abs(np.sum(trade_rets[trade_rets <= 0])))
+            sim_pnl_pct = float(np.sum(trade_rets))
         else:
-            gross_win = 0.0
-            gross_loss = buy_misses * net_loss + buy_hits * abs(net_win)
-        sim_pnl_pct = gross_win - gross_loss
+            net_win = (tp_pct - roundtrip_cost) * 100.0
+            net_loss = (sl_pct + roundtrip_cost) * 100.0
+            if net_win >= 0:
+                gross_win = buy_hits * net_win
+                gross_loss = buy_misses * net_loss
+            else:
+                gross_win = 0.0
+                gross_loss = buy_misses * net_loss + buy_hits * abs(net_win)
+            sim_pnl_pct = gross_win - gross_loss
+            trade_rets = np.where(selected_y == 1, net_win, -net_loss)
         profit_factor = float(min(10.0, gross_win / gross_loss)) if gross_loss > 0 else (10.0 if gross_win > 0 else 0.0)
         expectancy_pct = float(sim_pnl_pct / buy_signals)
-        trade_rets = np.where(selected_y == 1, net_win, -net_loss)
         sharpe_ratio, max_drawdown_pct = compute_equity_curve_stats(trade_rets)
     else:
         prec_buy = 0.0
@@ -565,10 +609,13 @@ def evaluate_model_on_dataset(
         idx_up = classes.index(1)
         probs_up = model.predict_proba(X)[:, idx_up]
         preds = model.predict(X)
+    b_rets = df["_barrier_ret"].to_numpy(dtype=float) if "_barrier_ret" in df.columns else None
+    b_bars = df["_barrier_bars"].to_numpy(dtype=float) if "_barrier_bars" in df.columns else None
     return _compute_validation_metrics(
         y, probs_up, preds,
         tp_pct=tp_pct, sl_pct=sl_pct, confidence_threshold=confidence_threshold,
         fee_pct=fee_pct, slippage_pct=slippage_pct,
+        barrier_rets=b_rets, barrier_bars=b_bars,
     )
 
 
@@ -611,6 +658,10 @@ def evaluate_walk_forward(
     oof_y: List[np.ndarray] = []
     oof_p: List[np.ndarray] = []
     oof_preds: List[np.ndarray] = []
+    oof_brets: List[np.ndarray] = []
+    oof_bbars: List[np.ndarray] = []
+    has_bret = "_barrier_ret" in df.columns
+    has_bbar = "_barrier_bars" in df.columns
     valid_folds = 0
 
     for train_idx, test_idx in splits:
@@ -618,11 +669,12 @@ def evaluate_walk_forward(
         y_tr = y.iloc[train_idx]
         if y_tr.nunique() < 2 or len(X_te) == 0:
             continue
-        fold_extra = (
-            extra_sample_weights[train_idx]
-            if (extra_sample_weights is not None and len(extra_sample_weights) == len(df))
-            else None
-        )
+        # P1-09: Pesos de unicidade calculados estritamente dentro de df.iloc[train_idx] (zero vazamento de teste)
+        fold_uniq = compute_sample_uniqueness_weights(df.iloc[train_idx], horizon_candles=max(1, gap))
+        if extra_sample_weights is not None and len(extra_sample_weights) == len(df):
+            fold_extra = fold_uniq * np.asarray(extra_sample_weights, dtype=float)[train_idx]
+        else:
+            fold_extra = fold_uniq
         clf = _fit_calibrated_pipeline(
             X_tr,
             y_tr,
@@ -641,6 +693,10 @@ def evaluate_walk_forward(
         oof_y.append(y.iloc[test_idx].to_numpy(dtype=int))
         oof_p.append(probs_up)
         oof_preds.append(preds)
+        if has_bret:
+            oof_brets.append(df["_barrier_ret"].iloc[test_idx].to_numpy(dtype=float))
+        if has_bbar:
+            oof_bbars.append(df["_barrier_bars"].iloc[test_idx].to_numpy(dtype=float))
         valid_folds += 1
 
     if valid_folds == 0 or not oof_y:
@@ -649,6 +705,8 @@ def evaluate_walk_forward(
     all_y = np.concatenate(oof_y)
     all_p = np.concatenate(oof_p)
     all_preds = np.concatenate(oof_preds)
+    all_brets = np.concatenate(oof_brets) if oof_brets else None
+    all_bbars = np.concatenate(oof_bbars) if oof_bbars else None
 
     agg = _compute_validation_metrics(
         all_y,
@@ -659,6 +717,8 @@ def evaluate_walk_forward(
         confidence_threshold=confidence_threshold,
         fee_pct=fee_pct,
         slippage_pct=slippage_pct,
+        barrier_rets=all_brets,
+        barrier_bars=all_bbars,
     )
     opt_th, opt_pnl = optimize_confidence_threshold(
         all_y,
@@ -668,6 +728,8 @@ def evaluate_walk_forward(
         fee_pct=fee_pct,
         slippage_pct=slippage_pct,
         default_threshold=confidence_threshold,
+        barrier_rets=all_brets,
+        barrier_bars=all_bbars,
     )
     agg["optimal_threshold"] = opt_th
     agg["optimal_sim_pnl_pct"] = opt_pnl
@@ -820,13 +882,14 @@ def train_model(
             f"Ajuste os parâmetros de alvo ou aguarde mais dados."
         )
 
-    # Pesos v2 de unicidade temporal & magnitude de retorno (López de Prado)
-    uniq_w = compute_sample_uniqueness_weights(df, horizon_candles=max(1, gap))
+    # P1-09: Pesos de unicidade calculados separadamente por split (sem vazamento do holdout/teste)
+    uniq_w_train = compute_sample_uniqueness_weights(df.iloc[:train_end], horizon_candles=max(1, gap))
+    uniq_w_full = compute_sample_uniqueness_weights(df, horizon_candles=max(1, gap))
     has_extra_w = extra_sample_weights is not None and len(extra_sample_weights) == len(df)
     combined_fit_extra = (
-        uniq_w * np.asarray(extra_sample_weights, dtype=float)
+        uniq_w_full * np.asarray(extra_sample_weights, dtype=float)
         if has_extra_w
-        else uniq_w
+        else uniq_w_full
     )
 
     if run_walk_forward_eval:
@@ -836,7 +899,7 @@ def train_model(
             model_type=model_type,
             gap=gap,
             calibrate_probabilities=calibrate_probabilities,
-            extra_sample_weights=uniq_w[:train_end],
+            extra_sample_weights=uniq_w_train,
         )
         holdout_m = (
             evaluate_model_on_dataset(
@@ -853,7 +916,7 @@ def train_model(
             tp_pct=tp_pct, sl_pct=sl_pct, confidence_threshold=confidence_threshold,
             model_type=model_type,
             calibrate_probabilities=calibrate_probabilities,
-            extra_sample_weights=uniq_w,
+            extra_sample_weights=None,
             fee_pct=fee_pct,
             slippage_pct=slippage_pct,
         )
@@ -878,7 +941,7 @@ def train_model(
 
     X_fit = X if refit_full else X_train
     y_fit = y if refit_full else y_train
-    fit_extra = combined_fit_extra if refit_full else uniq_w[:train_end]
+    fit_extra = combined_fit_extra if refit_full else uniq_w_train
 
     final_model = _fit_calibrated_pipeline(
         X_fit,

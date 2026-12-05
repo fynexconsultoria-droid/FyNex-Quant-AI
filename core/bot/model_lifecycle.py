@@ -84,8 +84,9 @@ def load_or_train_initial_model(runner: Any, recent_df: pd.DataFrame) -> None:
                     logger.debug(f"Sincronização inicial de campeão ignorada: {sync_err}")
         champ_meta = runner.model_storage.load_live_champion_metadata(runner.symbol, runner.timeframe)
         runner._loaded_champion_promoted_at = champ_meta.get("promoted_at") if champ_meta else None
+        # P0-09: Conta Real NUNCA faz fallback para modelo Demo não promovido (fail-closed)
         saved_model_data = runner.model_storage.load_live_champion_model(
-            runner.symbol, runner.timeframe, allow_fallback_to_latest=True
+            runner.symbol, runner.timeframe, allow_fallback_to_latest=False
         )
     else:
         saved_model_data = runner.model_storage.load_latest_model(runner.symbol, runner.timeframe)
@@ -116,11 +117,39 @@ def load_or_train_initial_model(runner: Any, recent_df: pd.DataFrame) -> None:
             runner.model_storage.archive_incompatible_models(runner.symbol, runner.timeframe)
             runner.model_version = runner.model_storage.next_version(runner.symbol, runner.timeframe)
     elif saved_model_data is not None:
-        logger.warning("⚠️ Schema de features mudou em relação ao modelo salvo. Arquivando modelos antigos.")
-        runner.model_storage.archive_incompatible_models(runner.symbol, runner.timeframe)
-        runner.model_version = runner.model_storage.next_version(runner.symbol, runner.timeframe)
+        loaded_cols = list(saved_model_data[3] or [])
+        from core.ml.intermarket_features import INTERMARKET_FEATURE_COLUMNS
+
+        # P2-08: Não arquivar modelos 45-features válidos apenas por indisponibilidade momentânea de benchmarks
+        if set(loaded_cols) - set(current_feature_cols) <= set(INTERMARKET_FEATURE_COLUMNS) and set(current_feature_cols) <= set(loaded_cols):
+            loaded_model, loaded_ver, loaded_acc, _ = saved_model_data
+            loaded_classes = list(getattr(loaded_model, "classes_", []))
+            if len(loaded_classes) >= 2:
+                logger.warning(
+                    f"⚠️ Benchmarks intermercado indisponíveis no boot; mantendo modelo v{loaded_ver} com preenchimento seguro 0.0."
+                )
+                runner.model, runner.model_version, runner.current_model_acc, runner.feature_cols = (
+                    loaded_model, loaded_ver, loaded_acc, loaded_cols
+                )
+                runner.champion_metrics = getattr(
+                    loaded_model, "validation_metrics_",
+                    {"accuracy": runner.current_model_acc, "precision_buy": runner.current_model_acc},
+                )
+        if runner.model is None:
+            logger.warning("⚠️ Schema de features mudou em relação ao modelo salvo. Arquivando modelos antigos.")
+            runner.model_storage.archive_incompatible_models(runner.symbol, runner.timeframe)
+            runner.model_version = runner.model_storage.next_version(runner.symbol, runner.timeframe)
 
     if runner.model is not None:
+        return
+
+    # Em Conta Real sem Campeão Live válido, permanece em Modo Observação (nunca treina e opera modelo não validado)
+    if runner.account == "live":
+        runner.observation_mode = True
+        logger.warning(
+            f"🛡️ [CONTA REAL — MODO OBSERVAÇÃO] Nenhum Campeão Live validado para {runner.symbol} ({runner.timeframe}). "
+            "Treine/valide na Conta Demo e promova pelo gate antes de operar com dinheiro real."
+        )
         return
 
     feat_df, runner.feature_cols = build_bot_features(runner, build_fn, recent_df)
@@ -252,7 +281,7 @@ def background_retrain_worker(runner: Any, df_snapshot: pd.DataFrame, ver: int) 
                 extra_sample_weights=hard_weights,
             )
             # Preserva as métricas OOS validadas do challenger_oos (refit_full com run_walk_forward_eval=False retorna métricas zeradas)
-            setattr(challenger_final, "validation_metrics_", oos_metrics)
+            challenger_final.validation_metrics_ = oos_metrics
             chal_metrics = oos_metrics
             final_acc = oos_acc
             with runner.model_lock:

@@ -53,10 +53,15 @@ from strategy_config import DEFAULT_TIMEFRAME, get_strategy_profile
 
 
 def _is_live_trading_enabled() -> bool:
-    """Resolve dinamicamente `trading_bot.LIVE_TRADING_ENABLED` (fonte única da trava)."""
+    """Resolve dinamicamente `trading_bot.LIVE_TRADING_ENABLED` (fonte única da trava, sem split `__main__`)."""
     tb = sys.modules.get("trading_bot")
     if tb is not None and hasattr(tb, "LIVE_TRADING_ENABLED"):
-        return bool(getattr(tb, "LIVE_TRADING_ENABLED"))
+        return bool(tb.LIVE_TRADING_ENABLED)
+    main_mod = sys.modules.get("__main__")
+    if main_mod is not None and hasattr(main_mod, "LIVE_TRADING_ENABLED"):
+        main_file = os.path.basename(str(getattr(main_mod, "__file__", "") or "")).lower()
+        if main_file == "trading_bot.py":
+            return bool(main_mod.LIVE_TRADING_ENABLED)
     return False
 
 

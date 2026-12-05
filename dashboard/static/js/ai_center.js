@@ -384,12 +384,19 @@ export async function fetchAiEvolution() {
     const minM = Number(m.rare_earth_minerals_mentions || 0);
     setText("globClimateVal", `${cliM} clima/energia`);
     setText("globMineralsNote", `Minérios/Terras Raras: ${minM}`);
-
-    await fetchAiGoalsPanel();
-    await fetchMicroBankrollPanel();
-    await fetchConnectivityHubPanel(false);
   } catch (_) {
     // silencioso
+  }
+}
+
+export function cleanupAiCenterTimers() {
+  if (autoTrainCountdownTimer) {
+    clearInterval(autoTrainCountdownTimer);
+    autoTrainCountdownTimer = null;
+  }
+  if (aiTrainPollTimer) {
+    clearInterval(aiTrainPollTimer);
+    aiTrainPollTimer = null;
   }
 }
 

@@ -576,7 +576,7 @@ def build_finance_overview(
 
     days_window = PERIOD_DAYS[period_key]
     cutoff = (now - timedelta(days=days_window)) if days_window is not None else None
-    base_capital = 0.0 if account_key == "live" else (DEFAULT_XTB_CAPITAL_USD if source_key in ("all", "xtb") else 1000.0)
+    base_capital = 0.0 if account_key == "live" else DEFAULT_XTB_CAPITAL_USD
 
     prior_pnl = 0.0
     period_trades: List[Dict[str, Any]] = []

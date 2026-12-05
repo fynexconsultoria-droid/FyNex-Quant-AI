@@ -125,7 +125,7 @@ def compute_ai_evolution_progress(
             from core.intelligence.ai_goals import AIGoalsStore, evaluate_goal_posture
 
             goals_data = AIGoalsStore(db_path=db_path).evaluate_all_goals(auto_escalate=False)
-            posture_data = evaluate_goal_posture(db_path=db_path)
+            posture_data = evaluate_goal_posture(db_path=db_path, auto_escalate=False)
             result["infinite_level"] = goals_data["infinite_level"]
             result["rank_title"] = goals_data["rank_title"]
             result["total_xp"] = goals_data["total_xp"]

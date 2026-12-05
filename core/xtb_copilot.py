@@ -223,7 +223,7 @@ class XTBCopilotStore:
         st = (status or "").upper().strip()
         if st not in VALID_SIGNAL_STATUSES:
             raise ValueError(f"Status inválido: {status}. Use um de {VALID_SIGNAL_STATUSES}.")
-        with self._connect() as conn:
+        with self._connect(write_immediate=True) as conn:
             row = conn.execute("SELECT * FROM xtb_copilot_signals WHERE id = ?", (signal_id,)).fetchone()
             if row is None:
                 raise ValueError(f"Sinal #{signal_id} não encontrado.")

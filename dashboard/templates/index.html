@@ -1,79 +1,98 @@
 <!DOCTYPE html>
 <html lang="pt-BR">
+
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>FyNex Quant Desk v3 — Terminal Institucional Multi-Ativos (Exness MT5 • 4h–2d)</title>
-  <meta name="description" content="Terminal Quantitativo Institucional para Ações EUA Exness, Forex, Metais, Índices, Cripto e Machine Learning v2 Contínuo">
+  <meta name="description"
+    content="Terminal Quantitativo Institucional para Ações EUA Exness, Forex, Metais, Índices, Cripto e Machine Learning v2 Contínuo">
 
   <!-- Fontes Institucionais (Plus Jakarta Sans + JetBrains Mono) -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link
+    href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
+    rel="stylesheet">
 
   <!-- TradingView Lightweight Charts CDN -->
   <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
 
   <link rel="stylesheet" href="/static/style.css?v=7">
 </head>
+
 <body>
   <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
   <div class="app-shell">
     <!-- Sidebar Institucional de Navegação Multi-Áreas -->
-<!-- @include partials/sidebar.html --><!-- @include partials/topbar.html -->      <main class="dashboard-container">
+    <!-- @include partials/sidebar.html --><!-- @include partials/topbar.html -->
+    <main class="dashboard-container">
 
-        <!-- Banner de Reconexão do Servidor (aparece automaticamente em queda de rede/VPS) -->
-        <div class="server-reconnect-banner" id="serverReconnectBanner" role="status" aria-live="polite">
-          <div class="server-reconnect-copy">
-            <span>⚠️</span>
-            <span id="serverReconnectMsg">Conexão instável com o servidor API — tentando reconectar automaticamente...</span>
-          </div>
-          <button type="button" class="btn btn-secondary" id="btnRetryServerNow">🔄 Reconectar agora</button>
+      <!-- Banner de Reconexão do Servidor (aparece automaticamente em queda de rede/VPS) -->
+      <div class="server-reconnect-banner" id="serverReconnectBanner" role="status" aria-live="polite">
+        <div class="server-reconnect-copy">
+          <span>⚠️</span>
+          <span id="serverReconnectMsg">Conexão instável com o servidor API — tentando reconectar
+            automaticamente...</span>
         </div>
+        <button type="button" class="btn btn-secondary" id="btnRetryServerNow">🔄 Reconectar agora</button>
+      </div>
 
-        <!-- Faixa Global de Contexto da Conta (Demo vs Conta Real) -->
-        <div class="account-context-banner" id="accountContextBanner">
-          <div class="acc-banner-left">
-            <span class="acc-banner-pill demo" id="accBannerPill">DEMO • LABORATÓRIO IA</span>
-            <div class="acc-banner-copy">
-              <span class="acc-banner-title" id="accBannerTitle">Ambiente de Treinamento &amp; Simulação Realista (Swing 4h–2d)</span>
-              <span class="acc-banner-desc" id="accBannerDesc">Simula entradas reais com taxas, slippage, SL/TP e auto-análise de erros. Promova o campeão ML v2 para a Conta Real quando pronto.</span>
-            </div>
-          </div>
-          <div class="acc-banner-right">
-            <span class="acc-model-chip" id="accBannerModelChip">Modelo Demo: --</span>
-            <button type="button" class="acc-pending-chip" id="accBannerPendingBtn" style="display:none;" title="Ordens da Conta Real aguardando aprovação do administrador">0 pendente(s)</button>
-            <button type="button" class="acc-upgrade-chip" id="accBannerUpgradeBtn" style="display:none;" title="Ir para a ponte de promoção de modelo">Promover p/ Real</button>
-            <button type="button" class="btn btn-acc-gold" id="btnQuickSwitchAccount" style="height:32px;padding:0 0.78rem;font-size:0.75rem;">Ir para Conta Real →</button>
+      <!-- Faixa Global de Contexto da Conta (Demo vs Conta Real) -->
+      <div class="account-context-banner" id="accountContextBanner">
+        <div class="acc-banner-left">
+          <span class="acc-banner-pill demo" id="accBannerPill">DEMO • LABORATÓRIO IA</span>
+          <div class="acc-banner-copy">
+            <span class="acc-banner-title" id="accBannerTitle">Ambiente de Treinamento &amp; Simulação Realista (Swing
+              4h–2d)</span>
+            <span class="acc-banner-desc" id="accBannerDesc">Simula entradas reais com taxas, slippage, SL/TP e
+              auto-análise de erros. Promova o campeão ML v2 para a Conta Real quando pronto.</span>
           </div>
         </div>
+        <div class="acc-banner-right">
+          <span class="acc-model-chip" id="accBannerModelChip">Modelo Demo: --</span>
+          <button type="button" class="acc-pending-chip" id="accBannerPendingBtn" style="display:none;"
+            title="Ordens da Conta Real aguardando aprovação do administrador">0 pendente(s)</button>
+          <button type="button" class="acc-upgrade-chip" id="accBannerUpgradeBtn" style="display:none;"
+            title="Ir para a ponte de promoção de modelo">Promover p/ Real</button>
+          <button type="button" class="btn btn-acc-gold" id="btnQuickSwitchAccount"
+            style="height:32px;padding:0 0.78rem;font-size:0.75rem;">Ir para Conta Real →</button>
+        </div>
+      </div>
 
-        <!-- ================================================================
+      <!-- ================================================================
              ÁREA 1: TERMINAL AO VIVO (Watchlist + Gráfico + Boleta + Posições)
              ================================================================ -->
-<!-- @include partials/view_terminal.html --><!-- @include partials/view_news.html --><!-- @include partials/view_ai.html --><!-- @include partials/view_finance.html --><!-- @include partials/view_portfolio.html --><!-- @include partials/view_system.html -->  <div class="toast-container" id="toastContainer"></div>
+      <!-- @include partials/view_terminal.html --><!-- @include partials/view_news.html --><!-- @include partials/view_ai.html --><!-- @include partials/view_finance.html --><!-- @include partials/view_portfolio.html --><!-- @include partials/view_system.html -->
+      <div class="toast-container" id="toastContainer"></div>
 
-  <!-- Command Palette Institucional (Ctrl+K) -->
-  <div class="cmd-palette-backdrop" id="cmdPaletteBackdrop" role="dialog" aria-modal="true" aria-label="Navegação Rápida">
-    <div class="cmd-palette-dialog">
-      <div class="cmd-palette-header">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>
-        </svg>
-        <input type="text" id="cmdPaletteInput" class="cmd-palette-input" placeholder="Ir para ativo (BTC, AAPL, EUR, XAU), tela ou ação..." autocomplete="off">
-        <span class="cmd-trigger-kbd">ESC</span>
+      <!-- Command Palette Institucional (Ctrl+K) -->
+      <div class="cmd-palette-backdrop" id="cmdPaletteBackdrop" role="dialog" aria-modal="true"
+        aria-label="Navegação Rápida">
+        <div class="cmd-palette-dialog">
+          <div class="cmd-palette-header">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+              stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="11" cy="11" r="8" />
+              <path d="m21 21-4.3-4.3" />
+            </svg>
+            <input type="text" id="cmdPaletteInput" class="cmd-palette-input"
+              placeholder="Ir para ativo (BTC, AAPL, EUR, XAU), tela ou ação..." autocomplete="off">
+            <span class="cmd-trigger-kbd">ESC</span>
+          </div>
+          <div class="cmd-palette-list" id="cmdPaletteList"></div>
+          <div class="cmd-palette-footer">
+            <span>↑↓ navegar • Enter selecionar</span>
+            <span>Atalhos 1–6 para trocar de área</span>
+          </div>
+        </div>
       </div>
-      <div class="cmd-palette-list" id="cmdPaletteList"></div>
-      <div class="cmd-palette-footer">
-        <span>↑↓ navegar • Enter selecionar</span>
-        <span>Atalhos 1–6 para trocar de área</span>
-      </div>
-    </div>
-  </div>
 
-  <!-- Modal de Conexão / Troca de Conta MetaTrader 5 (Exness) -->
-<!-- @include partials/modal_broker.html -->
-  <!-- Drawer do Assistente IA -->
-<!-- @include partials/drawer_ai_chat.html -->  <script type="module" src="/static/js/main.js?v=3"></script>
+      <!-- Modal de Conexão / Troca de Conta MetaTrader 5 (Exness) -->
+      <!-- @include partials/modal_broker.html -->
+      <!-- Drawer do Assistente IA -->
+      <!-- @include partials/drawer_ai_chat.html -->
+      <script type="module" src="/static/js/main.js?v=3"></script>
 </body>
+
 </html>

@@ -23,6 +23,7 @@ logger = logging.getLogger("QuantTradingBot")
 
 DEFAULT_ENV_PATH = os.path.join(BASE_DIR, ".env")
 TELEGRAM_TOKEN_RE = re.compile(r"^\d{6,15}:[A-Za-z0-9_-]{20,64}$")
+_TELEGRAM_URL_SAFE_TOKEN_RE = re.compile(r"^\d+:[A-Za-z0-9_-]+$")
 TELEGRAM_CHAT_ID_RE = re.compile(r"^-?\d{5,20}$")
 
 
@@ -121,12 +122,17 @@ def save_telegram_config(
 
     if public_site_url is not None:
         site_clean = str(public_site_url).strip()
-        if any(ch in site_clean for ch in ("\r", "\n")):
+        if any(ch in site_clean for ch in ("\r", "\n", "\x0b", "\x0c", "\x85", "\u2028", "\u2029")):
             raise ValueError("URL do site não pode conter quebras de linha.")
         if site_clean:
             if not site_clean.startswith(("http://", "https://")):
                 site_clean = f"https://{site_clean}"
             site_clean = site_clean.rstrip("/")
+            from core.infra.connectivity_hub import validate_probe_url
+
+            ok_url, url_err = validate_probe_url(site_clean, allow_loopback=False, resolve_dns=False)
+            if not ok_url:
+                raise ValueError(f"URL pública inválida: {url_err}")
         updates["FYNEX_PUBLIC_SITE_URL"] = site_clean
 
     path = _resolve_env_path(env_path)
@@ -145,9 +151,12 @@ def send_telegram_raw(
     """Envia mensagem texto simples via Telegram Bot API; nunca propaga exceções."""
     if not token or not chat_id:
         return False
+    token_clean = str(token).strip()
+    if not _TELEGRAM_URL_SAFE_TOKEN_RE.match(token_clean):
+        return False
     text = full_text if len(full_text) <= 4000 else (full_text[:3997] + "...")
     try:
-        url = f"https://api.telegram.org/bot{token}/sendMessage"
+        url = f"https://api.telegram.org/bot{token_clean}/sendMessage"
         payload = json.dumps({
             "chat_id": chat_id,
             "text": text,
@@ -330,7 +339,7 @@ def answer_telegram_callback(
     env_path: Optional[str] = None,
 ) -> bool:
     token, _ = load_telegram_credentials(env_path=env_path, prefer_environ=False)
-    if not token or not callback_query_id:
+    if not token or not callback_query_id or not TELEGRAM_TOKEN_RE.match(str(token).strip()):
         return False
     url = f"https://api.telegram.org/bot{token}/answerCallbackQuery"
     payload = json.dumps({"callback_query_id": callback_query_id, "text": str(text or "")[:180]}).encode("utf-8")

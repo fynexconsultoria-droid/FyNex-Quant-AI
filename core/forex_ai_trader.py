@@ -670,9 +670,9 @@ class ForexAITrader:
 
                 decimals = int(inst.get("decimals", 5))
                 atr_pct = _safe_float(best.get("atr_pct"), 0.003) or 0.003
-                # TP/SL calibrados para Swing 4h–2d (R:R ~1.7:1, sem ruído intradiário de 1h)
-                tp_pct = min(max(atr_pct * 2.2, 0.0090), 0.0400)
+                # TP/SL calibrados para Swing 4h–2d com R:R >= 1.85:1 (compatível com Fase 1 do Micro-Caixa)
                 sl_pct = min(max(atr_pct * 1.3, 0.0055), 0.0220)
+                tp_pct = min(max(atr_pct * 2.4, sl_pct * 1.85, 0.0102), 0.0450)
 
                 try:
                     q = forex_market.fetch_forex_quote(sym)
@@ -691,6 +691,38 @@ class ForexAITrader:
                     safe_lot = max(float(inst.get("min_lot", 0.01)), safe_lot)
                     eff_lev = min(self.leverage, int(inst.get("max_leverage", 30)))
 
+                    # Dimensionamento realista de Micro-Caixa (ex.: R$ 150 em Standard Cent / micro-lotes)
+                    micro_blocked_reason: Optional[str] = None
+                    try:
+                        from core.trading.micro_bankroll import MicroBankrollManager
+
+                        mbm = MicroBankrollManager(db_path=self.db_path)
+                        mbm_cfg = mbm.get_config()
+                        if mbm_cfg.get("enabled"):
+                            desk_snap = self.store.get_account_snapshot(read_only=True)
+                            eq_now = max(1.0, float(desk_snap.get("equity_usd") or mbm_cfg["initial_usd"]))
+                            today_pnl = float(self.store.get_today_realized_pnl_usd(exclude_categories=("stocks",)))
+                            sl_dist_pct = abs(ref_price - sl_price) / max(1e-9, ref_price)
+                            tp_dist_pct = abs(tp_price - ref_price) / max(1e-9, ref_price)
+                            sizing = mbm.compute_micro_order_sizing(
+                                symbol=sym,
+                                entry_price=ref_price,
+                                sl_pct=sl_dist_pct,
+                                tp_pct=tp_dist_pct,
+                                current_equity_usd=eq_now,
+                                today_pnl_usd=today_pnl,
+                            )
+                            if not sizing.get("bypass"):
+                                if sizing.get("allowed") and float(sizing.get("lots") or 0.0) > 0:
+                                    safe_lot = float(sizing["lots"])
+                                    st_max = int(((sizing.get("plan") or {}).get("stage") or {}).get("max_positions") or 1)
+                                    if open_forex_count >= st_max:
+                                        micro_blocked_reason = f"Micro-Caixa limita a {st_max} posição(ões) simultânea(s) na fase atual."
+                                else:
+                                    micro_blocked_reason = str(sizing.get("reason") or "Bloqueado pela gestão de risco do Micro-Caixa.")
+                    except Exception as mbm_err:
+                        logger.debug(f"[FOREX IA MICRO] Fallback para lote padrão em {sym}: {mbm_err}")
+
                     # Sempre registra sinal pronto no Copiloto XTB (notificação unificada feita abaixo via alerts.send_alert)
                     try:
                         self.copilot.record_signal(
@@ -707,6 +739,10 @@ class ForexAITrader:
                         )
                     except Exception as cop_err:
                         logger.debug(f"[COPILOTO XTB] Falha ao gravar sinal para {sym}: {cop_err}")
+
+                    if micro_blocked_reason:
+                        logger.info(f"🛡️ [FOREX IA MICRO] {sym} ignorado: {micro_blocked_reason}")
+                        continue
 
                     if open_forex_count < self.max_open_forex_positions and sym not in open_syms:
                         # A-14: Prefere cotação MT5 real quando roteando para Exness MT5 para SL/TP coerentes
@@ -729,6 +765,9 @@ class ForexAITrader:
                                             sl_price = round(mt5_ref * (1.0 + sl_pct), decimals)
                         except Exception:
                             pass
+                        if bool(exec_quote.get("stale", False)):
+                            logger.warning(f"💱 [FOREX IA] Cotação stale para {sym} — entrada abortada por segurança.")
+                            continue
                         try:
                             pos = self.store.open_position(
                                 symbol=sym,
@@ -739,6 +778,7 @@ class ForexAITrader:
                                 tp_price=tp_price,
                                 quote_override=exec_quote,
                                 route_mt5=True,
+                                reject_if_symbol_open=True,
                             )
                         except Exception as open_err:
                             logger.warning(f"💱 [FOREX IA] Falha ao abrir posição {sym}: {open_err}")

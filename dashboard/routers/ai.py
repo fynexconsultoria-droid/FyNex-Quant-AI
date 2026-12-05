@@ -144,8 +144,9 @@ def get_ai_goals():
     from core.intelligence.ai_goals import AIGoalsStore, evaluate_goal_posture
 
     db_p = _db_path()
-    goals_state = AIGoalsStore(db_path=db_p).evaluate_all_goals(auto_escalate=True)
-    posture = evaluate_goal_posture(db_path=db_p)
+    # P1-29: Endpoint GET estritamente somente-leitura (auto_escalate=False evita contenção de escrita SQLite)
+    goals_state = AIGoalsStore(db_path=db_p).evaluate_all_goals(auto_escalate=False)
+    posture = evaluate_goal_posture(db_path=db_p, auto_escalate=False)
     curriculum = get_evolution_curriculum_status(db_path=db_p)
     return {
         "goals_state": goals_state,

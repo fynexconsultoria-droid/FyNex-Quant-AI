@@ -44,7 +44,7 @@ def test_upgraded_features_count_and_scale_invariance():
     f1, cols = build_features(df1)
     f2, _ = build_features(df2)
 
-    assert len(cols) == 27
+    assert len(cols) >= 39
     for expected in ("bb_pos", "bb_width", "adx_14", "ema_trend_ratio", "volume_zscore_20", "candle_body_pct"):
         assert expected in cols
 

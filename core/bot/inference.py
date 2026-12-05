@@ -39,6 +39,16 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
     build_fn = _tb_attr("build_features", build_features)
     predict_fn = _tb_attr("predict_signal", predict_signal)
 
+    with runner.model_lock:
+        active_model = runner.model
+        active_cols = list(runner.feature_cols or [])
+        active_ver = runner.model_version
+        is_obs = runner.observation_mode
+
+    if active_model is None or is_obs or not active_cols:
+        logger.info("   👀 [MODO OBSERVAÇÃO] Sem modelo válido para inferência; aguardando dados para treino.")
+        return
+
     raw_history_df = runner.db.get_recent_candles(runner.symbol, runner.timeframe, limit=600)
     full_history_df = get_latest_contiguous_segment(raw_history_df, runner.timeframe)
     # A-11: Exige >= 250 candles para aquecer EMA200/EMA104 (em Ações/Forex com fechamento noturno/fds, usa allow_weekend_gaps=True)
@@ -46,18 +56,15 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
         full_history_df = prepare_training_history(raw_history_df, runner.timeframe, allow_weekend_gaps=True)
     if len(full_history_df) >= 35:
         feat_full_df, _ = build_bot_features(runner, build_fn, full_history_df)
-        closed_features = feat_full_df.iloc[-1:][runner.feature_cols]
+        missing_cols = [c for c in active_cols if c not in feat_full_df.columns]
+        if missing_cols:
+            for mc in missing_cols:
+                feat_full_df[mc] = 0.0
+            logger.warning(f"⚠️ [INFERÊNCIA] Colunas ausentes preenchidas com 0.0: {missing_cols}")
+        closed_features = feat_full_df.iloc[-1:][active_cols]
     else:
         closed_features = pd.DataFrame()
 
-    with runner.model_lock:
-        active_model = runner.model
-        active_ver = runner.model_version
-        is_obs = runner.observation_mode
-
-    if active_model is None or is_obs:
-        logger.info("   👀 [MODO OBSERVAÇÃO] Sem modelo válido para inferência; aguardando dados para treino.")
-        return
     if closed_features.empty or closed_features.isna().values.any():
         return
 

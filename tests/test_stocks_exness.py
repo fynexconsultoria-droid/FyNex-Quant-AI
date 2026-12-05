@@ -253,7 +253,7 @@ def test_audit_critical_fixes_regression(tmp_path):
     FOREX_QUOTE_CACHE.set("AAPL/USD", {"price": 210.0, "bid": 209.95, "ask": 210.05})
     try:
         fin = build_finance_overview(db_path, period="30d", source="all")
-        assert fin["summary"]["floating_pnl_usd"] > 40.0  # +$9.90 * 5 ações = ~$49.50 (antes era sempre 0.0!)
+        assert fin["summary"]["floating_pnl_usd"] > 0.40  # +$9.90 * 0.05 ações Cent = ~$0.49 (antes era sempre 0.0!)
     finally:
         FOREX_QUOTE_CACHE.clear()
 

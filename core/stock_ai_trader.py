@@ -151,9 +151,10 @@ def evaluate_stock_opportunity(
     cross_feature_cols_1h: Optional[List[str]] = None,
     cross_model_1d: Optional[Any] = None,
     cross_feature_cols_1d: Optional[List[str]] = None,
+    primary_tf_label: str = "1h",
 ) -> Optional[Dict[str, Any]]:
     """
-    Avalia uma ação EUA (Exness) combinando Swing Trade (1d) + Intraday (1h),
+    Avalia uma ação EUA (Exness) combinando Swing Trade (1d) + Swing/Intraday (`primary_tf_label`: 4h/1h),
     volume anormal, filtro anti-gap, regime macro (VIX/S&P500), features intermercado
     causais e modelos ML (por ativo + Cross-Asset Ranker).
     """
@@ -163,9 +164,11 @@ def evaluate_stock_opportunity(
         return None
 
     primary_df = df_1h if has_1h else df_1d
-    primary_tf = "1h" if has_1h else "1d"
-    primary_bench = benchmark_dfs_1h if primary_tf == "1h" else benchmark_dfs_1d
-    horizon_mode = "SWING+INTRADAY" if (has_1h and has_1d) else ("INTRADAY_1H" if has_1h else "SWING_1D")
+    primary_tf = (primary_tf_label or "1h") if has_1h else "1d"
+    primary_bench = benchmark_dfs_1h if has_1h else benchmark_dfs_1d
+    horizon_mode = "SWING_4H+1D" if (has_1h and has_1d and primary_tf == "4h") else (
+        "SWING+INTRADAY" if (has_1h and has_1d) else (f"SWING_{primary_tf.upper()}" if has_1h else "SWING_1D")
+    )
 
     feat_df, default_fcols = build_features(primary_df, benchmark_dfs=primary_bench)
     if feat_df.empty:
@@ -192,7 +195,7 @@ def evaluate_stock_opportunity(
     if adx < 0.16 and bb_width < 0.008:
         return {"symbol": symbol, "side": "NEUTRAL", "score": 0.0, "horizon_mode": horizon_mode, "reason": "Lateralizado (ADX/BB baixos)"}
 
-    max_atr = 0.075 if primary_tf == "1d" else 0.045
+    max_atr = 0.075 if primary_tf == "1d" else (0.055 if primary_tf == "4h" else 0.045)
     if atr_pct > max_atr:
         return {
             "symbol": symbol,
@@ -642,8 +645,8 @@ class StockAITrader:
         # Varredura paralela Swing 4h + 1d das Ações Exness (horizonte 4h até 2d — sem 1h!)
         def _scan_one(sym: str) -> Optional[Dict[str, Any]]:
             try:
-                c_4h = _drop_if_open(forex_market.fetch_forex_candles(sym, timeframe="4h", limit=120), 14400) if is_open else []
-                c_1d = _drop_if_open(forex_market.fetch_forex_candles(sym, timeframe="1d", limit=120), 86400)
+                c_4h = _drop_if_open(forex_market.fetch_forex_candles(sym, timeframe="4h", limit=300), 14400) if is_open else []
+                c_1d = _drop_if_open(forex_market.fetch_forex_candles(sym, timeframe="1d", limit=300), 86400)
                 df_4h = self._candles_to_df(c_4h)
                 df_1d = self._candles_to_df(c_1d)
 
@@ -677,6 +680,7 @@ class StockAITrader:
                     cross_feature_cols_1h=cx_cols_4h,
                     cross_model_1d=cx_mdl_1d,
                     cross_feature_cols_1d=cx_cols_1d,
+                    primary_tf_label="4h",
                 )
             except Exception as exc:
                 logger.debug(f"[AÇÕES IA] Falha ao escanear {sym}: {exc}")
@@ -735,20 +739,27 @@ class StockAITrader:
                     live_quote = forex_market.fetch_any_quote(sym)
                 except Exception:
                     live_quote = None
-                if live_quote and (live_quote.get("ask") or live_quote.get("price")):
+                if live_quote and not live_quote.get("stale") and (live_quote.get("ask") or live_quote.get("price")):
                     price = float(
                         (live_quote.get("ask") if opp["side"] == "BUY" else live_quote.get("bid"))
                         or live_quote.get("price")
                     )
                 else:
-                    # M-12: Nunca abre posição com fechamento defasado (`opp["close"]`) sem cotação ao vivo fresca
-                    logger.warning(f"🏛️ [AÇÕES IA] Cotação ao vivo indisponível para {sym} — entrada abortada por segurança.")
+                    # M-12: Nunca abre posição com fechamento defasado (`opp["close"]`) ou cotação stale
+                    logger.warning(f"🏛️ [AÇÕES IA] Cotação ao vivo fresca indisponível para {sym} — entrada abortada por segurança.")
                     continue
                 atr_pct = float(opp["atr_pct"])
 
-                is_swing_only = opp.get("primary_tf") == "1d"
-                sl_dist = min(0.045 if is_swing_only else 0.018, max(0.012 if is_swing_only else 0.004, atr_pct * (1.4 if is_swing_only else 1.35)))
-                tp_dist = min(0.090 if is_swing_only else 0.032, max(0.020 if is_swing_only else 0.006, atr_pct * (2.2 if is_swing_only else 2.0)))
+                ptf = str(opp.get("primary_tf") or "4h").lower()
+                if ptf == "1d":
+                    sl_dist = min(0.045, max(0.012, atr_pct * 1.4))
+                    tp_dist = min(0.090, max(0.022, sl_dist * 1.85, atr_pct * 2.5))
+                elif ptf == "4h":
+                    sl_dist = min(0.030, max(0.008, atr_pct * 1.4))
+                    tp_dist = min(0.060, max(0.015, sl_dist * 1.85, atr_pct * 2.5))
+                else:
+                    sl_dist = min(0.018, max(0.004, atr_pct * 1.35))
+                    tp_dist = min(0.036, max(0.0075, sl_dist * 1.85, atr_pct * 2.4))
 
                 if opp["side"] == "BUY":
                     sl_price = round(price * (1.0 - sl_dist), decimals)
@@ -756,6 +767,39 @@ class StockAITrader:
                 else:
                     sl_price = round(price * (1.0 + sl_dist), decimals)
                     tp_price = round(price * (1.0 - tp_dist), decimals)
+
+                # Dimensionamento realista de Micro-Caixa (ex.: R$ 150 em Standard Cent / micro-lotes)
+                eff_max_open_stocks = self.max_open_stock_positions
+                try:
+                    from core.trading.micro_bankroll import MicroBankrollManager
+
+                    mbm = MicroBankrollManager(db_path=self.db_path)
+                    mbm_cfg = mbm.get_config()
+                    if mbm_cfg.get("enabled"):
+                        desk_snap = self.store.get_account_snapshot(read_only=True)
+                        eq_now = max(1.0, float(desk_snap.get("equity_usd") or mbm_cfg["initial_usd"]))
+                        today_pnl = float(self.store.get_today_realized_pnl_usd(categories=("stocks",)))
+                        sizing = mbm.compute_micro_order_sizing(
+                            symbol=sym,
+                            entry_price=price,
+                            sl_pct=sl_dist,
+                            tp_pct=tp_dist,
+                            current_equity_usd=eq_now,
+                            today_pnl_usd=today_pnl,
+                        )
+                        if not sizing.get("bypass"):
+                            if sizing.get("allowed") and float(sizing.get("lots") or 0.0) > 0:
+                                lots = float(sizing["lots"])
+                                st_max = int(((sizing.get("plan") or {}).get("stage") or {}).get("max_positions") or 1)
+                                eff_max_open_stocks = min(eff_max_open_stocks, st_max)
+                                if len(open_stocks) >= eff_max_open_stocks:
+                                    logger.info(f"🛡️ [AÇÕES IA MICRO] Limite de {eff_max_open_stocks} posição(ões) na fase atual atingido.")
+                                    break
+                            else:
+                                logger.info(f"🛡️ [AÇÕES IA MICRO] {sym} ignorado: {sizing.get('reason')}")
+                                continue
+                except Exception as mbm_err:
+                    logger.debug(f"[AÇÕES IA MICRO] Fallback para lote padrão em {sym}: {mbm_err}")
 
                 try:
                     pos = self.store.open_position(
@@ -767,6 +811,8 @@ class StockAITrader:
                         tp_price=tp_price,
                         quote_override=live_quote,
                         route_mt5=True,
+                        reject_if_symbol_open=True,
+                        max_open_in_category=eff_max_open_stocks,
                     )
                     open_stocks.append(pos)
                     try:

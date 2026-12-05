@@ -101,6 +101,8 @@ def save_broker_config(payload: BrokerConfigPayload):
             "restart_required": running,
             "test_result": test_res,
         }
+    except HTTPException:
+        raise
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except Exception:
@@ -201,6 +203,29 @@ def open_broker_order(payload: BrokerOrderPayload):
             max_trade_amount_usdt=float(cfg.get("max_trade_amount_usd", 200.0) or 200.0),
         )
         est_amount = float(cfg.get("trade_amount_usd", 50.0) or 50.0)
+        try:
+            spec = mt5_broker.get_mt5_symbol_spec(sym) if hasattr(mt5_broker, "get_mt5_symbol_spec") else None
+            tick = mt5_broker.fetch_mt5_ticker(sym) if hasattr(mt5_broker, "fetch_mt5_ticker") else None
+            ref_px = float((tick or {}).get("ask" if side == "BUY" else "bid") or (tick or {}).get("price") or 0.0)
+            margin_est = (
+                mt5_broker.calc_mt5_margin(sym, side, lots_f, ref_px)
+                if (ref_px > 0 and hasattr(mt5_broker, "calc_mt5_margin"))
+                else None
+            )
+            if margin_est is not None and margin_est > 0:
+                est_amount = max(est_amount, float(margin_est))
+            elif ref_px > 0:
+                from core.markets.catalog import MARKET_INSTRUMENTS
+                from core.markets.xtb_desk import XTBDeskStore
+
+                inst_meta = MARKET_INSTRUMENTS.get(sym, {}) or {}
+                cs = float((spec or {}).get("trade_contract_size") or inst_meta.get("contract_size", 1.0) or 1.0)
+                notional = XTBDeskStore.calculate_notional_usd(sym, lots_f, ref_px, cs)
+                lev = max(1.0, float(inst_meta.get("max_leverage") or inst_meta.get("leverage") or 1.0))
+                if notional > 0:
+                    est_amount = max(est_amount, float(notional) / lev)
+        except Exception as est_err:
+            logger.debug(f"[BROKER API] Falha ao estimar exposição real para {sym}: {est_err}")
         allowed, reason = risk.can_open(est_amount)
         if not allowed:
             raise HTTPException(status_code=403, detail=f"Ordem bloqueada pela gestão de risco: {reason}")

@@ -41,7 +41,7 @@ def _empty_backtest_result(
     timeframe: str,
     samples: int,
     message: str,
-    initial_capital: float = 1000.0,
+    initial_capital: float = 26.32,
 ) -> Dict[str, Any]:
     return {
         "timeframe": timeframe,
@@ -113,13 +113,16 @@ def _compute_backtest_metrics(
             cat = str((MARKET_INSTRUMENTS.get(sym_u) or {}).get("category", "crypto")).lower()
         except Exception:
             cat = "crypto"
-        if cat == "stocks":
-            trading_seconds_per_year = 252.0 * 6.5 * 3600.0
-        elif cat in ("forex", "commodities", "indices"):
-            trading_seconds_per_year = 260.0 * 24.0 * 3600.0
+        if str(timeframe).strip().lower() == "1d":
+            candles_per_year = 252.0 if cat == "stocks" else (260.0 if cat in ("forex", "commodities", "indices") else 365.0)
         else:
-            trading_seconds_per_year = 365.0 * 86400.0
-        candles_per_year = max(1.0, trading_seconds_per_year / tf_sec)
+            if cat == "stocks":
+                trading_seconds_per_year = 252.0 * 6.5 * 3600.0
+            elif cat in ("forex", "commodities", "indices"):
+                trading_seconds_per_year = 260.0 * 24.0 * 3600.0
+            else:
+                trading_seconds_per_year = 365.0 * 86400.0
+            candles_per_year = max(1.0, trading_seconds_per_year / tf_sec)
         sharpe = float((np.mean(eq_rets) / std) * math.sqrt(candles_per_year)) if std > 1e-9 else 0.0
     else:
         sharpe = 0.0
@@ -146,7 +149,7 @@ def _compute_backtest_metrics(
 def run_walk_forward_backtest(
     df: pd.DataFrame,
     timeframe: str = "5m",
-    initial_capital: float = 1000.0,
+    initial_capital: float = 26.32,
     trade_amount_usdt: float = 50.0,
     confidence_threshold: Optional[float] = None,
     stop_loss_pct: Optional[float] = None,
@@ -363,7 +366,7 @@ def compare_timeframes_from_db(db_path: str = "trading_data.db", symbol: str = "
     """Compara o desempenho walk-forward com custos reais usando o perfil único por timeframe."""
     db = TradingDatabase(db_path=db_path)
     results = []
-    for tf in ("1m", "5m", "15m", "30m", "1h"):
+    for tf in ("4h", "1d", "1h"):
         df = db.get_recent_candles(symbol, tf, limit=2000)
         if df.empty:
             continue

@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import re
 import sqlite3
 from contextlib import contextmanager
@@ -470,6 +471,11 @@ class LiveOrderApprovalStore:
                 raise PermissionError(
                     "Credenciais de PRODUÇÃO da Exness MT5 não configuradas antes de aprovar a execução."
                 )
+            from core.trading.risk import KILL_SWITCH_PATH
+            if os.path.exists(KILL_SWITCH_PATH):
+                raise PermissionError(
+                    f"Kill-switch STOP ativo ('{KILL_SWITCH_PATH}') — ordem mantida PENDING por segurança."
+                )
 
         now_iso = utc_now_str()
         with self._connect(write_immediate=True) as conn:
@@ -563,7 +569,7 @@ class LiveOrderApprovalStore:
                     raise RuntimeError(
                         f"Cotação ao vivo indisponível na Exness MT5 para {proposal['symbol']} — execução abortada por segurança."
                     )
-                max_drift = max(0.005, float(proposal["sl_pct"]) * 0.75)
+                max_drift = min(0.01, max(0.004, float(proposal["sl_pct"]) * 0.50))
                 drift = abs(live_p - ref_price) / ref_price if ref_price > 0 else 0.0
                 if drift > max_drift:
                     raise RuntimeError(
@@ -603,6 +609,19 @@ class LiveOrderApprovalStore:
                 ctx = json.loads(proposal.get("context_json") or "{}")
             except Exception:
                 ctx = {}
+
+            mb_meta = ctx.get("micro_bankroll_plan") if isinstance(ctx, dict) else None
+            if isinstance(mb_meta, dict) and mb_meta.get("micro_max_positions"):
+                max_pos_allowed = max(1, int(mb_meta["micro_max_positions"]))
+                with self._connect() as conn:
+                    r_open = conn.execute(
+                        "SELECT COUNT(*) AS n FROM open_positions WHERE mode IN ('live', 'mt5_live') AND status = 'OPEN'"
+                    ).fetchone()
+                    open_cnt = int(r_open["n"] or 0) if r_open else 0
+                if open_cnt >= max_pos_allowed:
+                    raise RuntimeError(
+                        f"Limite Micro-Caixa atingido: já existem {open_cnt}/{max_pos_allowed} posição(ões) Live aberta(s)."
+                    )
 
             order_opened = False
             opened = pm.try_open(
@@ -682,13 +701,21 @@ class LiveOrderApprovalStore:
         """
         db = TradingDatabase(db_path=self.db_path)
         now_ts = datetime.now(timezone.utc).timestamp()
-        # Lease inter-processo (15s) para evitar concorrência entre Bot Live e Dashboard
+        lease_token = f"{os.getpid()}:{now_ts + 15.0:.3f}:{id(self)}"
+        # Lease inter-processo (15s) fail-closed com token único para evitar sobreposição entre Bot Live e Dashboard
         try:
             with self._connect(write_immediate=True) as conn:
                 lease_row = conn.execute(
                     "SELECT value FROM account_settings WHERE key = 'telegram_poll_lease_until'"
                 ).fetchone()
-                lease_until = float(lease_row["value"]) if lease_row else 0.0
+                raw_lease = str(lease_row["value"] or "") if lease_row else ""
+                lease_until = 0.0
+                if raw_lease:
+                    parts = raw_lease.split(":")
+                    try:
+                        lease_until = float(parts[1]) if len(parts) >= 2 else float(raw_lease)
+                    except (TypeError, ValueError):
+                        lease_until = 0.0
                 if lease_until > now_ts:
                     return []
                 conn.execute(
@@ -697,10 +724,11 @@ class LiveOrderApprovalStore:
                     VALUES ('telegram_poll_lease_until', ?, ?)
                     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
                     """,
-                    (f"{now_ts + 15.0:.3f}", utc_now_str()),
+                    (lease_token, utc_now_str()),
                 )
-        except Exception:
-            pass
+        except Exception as lease_err:
+            logger.debug(f"[TELEGRAM POLL LEASE] Falha ao adquirir lease (fail-closed): {lease_err}")
+            return []
 
         try:
             return self._poll_telegram_admin_commands_locked(db)
@@ -708,7 +736,8 @@ class LiveOrderApprovalStore:
             try:
                 with self._connect(write_immediate=True) as conn:
                     conn.execute(
-                        "UPDATE account_settings SET value = '0' WHERE key = 'telegram_poll_lease_until'"
+                        "UPDATE account_settings SET value = '0' WHERE key = 'telegram_poll_lease_until' AND value = ?",
+                        (lease_token,),
                     )
             except Exception:
                 pass
@@ -725,6 +754,17 @@ class LiveOrderApprovalStore:
             return []
 
         authorized_chat_id = str(res.get("chat_id") or "").strip()
+        if not authorized_chat_id:
+            return []
+        authorized_admin_user_id = str(os.environ.get("TELEGRAM_ADMIN_USER_ID", "") or "").strip()
+        if not authorized_admin_user_id:
+            try:
+                from core.infra.env_store import get_env_value, read_env_file
+                from core.notifications.telegram import ENV_PATH as TG_ENV_PATH
+
+                authorized_admin_user_id = str(get_env_value(read_env_file(TG_ENV_PATH), "TELEGRAM_ADMIN_USER_ID", "")).strip()
+            except Exception:
+                authorized_admin_user_id = ""
         updates = res.get("updates") or []
         if not updates:
             return []
@@ -743,12 +783,14 @@ class LiveOrderApprovalStore:
             cb_data: str = ""
             raw_msg_text: str = ""
             sender_chat_id = ""
+            sender_user: Dict[str, Any] = {}
 
             if "callback_query" in upd:
                 cq = upd["callback_query"] or {}
                 cb_id = str(cq.get("id") or "")
                 msg_obj = cq.get("message") or {}
                 sender_chat_id = str((msg_obj.get("chat") or {}).get("id") or "")
+                sender_user = cq.get("from") or {}
                 cb_data = str(cq.get("data") or "").strip()
                 if cb_data.startswith("approve:") and cb_data.split(":", 1)[1].isdigit():
                     action_kind = "approve"
@@ -759,6 +801,7 @@ class LiveOrderApprovalStore:
             elif "message" in upd:
                 msg_obj = upd["message"] or {}
                 sender_chat_id = str((msg_obj.get("chat") or {}).get("id") or "")
+                sender_user = msg_obj.get("from") or {}
                 raw_msg_text = str(msg_obj.get("text") or "").strip()
                 m_app = _CMD_APPROVE_RE.match(raw_msg_text)
                 m_rej = _CMD_REJECT_RE.match(raw_msg_text)
@@ -769,9 +812,18 @@ class LiveOrderApprovalStore:
                     action_kind = "reject"
                     target_order_id = int(m_rej.group(1))
 
-            # Segurança estrita: aceita comandos/perguntas SOMENTE do chat autorizado do administrador
-            if sender_chat_id != authorized_chat_id:
+            # Segurança estrita: aceita comandos SOMENTE do chat autorizado (e bloqueia bots/usuários não autorizados)
+            if not sender_chat_id or sender_chat_id != authorized_chat_id:
                 continue
+            if bool(sender_user.get("is_bot", False)):
+                continue
+            sender_uid = str(sender_user.get("id") or "").strip()
+            if authorized_admin_user_id and sender_uid and sender_uid != authorized_admin_user_id:
+                continue
+            # Em grupos (chat_id negativo), aprovações/rejeições exigem TELEGRAM_ADMIN_USER_ID configurado
+            if authorized_chat_id.startswith("-") and action_kind in ("approve", "reject"):
+                if not authorized_admin_user_id or sender_uid != authorized_admin_user_id:
+                    continue
 
             if action_kind and target_order_id is not None:
                 try:

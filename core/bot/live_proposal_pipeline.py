@@ -56,19 +56,29 @@ def is_live_auto_execute_enabled(env_path: Optional[str] = None) -> bool:
 
 
 def fetch_live_free_usdt() -> Optional[float]:
-    """Consulta margem livre em USD na conta Exness MT5 para cálculo de micro-banca/juros compostos."""
+    """Consulta margem livre em USD na conta Exness MT5 (convertendo contas Cent USC / moedas locais)."""
     try:
         acct = mt5_broker.get_mt5_account_summary()
         if acct and acct.get("connected"):
+            if acct.get("free_margin_usd") is not None:
+                return float(acct["free_margin_usd"])
+            if acct.get("balance_usd") is not None:
+                return float(acct["balance_usd"])
+            factor = mt5_broker.currency_to_usd_factor(acct.get("currency"))
+            if factor is None:
+                logger.warning(
+                    f"⚠️ [LIVE FREE USD] Moeda de conta MT5 desconhecida ('{acct.get('currency')}') — fail-closed."
+                )
+                return None
             fm = acct.get("free_margin")
             if fm is not None:
-                return float(fm)
+                return round(float(fm) * factor, 2)
             bal = acct.get("balance")
             if bal is not None:
-                return float(bal)
+                return round(float(bal) * factor, 2)
             return 0.0
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning(f"⚠️ [LIVE FREE USD] Falha ao consultar margem livre MT5: {exc}")
     return None
 
 
@@ -163,12 +173,37 @@ def submit_live_proposal(
                         logger.warning(f"   🛡️ [MICRO-CAIXA 2× BLOQUEOU] {symbol}: {mb_res.get('reason')}")
                     return None
                 if not mb_res.get("bypass"):
+                    # P1-02: Impõe max_positions da fase Micro-Caixa (ex.: 1 posição por vez nas Fases 1/2/4)
+                    stage_max_pos = int(((mb_res.get("plan") or {}).get("stage") or {}).get("max_positions") or 1)
+                    open_live_cnt = 0
+                    try:
+                        acct_snap = mt5_broker.get_mt5_account_summary()
+                        if acct_snap.get("connected") and acct_snap.get("positions_ok", True):
+                            open_live_cnt = int(acct_snap.get("open_positions_count") or 0)
+                    except Exception:
+                        pass
+                    try:
+                        with runner.db._get_connection() as conn:
+                            r_cnt = conn.execute(
+                                "SELECT COUNT(*) AS n FROM open_positions WHERE mode IN ('live', 'mt5_live') AND status = 'OPEN'"
+                            ).fetchone()
+                            open_live_cnt = max(open_live_cnt, int(r_cnt["n"] or 0) if r_cnt else 0)
+                    except Exception:
+                        pass
+                    if open_live_cnt >= stage_max_pos:
+                        if log_events:
+                            logger.warning(
+                                f"   🛡️ [MICRO-CAIXA 2× BLOQUEOU] {symbol}: limite de {stage_max_pos} posição(ões) "
+                                f"simultânea(s) da fase já atingido ({open_live_cnt} aberta(s))."
+                            )
+                        return None
                     live_amount = min(max_amt_cfg, float(mb_res["alloc_usd"]))
                     micro_note = str(mb_res.get("note") or "")
                     micro_plan_meta = {
                         "micro_lots": mb_res.get("lots"),
                         "micro_risk_usd": mb_res.get("risk_usd"),
                         "micro_risk_pct": mb_res.get("risk_pct"),
+                        "micro_max_positions": stage_max_pos,
                         "micro_stage": (mb_res.get("plan") or {}).get("stage", {}).get("name"),
                         "micro_progress_pct": (mb_res.get("plan") or {}).get("progress_pct"),
                     }
@@ -234,7 +269,7 @@ def submit_live_proposal(
                 decided_by="auto_live_engine",
                 note="Execução automática Conta Real (notificação de abertura enviada)",
             )
-            if runner.positions is not None and not runner.positions.in_position:
+            if runner.positions is not None and symbol == getattr(runner, "symbol", None) and not runner.positions.in_position:
                 try:
                     runner.positions.restore()
                 except Exception:
@@ -289,7 +324,7 @@ def scan_additional_live_opportunities(runner: Any) -> None:
             continue
         cand_model, cand_ver, _, cand_cols = loaded
         try:
-            cand_df = fetch_live_ohlcv(runner.exchange, symbol=cand_sym, timeframe=runner.timeframe, limit=120)
+            cand_df = fetch_live_ohlcv(runner.exchange, symbol=cand_sym, timeframe=runner.timeframe, limit=300)
             if cand_df.empty or len(cand_df) < 40:
                 continue
             closed_df = cand_df.iloc[:-1]
@@ -303,9 +338,21 @@ def scan_additional_live_opportunities(runner: Any) -> None:
             if pred != 1 or prob_up < runner.active_confidence:
                 continue
             feat_dict = row_df.iloc[0].to_dict()
+            last_trade_cand = None
+            consec_losses_cand = 0
+            try:
+                last_trade_cand = runner.db.get_last_trade(cand_sym, runner.timeframe, mode="live")
+            except Exception as err_lt:
+                logger.debug(f"[SCANNER CONTA REAL] Falha ao consultar last_trade de {cand_sym}: {err_lt}")
+            try:
+                consec_losses_cand = runner.positions.risk.consecutive_losses() if runner.positions.risk else 0
+            except Exception:
+                consec_losses_cand = 0
             safe_ok, _ = entry_guard.evaluate_entry_safety(
                 features_row=feat_dict,
                 macro_snapshot=runner.last_macro,
+                last_trade=last_trade_cand,
+                consecutive_losses=consec_losses_cand,
             )
             if not safe_ok:
                 continue

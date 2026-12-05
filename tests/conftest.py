@@ -30,6 +30,16 @@ def isolate_alerts_and_logs(monkeypatch, tmp_path):
         monkeypatch.setattr(wa_mod, "ENV_PATH", iso_env)
     except Exception:
         pass
+    try:
+        from core.mt5 import config as mt5_cfg_mod
+        monkeypatch.setattr(mt5_cfg_mod, "ENV_PATH", iso_env)
+    except Exception:
+        pass
+    try:
+        from dashboard import security as dash_sec_mod
+        monkeypatch.setattr(dash_sec_mod, "ENV_PATH", iso_env)
+    except Exception:
+        pass
     for env_key in (
         "TELEGRAM_BOT_TOKEN",
         "TELEGRAM_CHAT_ID",

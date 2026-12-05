@@ -58,12 +58,26 @@ logger.setLevel(logging.INFO)
 
 
 class _WindowsSafeRotatingFileHandler(RotatingFileHandler):
-    """RotatingFileHandler tolerante a PermissionError no Windows quando `ver_logs.bat` lê o log."""
+    """RotatingFileHandler tolerante a PermissionError no Windows com cooldown anti-thrashing."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._last_rollover_fail_mono: float = 0.0
+
+    def shouldRollover(self, record) -> int:
+        if self._last_rollover_fail_mono > 0.0:
+            import time as _time
+            if (_time.monotonic() - self._last_rollover_fail_mono) < 60.0:
+                return 0
+        return super().shouldRollover(record)
 
     def doRollover(self) -> None:
         try:
             super().doRollover()
+            self._last_rollover_fail_mono = 0.0
         except PermissionError:
+            import time as _time
+            self._last_rollover_fail_mono = _time.monotonic()
             if self.stream is None:
                 self.stream = self._open()
 
@@ -81,6 +95,11 @@ def setup_logging(log_path: Optional[str] = None, console: bool = True) -> loggi
         isinstance(h, logging.StreamHandler) and not isinstance(h, logging.FileHandler)
         for h in logger.handlers
     ):
+        try:
+            if hasattr(sys.stdout, "reconfigure"):
+                sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
         stream_h = logging.StreamHandler(sys.stdout)
         stream_h.setFormatter(formatter)
         logger.addHandler(stream_h)

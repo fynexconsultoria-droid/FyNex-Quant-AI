@@ -19,9 +19,11 @@ from core.database import TradingDatabase
 from core.logging_setup import DEFAULT_DB_PATH
 from core.markets.catalog import MARKET_INSTRUMENTS
 
-DEFAULT_MICRO_INITIAL_BRL = 200.0
+DEFAULT_MICRO_INITIAL_BRL = 150.0
 DEFAULT_MICRO_TARGET_MULT = 2.0
 DEFAULT_USD_BRL_RATE = 5.70
+DEFAULT_MICRO_ACCOUNT_TYPE = "cent"
+DEFAULT_MICRO_CAPITAL_USD = round(DEFAULT_MICRO_INITIAL_BRL / DEFAULT_USD_BRL_RATE, 2)
 
 # Escada progressiva de 4 fases para dobrar o capital com sobrevivência máxima
 MICRO_STAGES: Tuple[Dict[str, Any], ...] = (
@@ -51,7 +53,7 @@ MICRO_STAGES: Tuple[Dict[str, Any], ...] = (
         "min_rr": 1.6,
         "min_score_bonus": 0.0,
         "floor_mult": 1.05,  # protege o capital inicial (+5% acima da base!)
-        "summary": "Juros compostos ativos sobre o lucro acumulado, com piso de proteção acima dos R$ 200.",
+        "summary": "Juros compostos ativos sobre o lucro acumulado, com piso de proteção acima do capital inicial.",
     },
     {
         "stage": 3,
@@ -131,9 +133,9 @@ class MicroBankrollManager:
         target_mult = max(1.2, min(10.0, _safe_float(self.db.get_account_setting("micro_target_mult", str(DEFAULT_MICRO_TARGET_MULT)), DEFAULT_MICRO_TARGET_MULT)))
         saved_rate = _safe_float(self.db.get_account_setting("micro_usd_brl", str(DEFAULT_USD_BRL_RATE)), DEFAULT_USD_BRL_RATE)
         usd_brl = _live_usd_brl_rate(fallback=saved_rate)
-        acc_type = (self.db.get_account_setting("micro_account_type", "standard") or "standard").strip().lower()
+        acc_type = (self.db.get_account_setting("micro_account_type", DEFAULT_MICRO_ACCOUNT_TYPE) or DEFAULT_MICRO_ACCOUNT_TYPE).strip().lower()
         if acc_type not in ("standard", "cent"):
-            acc_type = "standard"
+            acc_type = DEFAULT_MICRO_ACCOUNT_TYPE
         auto_advance = _safe_bool(self.db.get_account_setting("micro_auto_advance_cycle", "1"), True)
         lock_on_target = _safe_bool(self.db.get_account_setting("micro_lock_on_target", "0"), False)
         max_single_risk_cap = max(2.0, min(10.0, _safe_float(self.db.get_account_setting("micro_max_single_risk_pct", "5.5"), 5.5)))
@@ -457,8 +459,8 @@ class MicroBankrollManager:
 
         if cfg["account_type"] == "standard" and eq_brl <= 500.0:
             broker_tip = (
-                "Dica Crítica para R$ 200: abra uma conta Exness Standard Cent (USC) — "
-                "seus R$ 200 viram ~3.500 USC e liberam 100% dos ativos com risco exato de 2,5% e rollover infinito."
+                f"Dica Crítica para R$ {eq_brl:.0f}: use conta Exness Standard Cent (USC) — "
+                f"seus R$ {eq_brl:.0f} viram ~{int(round(eq_usd * 100))} USC e liberam 100% dos ativos em micro-lotes com risco exato de 2,5%."
             )
         elif cfg["auto_advance_cycle"]:
             broker_tip = (

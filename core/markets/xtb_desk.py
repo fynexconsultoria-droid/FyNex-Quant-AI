@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import sqlite3
 import sys
+import time
 from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterator, List, Optional
 
 import alerts
@@ -19,7 +21,7 @@ from core.logging_setup import logger
 from core.markets.catalog import MARKET_INSTRUMENTS
 from core.markets.yahoo_feed import FOREX_QUOTE_CACHE, fetch_any_quote
 
-DEFAULT_XTB_CAPITAL_USD = 10_000.0
+DEFAULT_XTB_CAPITAL_USD = 26.32  # R$ 150,00 @ 5.70 (Banca Realista Micro-Caixa / Standard Cent)
 
 
 def _is_finite_pos(val: Any) -> bool:
@@ -74,6 +76,8 @@ class XTBDeskStore:
             """)
             ensure_column(conn, "xtb_positions", "mt5_ticket", "INTEGER DEFAULT 0")
             ensure_column(conn, "xtb_positions", "status", "TEXT NOT NULL DEFAULT 'OPEN'")
+            ensure_column(conn, "xtb_positions", "account", "TEXT NOT NULL DEFAULT 'demo'")
+            ensure_column(conn, "xtb_positions", "status_updated_at", "TEXT DEFAULT ''")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS xtb_trades (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -92,6 +96,11 @@ class XTBDeskStore:
                     closed_at TEXT NOT NULL
                 );
             """)
+            ensure_column(conn, "xtb_trades", "account", "TEXT NOT NULL DEFAULT 'demo'")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_xtb_positions_status_sym ON xtb_positions (status, symbol);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_xtb_trades_closed_at ON xtb_trades (closed_at DESC);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_xtb_trades_cat_closed ON xtb_trades (category, closed_at DESC);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_xtb_trades_sym_id ON xtb_trades (symbol, id DESC);")
 
     @staticmethod
     def _cross_usd_rate(currency: str, fallback: float = 1.0) -> float:
@@ -182,16 +191,66 @@ class XTBDeskStore:
                 ).fetchone()
         return float(row["total"] or 0.0) if row else 0.0
 
+    def _get_desk_settings(self, conn: sqlite3.Connection) -> Dict[str, Any]:
+        """Lê configurações do Micro-Caixa (Cent vs Standard, banca base e baseline de PnL) sem falhar se tabela não existir."""
+        acc_type = "cent"
+        baseline_id = 0
+        base_capital_usd = DEFAULT_XTB_CAPITAL_USD
+        try:
+            tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_settings'"
+            ).fetchone()
+            if tbl:
+                rows = {
+                    str(r["key"]): str(r["value"])
+                    for r in conn.execute(
+                        "SELECT key, value FROM account_settings WHERE key IN "
+                        "('micro_account_type', 'xtb_pnl_baseline_id', 'micro_initial_brl', 'micro_usd_brl', 'micro_bankroll_enabled')"
+                    ).fetchall()
+                }
+                raw_type = str(rows.get("micro_account_type", "cent") or "cent").strip().lower()
+                if raw_type in ("cent", "standard"):
+                    acc_type = raw_type
+                try:
+                    baseline_id = max(0, int(float(rows.get("xtb_pnl_baseline_id", "0") or 0)))
+                except (TypeError, ValueError):
+                    baseline_id = 0
+                if "micro_initial_brl" in rows:
+                    try:
+                        init_brl = max(50.0, float(rows["micro_initial_brl"]))
+                        rate = max(3.0, min(10.0, float(rows.get("micro_usd_brl", "5.70") or 5.70)))
+                        base_capital_usd = round(init_brl / rate, 2)
+                    except (TypeError, ValueError):
+                        base_capital_usd = DEFAULT_XTB_CAPITAL_USD
+        except Exception:
+            pass
+        return {
+            "account_type": acc_type,
+            "baseline_id": baseline_id,
+            "base_capital_usd": base_capital_usd,
+        }
+
     def _realized_pnl_usd(self, conn: sqlite3.Connection) -> float:
-        row = conn.execute("SELECT COALESCE(SUM(pnl_usd), 0.0) AS total FROM xtb_trades").fetchone()
+        baseline_id = int(self._get_desk_settings(conn).get("baseline_id", 0) or 0)
+        if baseline_id > 0:
+            row = conn.execute(
+                "SELECT COALESCE(SUM(pnl_usd), 0.0) AS total FROM xtb_trades WHERE id > ?",
+                (baseline_id,),
+            ).fetchone()
+        else:
+            row = conn.execute("SELECT COALESCE(SUM(pnl_usd), 0.0) AS total FROM xtb_trades").fetchone()
         return float(row["total"] or 0.0) if row else 0.0
 
     def _used_margin_usd(self, conn: sqlite3.Connection) -> float:
-        row = conn.execute("SELECT COALESCE(SUM(margin_usd), 0.0) AS total FROM xtb_positions").fetchone()
+        row = conn.execute(
+            "SELECT COALESCE(SUM(margin_usd), 0.0) AS total FROM xtb_positions WHERE COALESCE(status, 'OPEN') IN ('OPEN', 'PENDING')"
+        ).fetchone()
         return float(row["total"] or 0.0) if row else 0.0
 
     def _cached_floating_pnl_usd(self, conn: sqlite3.Connection) -> float:
-        rows = conn.execute("SELECT symbol, category, side, lots, contract_size, entry_price FROM xtb_positions").fetchall()
+        rows = conn.execute(
+            "SELECT symbol, category, side, lots, contract_size, entry_price FROM xtb_positions WHERE COALESCE(status, 'OPEN') = 'OPEN'"
+        ).fetchall()
         total = 0.0
         for r in rows:
             hit, q = FOREX_QUOTE_CACHE.peek(r["symbol"])
@@ -215,6 +274,10 @@ class XTBDeskStore:
         quote_override: Optional[Dict[str, Any]] = None,
         allow_mt5_live: bool = False,
         route_mt5: Optional[bool] = None,
+        account: str = "demo",
+        reject_if_symbol_open: bool = False,
+        max_open_in_category: Optional[int] = None,
+        account_type: Optional[str] = None,
     ) -> Dict[str, Any]:
         sym = symbol.upper()
         inst = MARKET_INSTRUMENTS.get(sym)
@@ -225,14 +288,27 @@ class XTBDeskStore:
         if side_u not in ("BUY", "SELL"):
             raise ValueError("Lado da ordem inválido: use 'BUY' ou 'SELL'.")
 
+        with self._connect() as _cfg_conn:
+            desk_cfg = self._get_desk_settings(_cfg_conn)
+        eff_acc_type = (
+            str(account_type).strip().lower()
+            if account_type is not None
+            else str(desk_cfg.get("account_type", "cent"))
+        )
+        if eff_acc_type not in ("cent", "standard"):
+            eff_acc_type = "cent"
+        eff_min_lot = min(0.01, float(inst["min_lot"])) if eff_acc_type == "cent" else float(inst["min_lot"])
+
         if not _is_finite_pos(lots):
-            raise ValueError(f"Lote inválido: informe um número finito maior que zero (mínimo {inst['min_lot']}).")
+            raise ValueError(f"Lote inválido: informe um número finito maior que zero (mínimo {eff_min_lot}).")
         lots_f = float(lots)
-        if lots_f < float(inst["min_lot"]) or lots_f > 1000.0:
-            raise ValueError(f"Lote fora do intervalo permitido (mínimo {inst['min_lot']}, máximo 1000).")
+        if lots_f < eff_min_lot or lots_f > 1000.0:
+            raise ValueError(f"Lote fora do intervalo permitido (mínimo {eff_min_lot}, máximo 1000).")
 
         lev = max(1, min(int(leverage), int(inst["max_leverage"])))
         quote = quote_override if quote_override is not None else _resolve_fetch_any_quote()(sym)
+        if quote_override is None and bool(quote.get("stale", False)):
+            raise ValueError(f"Cotação defasada (stale) para {sym} — entrada bloqueada por segurança.")
         entry_price = float((quote.get("ask") if side_u == "BUY" else quote.get("bid")) or 0.0)
         if not _is_finite_pos(entry_price):
             entry_price = float(quote.get("price") or 0.0)
@@ -265,15 +341,34 @@ class XTBDeskStore:
                 if side_u == "SELL" and tp_price >= entry_price:
                     raise ValueError("Take Profit em ordem SELL deve ficar abaixo do preço de entrada.")
 
-        contract_size = float(inst["contract_size"])
+        cent_divisor = 100.0 if eff_acc_type == "cent" else 1.0
+        contract_size = float(inst["contract_size"]) / cent_divisor
         notional = self.calculate_notional_usd(sym, lots_f, entry_price, contract_size)
         margin_usd = max(0.01, round(notional / lev, 2))
 
         # Reserva atômica de margem e slot em `xtb_positions` (`status='PENDING'`) sob `BEGIN IMMEDIATE`
         # ANTES de rotear qualquer ordem à corretora MT5 (elimina corrida TOCTOU / ordens duplicadas).
         opened_at = utc_now_str()
+        acc_clean = "live" if str(account or "demo").strip().lower() == "live" else "demo"
         with self._connect(write_immediate=True) as conn:
-            pre_balance = DEFAULT_XTB_CAPITAL_USD + self._realized_pnl_usd(conn)
+            if reject_if_symbol_open:
+                dup = conn.execute(
+                    "SELECT id FROM xtb_positions WHERE symbol = ? AND COALESCE(status, 'OPEN') IN ('OPEN', 'PENDING') LIMIT 1",
+                    (sym,),
+                ).fetchone()
+                if dup is not None:
+                    raise ValueError(f"Já existe posição aberta ou em envio para {sym} (#{dup['id']}).")
+            if max_open_in_category is not None and int(max_open_in_category) > 0:
+                cat_cnt = conn.execute(
+                    "SELECT COUNT(*) AS n FROM xtb_positions WHERE category = ? AND COALESCE(status, 'OPEN') IN ('OPEN', 'PENDING')",
+                    (inst["category"],),
+                ).fetchone()
+                if cat_cnt is not None and int(cat_cnt["n"] or 0) >= int(max_open_in_category):
+                    raise ValueError(
+                        f"Limite máximo de {int(max_open_in_category)} posição(ões) aberta(s) na categoria '{inst['category']}' atingido."
+                    )
+            base_cap = float(self._get_desk_settings(conn).get("base_capital_usd", DEFAULT_XTB_CAPITAL_USD))
+            pre_balance = base_cap + self._realized_pnl_usd(conn)
             pre_floating = min(0.0, self._cached_floating_pnl_usd(conn))
             pre_free_margin = (pre_balance + pre_floating) - self._used_margin_usd(conn)
             if margin_usd > pre_free_margin:
@@ -283,10 +378,10 @@ class XTBDeskStore:
             cur = conn.execute(
                 """
                 INSERT INTO xtb_positions
-                    (symbol, category, side, lots, contract_size, leverage, entry_price, margin_usd, sl_price, tp_price, opened_at, mt5_ticket, status)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'PENDING')
+                    (symbol, category, side, lots, contract_size, leverage, entry_price, margin_usd, sl_price, tp_price, opened_at, mt5_ticket, status, account, status_updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 'PENDING', ?, ?)
                 """,
-                (sym, inst["category"], side_u, lots_f, contract_size, lev, entry_price, margin_usd, sl_price, tp_price, opened_at),
+                (sym, inst["category"], side_u, lots_f, contract_size, lev, entry_price, margin_usd, sl_price, tp_price, opened_at, acc_clean, opened_at),
             )
             pos_id = cur.lastrowid
 
@@ -295,60 +390,73 @@ class XTBDeskStore:
         should_attempt_mt5 = (quote_override is None) if route_mt5 is None else bool(route_mt5)
         try:
             if should_attempt_mt5:
-                try:
-                    from core import mt5 as mt5_broker
+                from core import mt5 as mt5_broker
 
-                    route_demo, _ = mt5_broker.should_route_to_mt5(account_mode="demo")
-                    route_live = False
-                    if not route_demo and allow_mt5_live:
-                        try:
-                            import trading_bot
-                            if getattr(trading_bot, "LIVE_TRADING_ENABLED", False):
-                                route_live, _ = mt5_broker.should_route_to_mt5(account_mode="live")
-                        except Exception:
-                            route_live = False
-                    if route_demo or route_live:
-                        mt5_res = mt5_broker.execute_mt5_market_order(
-                            symbol=sym,
-                            side=side_u,
-                            volume_lots=lots_f,
-                            sl_price=sl_price,
-                            tp_price=tp_price,
-                            comment="FyNex Desk AI",
+                route_demo, _ = mt5_broker.should_route_to_mt5(account_mode="demo")
+                route_live = False
+                if not route_demo and allow_mt5_live:
+                    try:
+                        import trading_bot
+                        if getattr(trading_bot, "LIVE_TRADING_ENABLED", False):
+                            route_live, _ = mt5_broker.should_route_to_mt5(account_mode="live")
+                    except Exception:
+                        route_live = False
+                if route_demo or route_live:
+                    acc_clean = "live" if route_live else "demo"
+                    mt5_res = mt5_broker.execute_mt5_market_order(
+                        symbol=sym,
+                        side=side_u,
+                        volume_lots=lots_f,
+                        sl_price=sl_price,
+                        tp_price=tp_price,
+                        comment="FyNex Desk AI",
+                    )
+                    if mt5_res.get("success"):
+                        raw_tid = str(mt5_res.get("order_id") or mt5_res.get("deal_id") or "0")
+                        mt5_ticket = int(raw_tid) if raw_tid.isdigit() else 0
+                        if _is_finite_pos(mt5_res.get("price")):
+                            entry_price = float(mt5_res["price"])
+                        if _is_finite_pos(mt5_res.get("lots")):
+                            lots_f = float(mt5_res["lots"])
+                        if _is_finite_pos(mt5_res.get("sl_price")):
+                            sl_price = float(mt5_res["sl_price"])
+                        if _is_finite_pos(mt5_res.get("tp_price")):
+                            tp_price = float(mt5_res["tp_price"])
+                        notional = self.calculate_notional_usd(sym, lots_f, entry_price, contract_size)
+                        margin_usd = max(0.01, round(notional / lev, 2))
+                        mt5_exec_note = f"MT5 #{mt5_ticket}"
+                        logger.info(
+                            f"✅ [EXNESS MT5 DESK] Ordem {side_u} {lots_f} lote(s) em {sym} aberta @ {entry_price} (Ticket #{mt5_ticket})"
                         )
-                        if mt5_res.get("success"):
-                            raw_tid = str(mt5_res.get("order_id") or "0")
-                            mt5_ticket = int(raw_tid) if raw_tid.isdigit() else 0
-                            if _is_finite_pos(mt5_res.get("price")):
-                                entry_price = float(mt5_res["price"])
-                            if _is_finite_pos(mt5_res.get("lots")):
-                                lots_f = float(mt5_res["lots"])
-                            if _is_finite_pos(mt5_res.get("sl_price")):
-                                sl_price = float(mt5_res["sl_price"])
-                            if _is_finite_pos(mt5_res.get("tp_price")):
-                                tp_price = float(mt5_res["tp_price"])
-                            notional = self.calculate_notional_usd(sym, lots_f, entry_price, contract_size)
-                            margin_usd = max(0.01, round(notional / lev, 2))
-                            mt5_exec_note = f"MT5 #{mt5_ticket}"
-                            logger.info(
-                                f"✅ [EXNESS MT5 DESK] Ordem {side_u} {lots_f} lote(s) em {sym} aberta @ {entry_price} (Ticket #{mt5_ticket})"
-                            )
-                        else:
-                            mt5_exec_note = str(mt5_res.get("message") or "Falha MT5")
-                            logger.warning(f"⚠️ [EXNESS MT5 DESK] Ordem em {sym} não executada no MT5: {mt5_exec_note}")
-                except Exception as mt5_err:
-                    logger.warning(f"⚠️ [EXNESS MT5 DESK] Erro ao rotear {sym} para Exness MT5: {mt5_err}")
+                    else:
+                        # P0-12: Ordem rejeitada pela corretora MT5 -> NÃO criar posição fantasma OPEN!
+                        mt5_exec_note = str(mt5_res.get("message") or "Falha MT5")
+                        logger.warning(f"⚠️ [EXNESS MT5 DESK] Ordem em {sym} recusada no MT5 (abortando abertura local): {mt5_exec_note}")
+                        raise RuntimeError(f"Ordem em {sym} não executada na Exness MT5: {mt5_exec_note}")
 
-            with self._connect(write_immediate=True) as conn:
-                conn.execute(
-                    """
-                    UPDATE xtb_positions
-                    SET lots = ?, entry_price = ?, margin_usd = ?, sl_price = ?, tp_price = ?,
-                        mt5_ticket = ?, status = 'OPEN'
-                    WHERE id = ?
-                    """,
-                    (lots_f, entry_price, margin_usd, sl_price, tp_price, mt5_ticket, pos_id),
-                )
+            upd_ts = utc_now_str()
+            for attempt in range(3):
+                try:
+                    with self._connect(write_immediate=True) as conn:
+                        conn.execute(
+                            """
+                            UPDATE xtb_positions
+                            SET lots = ?, entry_price = ?, margin_usd = ?, sl_price = ?, tp_price = ?,
+                                mt5_ticket = ?, status = 'OPEN', account = ?, status_updated_at = ?
+                            WHERE id = ?
+                            """,
+                            (lots_f, entry_price, margin_usd, sl_price, tp_price, mt5_ticket, acc_clean, upd_ts, pos_id),
+                        )
+                    break
+                except Exception as upd_err:
+                    if attempt == 2:
+                        if mt5_ticket > 0:
+                            logger.critical(
+                                f"🆘 [EXNESS MT5 DESK] Posição MT5 #{mt5_ticket} ({sym}) aberta na corretora, "
+                                f"mas falhou ao promover PENDING->{pos_id} no SQLite: {upd_err}"
+                            )
+                        raise
+                    time.sleep(0.15 * (attempt + 1))
         except Exception:
             if mt5_ticket <= 0:
                 try:
@@ -393,20 +501,24 @@ class XTBDeskStore:
         quote_override: Optional[Dict[str, Any]] = None,
         sync_mt5: bool = True,
     ) -> Dict[str, Any]:
-        # Transição atômica OPEN -> CLOSING sob BEGIN IMMEDIATE evita fechamentos concorrentes duplicados
+        # Transição atômica estritamente OPEN -> CLOSING sob BEGIN IMMEDIATE (nunca encerra PENDING/CLOSING)
+        now_upd = utc_now_str()
         with self._connect(write_immediate=True) as conn:
             row = conn.execute("SELECT * FROM xtb_positions WHERE id = ?", (int(position_id),)).fetchone()
             if not row:
                 raise ValueError(f"Posição #{position_id} não encontrada.")
             pos = dict(row)
-            if str(pos.get("status") or "OPEN").upper() == "CLOSING":
+            cur_status = str(pos.get("status") or "OPEN").upper()
+            if cur_status == "CLOSING":
                 raise ValueError(f"Posição #{position_id} já está sendo encerrada por outra operação.")
+            if cur_status == "PENDING":
+                raise ValueError(f"Posição #{position_id} ainda está em envio (PENDING) — aguarde confirmação.")
             upd = conn.execute(
-                "UPDATE xtb_positions SET status = 'CLOSING' WHERE id = ? AND COALESCE(status, 'OPEN') != 'CLOSING'",
-                (int(position_id),),
+                "UPDATE xtb_positions SET status = 'CLOSING', status_updated_at = ? WHERE id = ? AND COALESCE(status, 'OPEN') = 'OPEN'",
+                (now_upd, int(position_id)),
             )
             if upd.rowcount != 1:
-                raise ValueError(f"Posição #{position_id} já foi fechada por outra operação.")
+                raise ValueError(f"Posição #{position_id} já foi fechada ou alterada por outra operação.")
 
         def _revert_closing() -> None:
             try:
@@ -426,33 +538,58 @@ class XTBDeskStore:
             if not _is_finite_pos(exit_price):
                 raise ValueError(f"Cotação indisponível para encerrar posição #{position_id} ({pos['symbol']}).")
 
+            real_pnl_override: Optional[float] = None
             if sync_mt5 and int(pos.get("mt5_ticket") or 0) > 0:
                 from core import mt5 as mt5_broker
 
-                c_res = mt5_broker.close_mt5_position(int(pos["mt5_ticket"]))
+                tid_int = int(pos["mt5_ticket"])
+                c_res = mt5_broker.close_mt5_position(tid_int)
                 if c_res.get("success"):
                     if _is_finite_pos(c_res.get("close_price")):
                         exit_price = float(c_res["close_price"])
+                    try:
+                        deal = mt5_broker.get_mt5_position_close_deal(tid_int)
+                        if deal is not None and deal.get("net_pnl_usd") is not None:
+                            real_pnl_override = float(deal["net_pnl_usd"])
+                            if _is_finite_pos(deal.get("exit_price")):
+                                exit_price = float(deal["exit_price"])
+                    except Exception:
+                        pass
                     logger.info(
-                        f"✅ [EXNESS MT5 DESK] Posição #{pos['mt5_ticket']} ({pos['symbol']}) encerrada na Exness MT5 ({reason}) @ {exit_price}."
+                        f"✅ [EXNESS MT5 DESK] Posição #{tid_int} ({pos['symbol']}) encerrada na Exness MT5 ({reason}) @ {exit_price}."
                     )
                 elif c_res.get("not_found"):
+                    try:
+                        deal = mt5_broker.get_mt5_position_close_deal(tid_int)
+                        if deal is not None:
+                            if _is_finite_pos(deal.get("exit_price")):
+                                exit_price = float(deal["exit_price"])
+                            if deal.get("net_pnl_usd") is not None:
+                                real_pnl_override = float(deal["net_pnl_usd"])
+                            if deal.get("reason") and reason == "MANUAL":
+                                reason = str(deal["reason"])
+                    except Exception:
+                        pass
                     logger.info(
-                        f"ℹ️ [EXNESS MT5 DESK] Ticket #{pos['mt5_ticket']} ({pos['symbol']}) já estava encerrado na corretora — sincronizando local."
+                        f"ℹ️ [EXNESS MT5 DESK] Ticket #{tid_int} ({pos['symbol']}) já estava encerrado na corretora — sincronizando local."
                     )
                 else:
                     msg = str(c_res.get("message") or "Falha ao encerrar ticket na corretora MT5.")
                     logger.error(
-                        f"🆘 [EXNESS MT5 DESK] Falha ao fechar ticket #{pos['mt5_ticket']} ({pos['symbol']}): {msg}. "
+                        f"🆘 [EXNESS MT5 DESK] Falha ao fechar ticket #{tid_int} ({pos['symbol']}): {msg}. "
                         "Mantendo posição aberta no SQLite para evitar posição órfã."
                     )
-                    raise RuntimeError(f"Falha ao fechar posição #{pos['mt5_ticket']} na corretora MT5: {msg}")
+                    raise RuntimeError(f"Falha ao fechar posição #{tid_int} na corretora MT5: {msg}")
 
-            pnl_usd = round(
-                self.calculate_pnl_usd(
-                    pos["symbol"], pos["side"], pos["lots"], pos["contract_size"], pos["entry_price"], exit_price
-                ),
-                2,
+            pnl_usd = (
+                round(real_pnl_override, 2)
+                if real_pnl_override is not None
+                else round(
+                    self.calculate_pnl_usd(
+                        pos["symbol"], pos["side"], pos["lots"], pos["contract_size"], pos["entry_price"], exit_price
+                    ),
+                    2,
+                )
             )
             pnl_pct = round((pnl_usd / pos["margin_usd"] * 100.0), 2) if pos["margin_usd"] > 0 else 0.0
             closed_at = utc_now_str()
@@ -549,13 +686,60 @@ class XTBDeskStore:
         Para posições com `mt5_ticket > 0`, só aciona Breakeven/SL/TP se a cotação vier do MT5 (`source == 'mt5'`),
         evitando liquidação indevida por divergência Yahoo Futuros vs Exness Spot.
         """
+        if not read_only:
+            # Recuperação de linhas presas em PENDING/CLOSING há >90s após crash de processo
+            stale_cutoff = (datetime.now(timezone.utc) - timedelta(seconds=90)).strftime("%Y-%m-%d %H:%M:%S")
+            try:
+                with self._connect(write_immediate=True) as conn:
+                    conn.execute(
+                        """
+                        UPDATE xtb_positions
+                        SET status = 'OPEN', status_updated_at = ?
+                        WHERE status = 'CLOSING'
+                          AND COALESCE(NULLIF(status_updated_at, ''), opened_at) <= ?
+                        """,
+                        (utc_now_str(), stale_cutoff),
+                    )
+                    conn.execute(
+                        """
+                        DELETE FROM xtb_positions
+                        WHERE status = 'PENDING' AND COALESCE(mt5_ticket, 0) <= 0
+                          AND COALESCE(NULLIF(status_updated_at, ''), opened_at) <= ?
+                        """,
+                        (stale_cutoff,),
+                    )
+            except Exception:
+                pass
+
         with self._connect() as conn:
-            pos_rows = [dict(r) for r in conn.execute("SELECT * FROM xtb_positions ORDER BY id DESC").fetchall()]
+            pos_rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM xtb_positions WHERE COALESCE(status, 'OPEN') = 'OPEN' ORDER BY id DESC"
+                ).fetchall()
+            ]
             trade_rows = [dict(r) for r in conn.execute("SELECT * FROM xtb_trades ORDER BY id DESC LIMIT 30").fetchall()]
             realized_pnl = self._realized_pnl_usd(conn)
 
         quote_fn = _resolve_fetch_any_quote()
         quotes_map: Dict[str, Dict[str, Any]] = dict(live_prices or {})
+        mt5_open_tickets: Optional[set[int]] = None
+        has_mt5_pos = any(int(p.get("mt5_ticket") or 0) > 0 for p in pos_rows)
+        if not read_only and has_mt5_pos:
+            try:
+                from core import mt5 as mt5_broker
+
+                acct_snap = mt5_broker.get_mt5_account_summary()
+                if acct_snap.get("connected") and acct_snap.get("positions_ok", True):
+                    mt5_open_tickets = {int(p.get("ticket", 0)) for p in (acct_snap.get("positions") or [])}
+                for p in pos_rows:
+                    if int(p.get("mt5_ticket") or 0) > 0 and p["symbol"] not in quotes_map:
+                        tk = mt5_broker.fetch_mt5_ticker(p["symbol"])
+                        if tk and _is_finite_pos(tk.get("price")):
+                            quotes_map[p["symbol"]] = tk
+            except Exception as mt5_sync_err:
+                logger.debug(f"[EXNESS MT5 DESK] Falha ao sincronizar snapshot MT5: {mt5_sync_err}")
+
         unique_syms = {p["symbol"] for p in pos_rows if p["symbol"] not in quotes_map}
         for sym in unique_syms:
             try:
@@ -568,6 +752,33 @@ class XTBDeskStore:
         used_margin = 0.0
 
         for pos in pos_rows:
+            mt5_tid = int(pos.get("mt5_ticket") or 0)
+            # P1-17: Reconcilia automaticamente posições já fechadas por SL/TP nativo no MT5
+            if (not read_only) and mt5_tid > 0 and mt5_open_tickets is not None and mt5_tid not in mt5_open_tickets:
+                try:
+                    q_rec = quotes_map.get(pos["symbol"]) or {"price": pos["entry_price"], "bid": pos["entry_price"], "ask": pos["entry_price"]}
+                    closed = self.close_position(pos["id"], reason="MT5_SL_TP", quote_override=q_rec, sync_mt5=True)
+                    realized_pnl += closed["pnl_usd"]
+                    trade_rows.insert(0, {
+                        "id": closed.get("trade_id") or closed["closed_id"],
+                        "symbol": pos["symbol"],
+                        "category": pos["category"],
+                        "side": pos["side"],
+                        "lots": pos["lots"],
+                        "leverage": pos["leverage"],
+                        "entry_price": pos["entry_price"],
+                        "exit_price": closed["exit_price"],
+                        "margin_usd": pos["margin_usd"],
+                        "pnl_usd": closed["pnl_usd"],
+                        "pnl_pct": closed["pnl_pct"],
+                        "reason": closed.get("reason") or "MT5_SL_TP",
+                        "opened_at": pos["opened_at"],
+                        "closed_at": closed["closed_at"],
+                    })
+                    continue
+                except (ValueError, RuntimeError):
+                    pass
+
             q = quotes_map.get(pos["symbol"]) or {}
             mark = float((q.get("bid") if pos["side"] == "BUY" else q.get("ask")) or 0.0)
             if mark <= 0:
@@ -575,7 +786,6 @@ class XTBDeskStore:
 
             sl = pos.get("sl_price")
             tp = pos.get("tp_price")
-            mt5_tid = int(pos.get("mt5_ticket") or 0)
             quote_source = str(q.get("source") or "").lower()
             # Posições com ticket MT5 nunca devem ser fechadas/ajustadas por cotação Yahoo Futuros
             can_mutate_pos = (not read_only) and (mt5_tid <= 0 or quote_source == "mt5")
@@ -678,7 +888,10 @@ class XTBDeskStore:
             pos["decimals"] = inst.get("decimals", 4)
             enriched_positions.append(pos)
 
-        balance = round(DEFAULT_XTB_CAPITAL_USD + realized_pnl, 2)
+        with self._connect() as _snap_conn:
+            snap_cfg = self._get_desk_settings(_snap_conn)
+        base_cap_snap = float(snap_cfg.get("base_capital_usd", DEFAULT_XTB_CAPITAL_USD))
+        balance = round(base_cap_snap + realized_pnl, 2)
         equity = round(balance + floating_pnl_total, 2)
         free_margin = round(equity - used_margin, 2)
         margin_level_pct = round((equity / used_margin * 100.0), 1) if used_margin > 0 else None
@@ -686,6 +899,8 @@ class XTBDeskStore:
         return {
             "balance_usd": balance,
             "equity_usd": equity,
+            "initial_capital_usd": round(base_cap_snap, 2),
+            "account_type": str(snap_cfg.get("account_type", "cent")),
             "used_margin_usd": round(used_margin, 2),
             "free_margin_usd": free_margin,
             "margin_level_pct": margin_level_pct,

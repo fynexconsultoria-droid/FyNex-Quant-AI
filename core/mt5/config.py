@@ -123,8 +123,10 @@ def resolve_mt5_symbol(
             return found
 
     # 2. Match por prefixo + sufixo estrito de corretora (ex.: EURUSDm, AAPL.a, US500.cash)
+    # Usa aliases base (não pré-sufixados) para evitar falha quando symbol_suffix está preenchido.
     # Bloqueia colisões perigosas em tickers curtos de ações (ex.: MA -> MARA, BA -> BABA, KO -> KODK)
-    for cand in candidates[:4]:
+    base_prefix_cands = list(aliases[:4]) if aliases else candidates[:4]
+    for cand in base_prefix_cands:
         cu = cand.upper()
         suf_pat = re.compile(rf"^{re.escape(cu)}(?:[._#-][A-Za-z0-9]{{1,5}}|[mcMC]|pro|PRO|raw|RAW|std|STD|cash|CASH)$")
         for sym in avail_list:
@@ -161,9 +163,12 @@ def validate_mt5_terminal_path(path: str) -> str:
     return clean
 
 
+_CTRL_OR_LINE_SEP_RE = re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]")
+
+
 def _validate_no_newlines(val: str, label: str) -> str:
-    if "\n" in val or "\r" in val:
-        raise ValueError(f"{label} inválido: quebras de linha não são permitidas.")
+    if _CTRL_OR_LINE_SEP_RE.search(val):
+        raise ValueError(f"{label} inválido: quebras de linha ou caracteres de controle não são permitidos.")
     return val
 
 
@@ -189,7 +194,7 @@ def load_mt5_config(env_path: Optional[str] = None) -> Dict[str, Any]:
     if raw_mode not in VALID_MT5_MODES:
         raw_mode = "paper"
 
-    default_lot = max(0.01, min(50.0, to_float(get_env_value(env_data, "MT5_DEFAULT_LOT", "0.01"), 0.01)))
+    default_lot = max(0.001, min(50.0, to_float(get_env_value(env_data, "MT5_DEFAULT_LOT", "0.01"), 0.01)))
     trade_amount_usd = to_float(get_env_value(env_data, "TRADE_AMOUNT_USDT", "50"), 50.0)
     max_trade_amount_raw = get_env_value(env_data, "MAX_TRADE_AMOUNT_USDT", "").strip()
     max_trade_amount_usd = (
@@ -214,7 +219,7 @@ def load_mt5_config(env_path: Optional[str] = None) -> Dict[str, Any]:
         "symbol_suffix": symbol_suffix,
         "is_demo": is_demo,
         "trading_mode": raw_mode,
-        "default_lot": round(default_lot, 2),
+        "default_lot": round(default_lot, 4),
         "trade_amount_usd": trade_amount_usd,
         "max_trade_amount_usd": max_trade_amount_usd,
         "max_daily_loss_usd": max_daily_loss,
@@ -249,7 +254,12 @@ def save_mt5_config(
         final_login = current["login_str"]
 
     pwd_clean = _validate_no_newlines((password or "").strip(), "Senha MT5")
-    if pwd_clean and "..." not in pwd_clean and not pwd_clean.startswith(("*", "•")):
+    masked_current = current.get("password_masked") or ""
+    is_masked_placeholder = bool(
+        (masked_current and pwd_clean == masked_current)
+        or (len(pwd_clean) >= 4 and set(pwd_clean) <= {"*", "•"})
+    )
+    if pwd_clean and not is_masked_placeholder:
         final_password = pwd_clean
     else:
         final_password = current["password"]
@@ -274,7 +284,8 @@ def save_mt5_config(
         mode_clean = "paper"
 
     final_demo = True if mode_clean == "demo" else (False if mode_clean == "live" else bool(is_demo))
-    final_lot = max(0.01, min(50.0, round(to_float(default_lot, 0.01), 2)))
+    final_lot = max(0.001, min(50.0, round(to_float(default_lot, 0.01), 4)))
+    lot_str = f"{final_lot:.2f}" if abs(final_lot * 100 - round(final_lot * 100)) < 1e-6 else f"{final_lot:.4f}".rstrip("0").rstrip(".")
 
     managed = {
         "BROKER_PROVIDER": "mt5",
@@ -283,7 +294,7 @@ def save_mt5_config(
         "MT5_SERVER": final_server,
         "MT5_DEMO": "true" if final_demo else "false",
         "MT5_TRADING_MODE": mode_clean,
-        "MT5_DEFAULT_LOT": f"{final_lot:.2f}",
+        "MT5_DEFAULT_LOT": lot_str,
         "MT5_TERMINAL_PATH": term_clean,
         "MT5_SYMBOL_SUFFIX": suf_clean,
     }

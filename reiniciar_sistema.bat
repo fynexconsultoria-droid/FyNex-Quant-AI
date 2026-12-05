@@ -16,7 +16,7 @@ if exist ".venv\Scripts\python.exe" (
     set "PY_EXE=python"
 )
 
-"%PY_EXE%" reiniciar_sistema.py --timeframe 1h
+"%PY_EXE%" reiniciar_sistema.py --timeframe 4h
 echo.
 if %ERRORLEVEL% EQU 0 (
     echo [OK] Sistema reiniciado com seguranca! Painel: http://127.0.0.1:8000

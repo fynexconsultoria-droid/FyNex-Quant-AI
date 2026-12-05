@@ -23,31 +23,52 @@ class RiskManager:
         kill_switch_path: str = KILL_SWITCH_PATH,
     ):
         self.db = db
-        self.mode = mode
+        raw_mode = (mode or "paper").strip().lower()
+        self.mode = "live" if raw_mode in ("live", "mt5_live") else raw_mode
         self.max_daily_loss_usdt = abs(max_daily_loss_usdt)
         self.max_trades_per_day = max_trades_per_day
         self.max_trade_amount_usdt = max_trade_amount_usdt
         self.kill_switch_path = kill_switch_path
 
+    def _mode_clause(self) -> Tuple[str, Tuple[str, ...]]:
+        if self.mode == "live":
+            return "mode IN ('live', 'mt5_live')", ()
+        return "mode = ?", (self.mode,)
+
     def _today_stats(self) -> Tuple[int, float]:
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        mode_sql, mode_params = self._mode_clause()
         with self.db._get_connection() as conn:
-            row = conn.execute(
-                """
-                SELECT COUNT(*) AS n, COALESCE(SUM(pnl_usd), 0.0) AS pnl
+            pnl_row = conn.execute(
+                f"""
+                SELECT COALESCE(SUM(pnl_usd), 0.0) AS pnl
                 FROM simulated_trades
-                WHERE mode = ? AND substr(COALESCE(exit_time, entry_time), 1, 10) = ?
+                WHERE {mode_sql} AND substr(COALESCE(exit_time, entry_time), 1, 10) = ?
                 """,
-                (self.mode, today),
+                (*mode_params, today),
+            ).fetchone()
+            cnt_row = conn.execute(
+                f"""
+                SELECT COUNT(DISTINCT COALESCE(NULLIF(order_id, ''), CAST(id AS TEXT))) AS n
+                FROM simulated_trades
+                WHERE {mode_sql} AND substr(COALESCE(entry_time, exit_time), 1, 10) = ?
+                """,
+                (*mode_params, today),
             ).fetchone()
             open_today = 0
             try:
                 orow = conn.execute(
-                    """
+                    f"""
                     SELECT COUNT(*) AS n FROM open_positions
-                    WHERE mode = ? AND substr(entry_time, 1, 10) = ?
+                    WHERE {mode_sql} AND substr(entry_time, 1, 10) = ?
+                      AND (
+                          order_id = '' OR order_id NOT IN (
+                              SELECT order_id FROM simulated_trades
+                              WHERE {mode_sql} AND order_id != '' AND substr(COALESCE(entry_time, exit_time), 1, 10) = ?
+                          )
+                      )
                     """,
-                    (self.mode, today),
+                    (*mode_params, today, *mode_params, today),
                 ).fetchone()
                 open_today = int(orow["n"] or 0) if orow else 0
             except Exception as exc:
@@ -55,22 +76,23 @@ class RiskManager:
                     open_today = 0
                 else:
                     raise
-        return int(row["n"] or 0) + open_today, float(row["pnl"] or 0.0)
+        return int(cnt_row["n"] or 0) + open_today, float(pnl_row["pnl"] or 0.0)
 
     def consecutive_losses(self, window_hours: Optional[float] = 24.0) -> int:
         """Conta quantas operações seguidas terminaram no prejuízo no modo atual (dentro da janela)."""
+        mode_sql, mode_params = self._mode_clause()
         with self.db._get_connection() as conn:
             if window_hours is not None and window_hours > 0:
                 cutoff = (datetime.now(timezone.utc) - timedelta(hours=window_hours)).strftime("%Y-%m-%d %H:%M:%S")
                 rows = conn.execute(
-                    "SELECT pnl_usd FROM simulated_trades WHERE mode = ? "
+                    f"SELECT pnl_usd FROM simulated_trades WHERE {mode_sql} "
                     "AND COALESCE(exit_time, entry_time) >= ? ORDER BY id DESC LIMIT 10",
-                    (self.mode, cutoff),
+                    (*mode_params, cutoff),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    "SELECT pnl_usd FROM simulated_trades WHERE mode = ? ORDER BY id DESC LIMIT 10",
-                    (self.mode,),
+                    f"SELECT pnl_usd FROM simulated_trades WHERE {mode_sql} ORDER BY id DESC LIMIT 10",
+                    mode_params,
                 ).fetchall()
         count = 0
         for r in rows:

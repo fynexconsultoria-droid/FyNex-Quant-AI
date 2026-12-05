@@ -69,16 +69,15 @@ def is_pid_alive_bot(
                 if abs(float(proc.create_time()) - float(expected_create_time)) > 2.0:
                     return False
             except psutil.AccessDenied:
-                return True
+                # P1-24: Processo elevado de outro usuário/sistema (ex.: svchost após reuso de PID) NÃO é o nosso bot
+                return False
         name = (proc.name() or "").lower()
         if "python" not in name:
             return False
         cmdline = proc.cmdline() or []
         valid_scripts = {"trading_bot.py", "supervisor.py"} if allow_supervisor else {"trading_bot.py"}
         return any(os.path.basename(str(arg).strip('"').strip("'")).lower() in valid_scripts for arg in cmdline)
-    except Exception as exc:
-        if exc.__class__.__name__ == "AccessDenied":
-            return True
+    except Exception:
         return False
 
 
@@ -156,7 +155,7 @@ def acquire_single_instance_lock(
         payload["create_time"] = my_create_time
     payload_bytes = json.dumps(payload, indent=2).encode("utf-8")
 
-    for _ in range(3):
+    for attempt in range(5):
         try:
             fd = os.open(pid_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
             try:
@@ -170,6 +169,8 @@ def acquire_single_instance_lock(
                 return True
             if existing_pid and existing_pid != my_pid:
                 return False
+            import time as _time
+            _time.sleep(0.08 * (attempt + 1))
             continue
     return False
 
@@ -187,15 +188,22 @@ def release_single_instance_lock(pid_path: str = PID_FILE_PATH) -> None:
 
 
 def request_bot_stop(stop_path: str = STOP_SIGNAL_PATH) -> None:
-    with open(stop_path, "w", encoding="utf-8") as f:
-        f.write(utc_now_str())
+    from core.infra.env_store import atomic_write_text
+
+    atomic_write_text(stop_path, utc_now_str(), prefix=".stop.")
 
 
 def consume_stop_signal(stop_path: str = STOP_SIGNAL_PATH) -> bool:
     if os.path.exists(stop_path):
-        try:
-            os.remove(stop_path)
-        except OSError:
-            pass
+        import time as _time
+        for attempt in range(4):
+            try:
+                os.remove(stop_path)
+                break
+            except OSError:
+                if not os.path.exists(stop_path):
+                    break
+                if attempt < 3:
+                    _time.sleep(0.05 * (attempt + 1))
         return True
     return False

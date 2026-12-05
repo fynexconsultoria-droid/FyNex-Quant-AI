@@ -78,12 +78,15 @@ def _is_pytest_mode() -> bool:
 
 
 def _register_cloud_hosts() -> None:
-    """Registra domínios públicos configurados no Railway/Render ou via FYNEX_PUBLIC_HOSTS (apenas HTTPS)."""
+    """Registra domínios públicos configurados no Railway/Render ou via FYNEX_PUBLIC_HOSTS (.env e env, apenas HTTPS)."""
     global _PUBLIC_HOSTS_REGISTERED
+    env_file_data = read_env_file(ENV_PATH) if os.path.exists(ENV_PATH) else {}
+    env_public_hosts = str(env_file_data.get("FYNEX_PUBLIC_HOSTS") or "")
     raw_hosts = [
         os.environ.get("RAILWAY_PUBLIC_DOMAIN", ""),
         os.environ.get("RENDER_EXTERNAL_HOSTNAME", ""),
         *os.environ.get("FYNEX_PUBLIC_HOSTS", "").split(","),
+        *env_public_hosts.split(","),
     ]
     for item in raw_hosts:
         h = item.strip().lower().removeprefix("https://").removeprefix("http://").strip("/")
@@ -95,6 +98,12 @@ def _register_cloud_hosts() -> None:
         ALLOWED_HOSTS.add(host_only)
         ALLOWED_ORIGIN_TUPLES.add(("https", host_only, None))
         ALLOWED_ORIGIN_TUPLES.add(("https", host_only, 443))
+        try:
+            parsed = urlparse(f"https://{h}")
+            if parsed.port is not None:
+                ALLOWED_ORIGIN_TUPLES.add(("https", host_only, int(parsed.port)))
+        except Exception:
+            pass
 
 
 _register_cloud_hosts()
@@ -164,65 +173,88 @@ def _is_loopback_host(hostname: str) -> bool:
     return _is_pytest_mode() and hostname == "testserver"
 
 
+def _resolve_client_ip(request: Request) -> str:
+    raw_ip = ((request.client.host if request.client else "") or "").strip().lower()
+    trusted = {
+        x.strip().lower()
+        for x in os.environ.get("FYNEX_TRUSTED_PROXY_IPS", "").split(",")
+        if x.strip()
+    }
+    if raw_ip and raw_ip in trusted:
+        xff = (request.headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            parts = [p.strip().lower() for p in xff.split(",") if p.strip()]
+            if parts:
+                return parts[-1]
+    return raw_ip or "unknown"
+
+
 def _is_auth_rate_limited(client_ip: str) -> bool:
-    if not client_ip or _is_pytest_mode():
+    if _is_pytest_mode():
         return False
+    key = (client_ip or "unknown").strip().lower() or "unknown"
     now = time.monotonic()
     with _AUTH_FAIL_LOCK:
-        stamps = [t for t in _AUTH_FAIL_TRACKER.get(client_ip, []) if (now - t) < _AUTH_WINDOW_SEC]
+        stamps = [t for t in _AUTH_FAIL_TRACKER.get(key, []) if (now - t) < _AUTH_WINDOW_SEC]
         if stamps:
-            _AUTH_FAIL_TRACKER[client_ip] = stamps
+            _AUTH_FAIL_TRACKER[key] = stamps
         else:
-            _AUTH_FAIL_TRACKER.pop(client_ip, None)
+            _AUTH_FAIL_TRACKER.pop(key, None)
         return len(stamps) >= _AUTH_MAX_FAILS
 
 
 def _record_auth_failure(client_ip: str) -> None:
-    if not client_ip or _is_pytest_mode():
+    if _is_pytest_mode():
         return
+    key = (client_ip or "unknown").strip().lower() or "unknown"
     now = time.monotonic()
     with _AUTH_FAIL_LOCK:
-        # Limita tamanho máximo em memória (evita exaustão sob varredura distribuída)
-        if len(_AUTH_FAIL_TRACKER) >= 2048 and client_ip not in _AUTH_FAIL_TRACKER:
+        if len(_AUTH_FAIL_TRACKER) >= 2048 and key not in _AUTH_FAIL_TRACKER:
             expired = [ip for ip, ts_list in _AUTH_FAIL_TRACKER.items() if not any((now - t) < _AUTH_WINDOW_SEC for t in ts_list)]
             for ip in expired:
                 _AUTH_FAIL_TRACKER.pop(ip, None)
             if len(_AUTH_FAIL_TRACKER) >= 2048:
                 _AUTH_FAIL_TRACKER.pop(next(iter(_AUTH_FAIL_TRACKER)), None)
-        stamps = [t for t in _AUTH_FAIL_TRACKER.get(client_ip, []) if (now - t) < _AUTH_WINDOW_SEC]
+        stamps = [t for t in _AUTH_FAIL_TRACKER.get(key, []) if (now - t) < _AUTH_WINDOW_SEC]
         stamps.append(now)
-        _AUTH_FAIL_TRACKER[client_ip] = stamps
+        _AUTH_FAIL_TRACKER[key] = stamps
 
 
 def _check_basic_auth(request: Request) -> bool:
     """
     Exige HTTP Basic Auth quando:
     - FYNEX_DASHBOARD_PASSWORD está configurada (env ou .env), OU
-    - o dashboard está exposto em host público/não-loopback (fail-closed).
+    - o dashboard está exposto em host público/não-loopback ou atrás de proxy encaminhado (fail-closed).
     """
     expected_pw = _get_auth_env("FYNEX_DASHBOARD_PASSWORD", "")
     bind_host = os.environ.get("HOST", "127.0.0.1").strip().lower()
     req_hostname = _parse_host_header((request.headers.get("host") or "").strip().lower())
-    client_host = ((request.client.host if request.client else "") or "").strip().lower()
+    raw_client_host = ((request.client.host if request.client else "") or "").strip().lower()
+    client_key = _resolve_client_ip(request)
     public_reg = bool(_resolve_server_attr("_PUBLIC_HOSTS_REGISTERED", _PUBLIC_HOSTS_REGISTERED))
     local_clients = ("127.0.0.1", "::1", "localhost", "testclient") if _is_pytest_mode() else ("127.0.0.1", "::1", "localhost")
-    is_non_local_client = bool(client_host) and client_host not in local_clients
+    is_non_local_client = bool(raw_client_host) and raw_client_host not in local_clients
+    has_forwarded_proxy = bool(
+        (request.headers.get("x-forwarded-for") or "").strip()
+        or (request.headers.get("x-forwarded-host") or "").strip()
+    )
     is_public_exposure = (
         public_reg
         or is_non_local_client
+        or has_forwarded_proxy
         or (bind_host not in ("127.0.0.1", "localhost", "::1", ""))
         or (req_hostname != "" and not _is_loopback_host(req_hostname))
     )
     if not expected_pw:
         return not is_public_exposure
-    if _is_auth_rate_limited(client_host):
+    if _is_auth_rate_limited(client_key):
         return False
     expected_user = _get_auth_env("FYNEX_DASHBOARD_USER", "admin") or "admin"
     auth = request.headers.get("authorization") or ""
     if not auth.lower().startswith("basic "):
         # Ausência de header Authorization é o desafio padrão do navegador (não penaliza rate limit)
         if auth.strip():
-            _record_auth_failure(client_host)
+            _record_auth_failure(client_key)
         return False
     try:
         decoded = base64.b64decode(auth.split(" ", 1)[1].strip()).decode("utf-8")
@@ -230,10 +262,10 @@ def _check_basic_auth(request: Request) -> bool:
         user_ok = secrets.compare_digest(user, expected_user)
         pw_ok = secrets.compare_digest(pw, expected_pw)
         if not (user_ok and pw_ok):
-            _record_auth_failure(client_host)
+            _record_auth_failure(client_key)
         return user_ok and pw_ok
     except Exception:
-        _record_auth_failure(client_host)
+        _record_auth_failure(client_key)
         return False
 
 
@@ -301,6 +333,15 @@ async def security_middleware(request: Request, call_next):
         )
 
     if not _check_basic_auth(request):
+        client_key = _resolve_client_ip(request)
+        if _get_auth_env("FYNEX_DASHBOARD_PASSWORD", "") and _is_auth_rate_limited(client_key):
+            return _apply_security_headers(
+                JSONResponse(
+                    status_code=429,
+                    headers={"Retry-After": str(int(_AUTH_WINDOW_SEC))},
+                    content={"detail": "Muitas tentativas de autenticação. Aguarde antes de tentar novamente."},
+                )
+            )
         return _apply_security_headers(
             JSONResponse(
                 status_code=401,

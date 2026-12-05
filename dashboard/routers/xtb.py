@@ -114,78 +114,104 @@ def get_xtb_copilot_signals(limit: int = Query(default=25, ge=1, le=100)):
     }
 
 
+_FOREX_SCAN_LOCK = threading.Lock()
+_STOCK_SCAN_LOCK = threading.Lock()
+
+
 @router.post("/api/xtb/copilot/scan", dependencies=[Depends(require_csrf)])
 def trigger_xtb_copilot_scan():
+    if not _FOREX_SCAN_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Varredura Forex/Commodities já em andamento. Aguarde a conclusão.")
     try:
-        macro_snap = macro_intelligence.fetch_macro_snapshot()
-    except Exception:
-        macro_snap = None
-    trader = _get_forex_trader()
-    report = trader.run_cycle(macro_snapshot=macro_snap)
-    signals = _get_xtb_copilot().list_signals(limit=25)
-    return {
-        "status": "scanned",
-        "market_open": report.get("market_open", False),
-        "status_message": report.get("status_message", ""),
-        "min_score": float(trader.min_score),
-        "last_action": report.get("last_action"),
-        "opportunities": report.get("opportunities", []),
-        "signals": signals,
-    }
+        try:
+            macro_snap = macro_intelligence.fetch_macro_snapshot()
+        except Exception:
+            macro_snap = None
+        trader = _get_forex_trader()
+        report = trader.run_cycle(macro_snapshot=macro_snap)
+        signals = _get_xtb_copilot().list_signals(limit=25)
+        return {
+            "status": "scanned",
+            "market_open": report.get("market_open", False),
+            "status_message": report.get("status_message", ""),
+            "min_score": float(trader.min_score),
+            "last_action": report.get("last_action"),
+            "opportunities": report.get("opportunities", []),
+            "signals": signals,
+        }
+    finally:
+        _FOREX_SCAN_LOCK.release()
 
 
 @router.post("/api/stocks/copilot/scan", dependencies=[Depends(require_csrf)])
 def trigger_stocks_copilot_scan():
+    if not _STOCK_SCAN_LOCK.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail="Varredura de Ações EUA já em andamento. Aguarde a conclusão.")
     try:
-        macro_snap = macro_intelligence.fetch_macro_snapshot()
-    except Exception:
-        macro_snap = None
-    trader = _get_stock_trader()
-    report = trader.run_cycle(macro_snapshot=macro_snap, allow_after_hours_scan=True)
-    signals = _get_xtb_copilot().list_signals(limit=25)
-    return {
-        "status": "scanned",
-        "broker": "Exness (CFDs EUA)",
-        "market_open": report.get("market_open", False),
-        "status_message": report.get("status_message", ""),
-        "min_score": float(trader.min_score),
-        "last_action": report.get("last_action"),
-        "opportunities": report.get("opportunities", []),
-        "signals": signals,
-    }
+        try:
+            macro_snap = macro_intelligence.fetch_macro_snapshot()
+        except Exception:
+            macro_snap = None
+        trader = _get_stock_trader()
+        report = trader.run_cycle(macro_snapshot=macro_snap, allow_after_hours_scan=True)
+        signals = _get_xtb_copilot().list_signals(limit=25)
+        return {
+            "status": "scanned",
+            "broker": "Exness (CFDs EUA)",
+            "market_open": report.get("market_open", False),
+            "status_message": report.get("status_message", ""),
+            "min_score": float(trader.min_score),
+            "last_action": report.get("last_action"),
+            "opportunities": report.get("opportunities", []),
+            "signals": signals,
+        }
+    finally:
+        _STOCK_SCAN_LOCK.release()
 
 
 @router.post("/api/intelligence/scan-all", dependencies=[Depends(require_csrf)])
 def trigger_global_multi_market_scan():
     """Varre TODOS os mercados (Ações EUA Exness + Forex + Metais + Índices) com inteligência intermercados + política e ranqueia as melhores oportunidades."""
+    got_stock = _STOCK_SCAN_LOCK.acquire(blocking=False)
+    got_forex = _FOREX_SCAN_LOCK.acquire(blocking=False) if got_stock else False
+    if not (got_stock and got_forex):
+        if got_forex:
+            _FOREX_SCAN_LOCK.release()
+        if got_stock:
+            _STOCK_SCAN_LOCK.release()
+        raise HTTPException(status_code=409, detail="Varredura multi-mercado já em andamento. Aguarde a conclusão.")
     try:
-        macro_snap = macro_intelligence.fetch_macro_snapshot()
-    except Exception:
-        macro_snap = None
-    stock_rep = _get_stock_trader().run_cycle(macro_snapshot=macro_snap, allow_after_hours_scan=True)
-    forex_rep = _get_forex_trader().run_cycle(macro_snapshot=macro_snap)
+        try:
+            macro_snap = macro_intelligence.fetch_macro_snapshot()
+        except Exception:
+            macro_snap = None
+        stock_rep = _get_stock_trader().run_cycle(macro_snapshot=macro_snap, allow_after_hours_scan=True)
+        forex_rep = _get_forex_trader().run_cycle(macro_snapshot=macro_snap)
 
-    combined_opps = []
-    for o in stock_rep.get("opportunities", []):
-        item = dict(o)
-        item["market_group"] = "stocks"
-        combined_opps.append(item)
-    for o in forex_rep.get("opportunities", []):
-        item = dict(o)
-        item["market_group"] = "global_fx_commodities"
-        combined_opps.append(item)
-    combined_opps.sort(key=lambda x: float(x.get("score", 0.0)), reverse=True)
+        combined_opps = []
+        for o in stock_rep.get("opportunities", []):
+            item = dict(o)
+            item["market_group"] = "stocks"
+            combined_opps.append(item)
+        for o in forex_rep.get("opportunities", []):
+            item = dict(o)
+            item["market_group"] = "global_fx_commodities"
+            combined_opps.append(item)
+        combined_opps.sort(key=lambda x: float(x.get("score", 0.0)), reverse=True)
 
-    return {
-        "status": "scanned_all",
-        "stocks_market_open": stock_rep.get("market_open", False),
-        "forex_market_open": forex_rep.get("market_open", False),
-        "macro_regime": (macro_snap or {}).get("regime", "NEUTRO"),
-        "political_risk_score": (macro_snap or {}).get("political_risk_score", 0.0),
-        "top_opportunities": combined_opps[:15],
-        "stock_action": stock_rep.get("last_action"),
-        "forex_action": forex_rep.get("last_action"),
-    }
+        return {
+            "status": "scanned_all",
+            "stocks_market_open": stock_rep.get("market_open", False),
+            "forex_market_open": forex_rep.get("market_open", False),
+            "macro_regime": (macro_snap or {}).get("regime", "NEUTRO"),
+            "political_risk_score": (macro_snap or {}).get("political_risk_score", 0.0),
+            "top_opportunities": combined_opps[:15],
+            "stock_action": stock_rep.get("last_action"),
+            "forex_action": forex_rep.get("last_action"),
+        }
+    finally:
+        _FOREX_SCAN_LOCK.release()
+        _STOCK_SCAN_LOCK.release()
 
 
 @router.post("/api/xtb/copilot/signals/{signal_id}/status", dependencies=[Depends(require_csrf)])

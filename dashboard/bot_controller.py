@@ -326,18 +326,18 @@ def start_bot_process(
         )
 
     eff_mode = (trading_mode or "paper").strip().lower()
-    eff_account = normalize_account(account) if account else ("live" if eff_mode == "live" else None)
+    eff_account = normalize_account(account) if account else ("live" if eff_mode == "live" else "demo")
     if eff_account == "demo":
-        eff_mode = eff_mode if eff_mode in ("paper", "testnet") else "paper"
+        eff_mode = eff_mode if eff_mode in ("paper", "testnet", "demo") else "paper"
         set_demo_manual_pause(False)
     elif eff_account == "live" or eff_mode == "live":
         eff_account = "live"
         eff_mode = "live"
         _validate_live_account_start()
 
-    lock_key = eff_account or "default"
+    lock_key = eff_account
     start_lock = _ACCOUNT_START_LOCKS[lock_key]
-    stop_path = get_account_stop_path(eff_account) if eff_account else STOP_SIGNAL_PATH
+    stop_path = get_account_stop_path(eff_account)
 
     with start_lock:
         invalidate_bot_status_cache(eff_account)
@@ -416,14 +416,22 @@ def start_bot_process(
 def stop_bot_process(account: Optional[str] = None) -> Dict[str, Any]:
     """Sinaliza parada limpa via `bot_{account}.stop` (ou legado `bot.stop`), protegendo `order_in_flight == 1`."""
     eff_account = normalize_account(account) if account else None
-    if eff_account == "demo":
+    if eff_account in (None, "demo"):
         set_demo_manual_pause(True)
-    lock_key = eff_account or "default"
-    start_lock = _ACCOUNT_START_LOCKS[lock_key]
+    locks_to_acquire = (
+        [_ACCOUNT_START_LOCKS[eff_account]]
+        if eff_account
+        else [_ACCOUNT_START_LOCKS["demo"], _ACCOUNT_START_LOCKS["live"]]
+    )
     stop_path = get_account_stop_path(eff_account) if eff_account else STOP_SIGNAL_PATH
 
-    if not start_lock.acquire(blocking=False):
-        return {"status": "stopping", "account": eff_account, "message": "Operação de controle do robô já está em andamento."}
+    acquired: list = []
+    for lk in locks_to_acquire:
+        if not lk.acquire(blocking=False):
+            for prev_lk in reversed(acquired):
+                prev_lk.release()
+            return {"status": "stopping", "account": eff_account, "message": "Operação de controle do robô já está em andamento."}
+        acquired.append(lk)
     try:
         invalidate_bot_status_cache(eff_account)
         running, pid = _check_is_bot_running(use_cache=False, account=eff_account)
@@ -504,4 +512,5 @@ def stop_bot_process(account: Optional[str] = None) -> Dict[str, Any]:
             except Exception:
                 raise HTTPException(status_code=500, detail="Falha ao parar o processo do robô.")
     finally:
-        start_lock.release()
+        for lk in reversed(acquired):
+            lk.release()

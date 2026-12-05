@@ -844,13 +844,14 @@ def evaluate_goal_posture(
     *,
     models_dir: str = DEFAULT_MODELS_DIR,
     regime_symbol: str = "US500/USD",
+    auto_escalate: bool = True,
 ) -> Dict[str, Any]:
     """
     Combina Metas Infinitas + Regime de Mercado + Concept Drift + Anti-Estagnação
     em uma postura operacional disciplinada (sempre buscando o próximo degrau com proteção).
     """
     store = AIGoalsStore(db_path=db_path, models_dir=models_dir)
-    goals_state = store.evaluate_all_goals(auto_escalate=True)
+    goals_state = store.evaluate_all_goals(auto_escalate=auto_escalate)
     regime = detect_market_regime(db_path=db_path, symbol=regime_symbol, timeframe="4h")
     drift = detect_concept_drift(db_path=db_path)
     stagnation = detect_gain_stagnation(db_path=db_path)

@@ -21,8 +21,16 @@ class PositionStore:
         else:
             self._init_tables()
 
+    def _connect(self, *, write_immediate: bool = False):
+        if write_immediate:
+            try:
+                return self.db._get_connection(write_immediate=True)
+            except TypeError:
+                return self.db._get_connection()
+        return self.db._get_connection()
+
     def _init_tables(self) -> None:
-        with self.db._get_connection() as conn:
+        with self._connect(write_immediate=True) as conn:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS open_positions (
                     symbol TEXT NOT NULL,
@@ -54,7 +62,7 @@ class PositionStore:
         cols = ", ".join(data.keys())
         marks = ", ".join("?" for _ in data)
         verb = "INSERT INTO" if create_only else "INSERT OR REPLACE INTO"
-        with self.db._get_connection() as conn:
+        with self._connect(write_immediate=True) as conn:
             conn.execute(
                 f"{verb} open_positions ({cols}) VALUES ({marks})",
                 tuple(data.values()),
@@ -73,7 +81,7 @@ class PositionStore:
         return Position(**fields)
 
     def delete(self, symbol: str, timeframe: str, mode: str) -> None:
-        with self.db._get_connection() as conn:
+        with self._connect(write_immediate=True) as conn:
             conn.execute(
                 "DELETE FROM open_positions WHERE symbol = ? AND timeframe = ? AND mode = ?",
                 (symbol, timeframe, mode),

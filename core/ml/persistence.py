@@ -40,8 +40,11 @@ class ModelPersistence:
         return sanitize_token(value, label=label)
 
     def _safe_model_path(self, filename: str) -> str:
+        clean_name = str(filename or "").strip()
+        if not clean_name or os.path.basename(clean_name) != clean_name or clean_name in (".", ".."):
+            raise ValueError(f"Nome de arquivo de modelo inválido (subdiretórios não permitidos): {filename!r}")
         base_real = os.path.realpath(self.models_dir)
-        target_real = os.path.realpath(os.path.join(base_real, filename))
+        target_real = os.path.realpath(os.path.join(base_real, clean_name))
         if os.path.commonpath([base_real, target_real]) != base_real:
             raise ValueError(f"Caminho fora do diretório de modelos rejeitado: {filename!r}")
         return target_real
@@ -224,19 +227,40 @@ class ModelPersistence:
         version_path = self._safe_model_path(version_filename)
         latest_path = self._safe_model_path(f"latest_{clean_symbol}_{clean_tf}.joblib")
 
-        # 1) Grava arquivo versionado primeiro -> 2) atualiza metadata apontando para ele -> 3) atualiza latest
-        # Evita leituras rasgadas (torn reads) onde latest já mudou mas metadata ainda é da versão antiga.
+        # 1) Grava arquivo versionado primeiro -> 2) copia byte-a-byte atomicamente p/ latest -> 3) atualiza metadata
+        # Garante SHA-256 idêntico entre version_path e latest_path (elimina janela de divergência/dupla serialização).
         self._atomic_dump_joblib(model, version_path)
         artifact_sha = self.file_sha256(version_path)
+        prev_meta = self.load_metadata(symbol, timeframe) or {}
+        version_hashes: Dict[str, str] = (
+            dict(prev_meta.get("version_hashes"))
+            if isinstance(prev_meta.get("version_hashes"), dict)
+            else {}
+        )
+        version_hashes[str(int(version))] = artifact_sha
+
         live_champ_meta = self.load_live_champion_metadata(symbol, timeframe)
         pinned_vers = [int(live_champ_meta["version"])] if live_champ_meta and live_champ_meta.get("version") else []
         self._prune_old_versions(clean_symbol, clean_tf, active_version=int(version), pinned_versions=pinned_vers)
+
+        # Cópia atômica do mesmo artefato para latest_path
+        tmp_latest = f"{latest_path}.tmp.{os.getpid()}"
+        try:
+            shutil.copyfile(version_path, tmp_latest)
+            os.replace(tmp_latest, latest_path)
+        finally:
+            if os.path.exists(tmp_latest):
+                try:
+                    os.remove(tmp_latest)
+                except OSError:
+                    pass
 
         metadata: Dict[str, Any] = dict(extra_meta) if isinstance(extra_meta, dict) else {}
         metadata.update({
             "version": version,
             "accuracy": float(accuracy),
             "artifact_sha256": artifact_sha,
+            "version_hashes": version_hashes,
             "feature_cols": feature_cols,
             "feature_schema_hash": self.feature_schema_hash(feature_cols),
             "symbol": symbol,
@@ -250,7 +274,6 @@ class ModelPersistence:
         # Atualiza metadata.json global apenas para BTC/USDT (ou se ainda não existir), evitando sobrescrita por treinos Forex em lote
         if symbol == "BTC/USDT" or not os.path.exists(self.meta_path):
             self._atomic_dump_json(metadata, self.meta_path)
-        self._atomic_dump_joblib(model, latest_path)
 
         logger.info(
             f"💾 [MODELO SALVO EM DISCO] Versão v{version} gravada em '{version_path}' (Score: {accuracy * 100:.2f}%)"
@@ -279,9 +302,6 @@ class ModelPersistence:
         clean_tf = self._sanitize_token(timeframe, "timeframe")
         latest_path = self._safe_model_path(f"latest_{clean_symbol}_{clean_tf}.joblib")
 
-        if not os.path.exists(latest_path):
-            return None
-
         meta = self.load_metadata(symbol, timeframe)
         if not meta:
             return None
@@ -293,12 +313,14 @@ class ModelPersistence:
                 try:
                     ref_path = self._safe_model_path(str(referenced_file))
                 except ValueError:
-                    logger.warning(f"Caminho inválido referenciado no metadata ('{referenced_file}'); ignorando.")
-                    ref_path = ""
-                if ref_path and os.path.exists(ref_path):
+                    logger.error(f"Caminho inválido no manifesto ({referenced_file}); carregamento bloqueado.")
+                    return None
+                if os.path.exists(ref_path):
                     load_target = ref_path
-                elif ref_path:
+                else:
                     logger.warning(f"Arquivo referenciado no metadata ('{referenced_file}') não existe; usando latest.")
+            if not os.path.exists(load_target):
+                return None
             features = list(meta.get("feature_cols", []))
             expected_hash = meta.get("feature_schema_hash")
             if expected_hash and features and self.feature_schema_hash(features) != expected_hash:
@@ -420,18 +442,15 @@ class ModelPersistence:
                 f"Modelo v{target_ver} rejeitado pelo gate da Conta Real: {', '.join(reasons)}."
             )
 
-        # Em auto-promoção, se já existe um Campeão Live válido, exige aprovação do challenger gate
+        # Em auto-promoção, se já existe um Campeão Live válido, exige aprovação do challenger gate (fail-closed)
         if is_auto and isinstance(current_champ_metrics, dict) and current_champ_metrics:
-            try:
-                from core.ml.training import should_promote_challenger
+            from core.ml.training import should_promote_challenger
 
-                approved, reason = should_promote_challenger(val_metrics, current_champ_metrics)
-                if not approved:
-                    raise ValueError(f"Auto-promoção do modelo v{target_ver} rejeitada vs Campeão atual: {reason}")
-            except ValueError:
-                raise
-            except Exception:
-                pass
+            approved = bool(should_promote_challenger(val_metrics, current_champ_metrics))
+            if not approved:
+                raise ValueError(
+                    f"Auto-promoção do modelo v{target_ver} rejeitada vs Campeão atual pelo challenger gate."
+                )
 
     def promote_to_live(
         self,
@@ -473,13 +492,20 @@ class ModelPersistence:
                     f"Arquivo do modelo v{target_ver} ({src_filename}) não encontrado em '{self.models_dir}'."
                 )
 
-        # Valida checksum do arquivo fonte se corresponder à versão em latest_meta
-        if int(latest_meta.get("version", 0) or 0) == target_ver and latest_meta.get("artifact_sha256"):
-            src_sha = self.file_sha256(src_path)
-            if src_sha != latest_meta.get("artifact_sha256"):
-                raise ValueError(
-                    f"Integridade SHA-256 violada no modelo fonte v{target_ver} — promoção para Conta Real bloqueada."
-                )
+        # Valida checksum SHA-256 obrigatoriamente antes de desserializar pickle/joblib (fail-closed)
+        version_hashes = latest_meta.get("version_hashes") if isinstance(latest_meta.get("version_hashes"), dict) else {}
+        expected_src_sha = version_hashes.get(str(target_ver))
+        if not expected_src_sha and int(latest_meta.get("version", 0) or 0) == target_ver:
+            expected_src_sha = latest_meta.get("artifact_sha256")
+        if not expected_src_sha:
+            raise ValueError(
+                f"Modelo fonte v{target_ver} sem assinatura SHA-256 confiável no manifesto — promoção bloqueada por segurança."
+            )
+        src_sha = self.file_sha256(src_path)
+        if src_sha != expected_src_sha:
+            raise ValueError(
+                f"Integridade SHA-256 violada no modelo fonte v{target_ver} — promoção para Conta Real bloqueada."
+            )
 
         # Valida integridade carregando o modelo antes de promover para dinheiro real
         model = joblib.load(src_path)
@@ -564,7 +590,7 @@ class ModelPersistence:
         self,
         symbol: str,
         timeframe: str,
-        allow_fallback_to_latest: bool = True,
+        allow_fallback_to_latest: bool = False,
     ) -> Optional[Tuple[RandomForestClassifier, int, float, List[str]]]:
         """
         Carrega o modelo Campeão explicitamente promovido para a Conta Real,

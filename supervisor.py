@@ -39,6 +39,15 @@ def run_supervised(
     """
     if stop_signal_path is None:
         acc = _extract_account_arg(bot_args)
+        if not acc and bot_args:
+            for idx, arg in enumerate(bot_args):
+                if arg == "--trading-mode" and idx + 1 < len(bot_args):
+                    acc = "live" if str(bot_args[idx + 1]).strip().lower() == "live" else "demo"
+                    break
+                if arg.startswith("--trading-mode="):
+                    val = arg.split("=", 1)[1].strip().lower()
+                    acc = "live" if val == "live" else "demo"
+                    break
         stop_signal_path = os.path.join(BASE_DIR, f"bot_{acc}.stop") if acc else STOP_SIGNAL_PATH
     exe = python_exe or sys.executable
     cmd = [exe, bot_script] + list(bot_args or [])

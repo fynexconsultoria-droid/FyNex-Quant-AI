@@ -122,10 +122,13 @@ def ensure_column(cursor: sqlite3.Cursor, table: str, column: str, col_def: str)
     """Executa migração idempotente adicionando `column` em `table` apenas se ainda não existir."""
     if not _SQL_IDENT_RE.match(table) or not _SQL_IDENT_RE.match(column):
         raise ValueError(f"Identificador SQL inválido: {table}.{column}")
+    clean_def = str(col_def or "").strip()
+    if not clean_def or any(tok in clean_def for tok in (";", "--", "/*", "*/", "\n", "\r")):
+        raise ValueError(f"Definição de coluna SQL inválida: {col_def!r}")
     cols = {row[1] for row in cursor.execute(f"PRAGMA table_info({table});").fetchall()}
     if column not in cols:
         try:
-            cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def};")
+            cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column} {clean_def};")
         except sqlite3.OperationalError as exc:
             if "duplicate column name" not in str(exc).lower():
                 raise

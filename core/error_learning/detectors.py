@@ -200,7 +200,15 @@ def detect_risk_factors(params: Dict[str, Any]) -> List[Dict[str, Any]]:
     ret_5 = finite_float(params.get("return_5"))
     if ret_5 is None:
         ret_5 = finite_float(params.get("roc_5"))
-    if macd_diff is not None and macd_diff < 0.0 and ret_5 is not None and ret_5 <= -0.002:
+    if is_sell:
+        if macd_diff is not None and macd_diff > 0.0 and ret_5 is not None and ret_5 >= 0.002:
+            findings.append({
+                "code": "NEGATIVE_MOMENTUM",
+                "label": CAUSE_CATALOG["NEGATIVE_MOMENTUM"]["label"],
+                "detail": f"Momentum contrário à venda (MACD_diff={macd_diff:.5f}, Ret5={ret_5 * 100:+.2f}%)",
+                "weight": 1.15,
+            })
+    elif macd_diff is not None and macd_diff < 0.0 and ret_5 is not None and ret_5 <= -0.002:
         findings.append({
             "code": "NEGATIVE_MOMENTUM",
             "label": CAUSE_CATALOG["NEGATIVE_MOMENTUM"]["label"],
@@ -211,7 +219,26 @@ def detect_risk_factors(params: Dict[str, Any]) -> List[Dict[str, Any]]:
     macro_score = finite_float(params.get("macro_score"))
     dxy_chg = finite_float(params.get("dxy_change_pct"))
     news_sent = finite_float(params.get("news_sentiment_score"))
-    if (
+    if is_sell:
+        if (
+            (macro_score is not None and macro_score >= 15.0)
+            or (dxy_chg is not None and dxy_chg <= -0.35)
+            or (news_sent is not None and news_sent >= 0.25)
+        ):
+            parts = []
+            if macro_score is not None and macro_score >= 15.0:
+                parts.append(f"Macro={macro_score:+.1f}")
+            if dxy_chg is not None and dxy_chg <= -0.35:
+                parts.append(f"DXY={dxy_chg:+.2f}%")
+            if news_sent is not None and news_sent >= 0.25:
+                parts.append(f"Notícias={news_sent:+.2f}")
+            findings.append({
+                "code": "MACRO_HEADWIND",
+                "label": CAUSE_CATALOG["MACRO_HEADWIND"]["label"],
+                "detail": f"Pressão macro pró-alta contra venda ({', '.join(parts)})",
+                "weight": 1.25,
+            })
+    elif (
         (macro_score is not None and macro_score <= -15.0)
         or (dxy_chg is not None and dxy_chg >= 0.35)
         or (news_sent is not None and news_sent <= -0.25)

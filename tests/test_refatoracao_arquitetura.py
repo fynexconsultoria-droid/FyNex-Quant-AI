@@ -160,20 +160,22 @@ def test_frontend_es_modules_and_css_manifest_integrity():
     static_dir = os.path.join(root, "dashboard", "static")
 
     index_html = server.assemble_index_html() or ""
-    assert '<script type="module" src="/static/js/main.js"></script>' in index_html
+    assert re.search(r'<script type="module" src="/static/js/main\.js(?:\?v=[^"]+)?"></script>', index_html)
 
     js_dir = os.path.join(static_dir, "js")
     main_js = open(os.path.join(js_dir, "main.js"), encoding="utf-8").read()
     imported_js = re.findall(r'from\s+"\.\/([^"]+)"', main_js)
     assert len(imported_js) >= 10
     for rel in imported_js:
-        assert os.path.exists(os.path.join(js_dir, rel)), f"Módulo JS ausente: {rel}"
+        rel_clean = rel.split("?", 1)[0]
+        assert os.path.exists(os.path.join(js_dir, rel_clean)), f"Módulo JS ausente: {rel}"
 
     style_css = open(os.path.join(static_dir, "style.css"), encoding="utf-8").read()
     imported_css = re.findall(r'@import\s+url\("/static/css/([^"]+)"\)', style_css)
     assert len(imported_css) >= 9
     for fname in imported_css:
-        assert os.path.exists(os.path.join(static_dir, "css", fname)), f"Módulo CSS ausente: {fname}"
+        fname_clean = fname.split("?", 1)[0]
+        assert os.path.exists(os.path.join(static_dir, "css", fname_clean)), f"Módulo CSS ausente: {fname}"
 
     # Integridade de IDs HTML (sem duplicados) e ausência de handlers inline (bloqueados por CSP)
     html_ids = re.findall(r'\bid=["\']([^"\']+)["\']', index_html)

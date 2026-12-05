@@ -276,7 +276,7 @@ def fetch_macro_snapshot(ttl_seconds: float = 300.0) -> Dict[str, Any]:
     """
     hit, cached_val = _MACRO_CACHE.get("snapshot", ttl_seconds=ttl_seconds)
     if hit and cached_val is not None:
-        return cached_val
+        return dict(cached_val)
 
     snap: Dict[str, Any] = {
         "updated_at": datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
@@ -315,16 +315,21 @@ def fetch_macro_snapshot(ttl_seconds: float = 300.0) -> Dict[str, Any]:
     tasks["news"] = lambda: news_feed.fetch_live_news(category="all", limit=36)
 
     succeeded = 0
+    core_market_succeeded = 0
+    _core_keys = frozenset({"sp500", "nasdaq", "dxy", "vix"})
     failed_sources: List[str] = []
-    with ThreadPoolExecutor(max_workers=10) as pool:
-        future_map = {pool.submit(fn): key for key, fn in tasks.items()}
-        for fut in as_completed(future_map):
+    pool = ThreadPoolExecutor(max_workers=10)
+    future_map = {pool.submit(fn): key for key, fn in tasks.items()}
+    try:
+        for fut in as_completed(future_map, timeout=12.0):
             key = future_map[fut]
             try:
-                res = fut.result()
+                res = fut.result(timeout=0.5)
                 if key in _YAHOO_MACRO_FIELDS:
                     _, price_key, chg_key = _YAHOO_MACRO_FIELDS[key]
                     snap[price_key], snap[chg_key] = res
+                    if key in _core_keys and float(res[0] or 0.0) > 0:
+                        core_market_succeeded += 1
                 elif key == "fng":
                     snap["fear_greed_value"], snap["fear_greed_label"] = res
                 elif key == "news":
@@ -348,9 +353,17 @@ def fetch_macro_snapshot(ttl_seconds: float = 300.0) -> Dict[str, Any]:
                 failed_sources.append(key)
                 logger.debug(f"[MACRO] Falha na fonte '{key}': {e}")
                 continue
+    except TimeoutError:
+        for fut, key in future_map.items():
+            if not fut.done():
+                fut.cancel()
+                failed_sources.append(key)
+        logger.warning("⚠️ [MACRO] Timeout global (12s) ao coletar snapshot macroeconômico.")
+    finally:
+        pool.shutdown(wait=False, cancel_futures=True)
 
-    if succeeded == 0:
-        logger.warning("⚠️ [MACRO] Todas as fontes macro falharam; preservando cache anterior se disponível.")
+    if succeeded == 0 or (core_market_succeeded == 0 and succeeded <= 2):
+        logger.warning("⚠️ [MACRO] Fontes macro principais falharam; preservando cache anterior se disponível.")
         has_prev, prev_val = _MACRO_CACHE.peek("snapshot")
         if has_prev and prev_val is not None:
             stale_copy = dict(prev_val)
@@ -368,4 +381,4 @@ def fetch_macro_snapshot(ttl_seconds: float = 300.0) -> Dict[str, Any]:
     snap["failed_sources"] = failed_sources
 
     _MACRO_CACHE.set("snapshot", snap)
-    return snap
+    return dict(snap)

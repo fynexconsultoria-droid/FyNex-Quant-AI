@@ -25,13 +25,13 @@ function updateBrokerButtonUI(brokerCfg) {
   const dot = document.getElementById("binanceBadgeDot");
   const hasCreds = Boolean(brokerCfg && brokerCfg.has_credentials);
   if (txt) txt.textContent = hasCreds ? (brokerCfg.is_demo ? "Exness Demo" : "Exness Real") : "Exness MT5";
-  if (dot) dot.className = `binance-badge-dot ${hasCreds ? (brokerCfg.is_demo ? "testnet" : "live") : ""}`;
+  if (dot) dot.className = `binance-badge-dot ${hasCreds ? (brokerCfg.is_demo ? "testnet" : "connected") : ""}`;
 }
 
 export async function fetchLiveTickerFallback() {
   try {
     const q = new URLSearchParams({ symbol: state.activeSymbol });
-    const res = await fetch(`/api/market/live?${q.toString()}`);
+    const res = await fetchWithTimeout(`/api/market/live?${q.toString()}`, {}, 9000);
     if (!res.ok) return;
     const data = await res.json();
     if (data && data.price > 0) {
@@ -55,7 +55,7 @@ export async function fetchMarketDepth() {
   state.lastDepthFetchAt = Date.now();
   try {
     const q = new URLSearchParams({ symbol: state.activeSymbol, limit: "15" });
-    const res = await fetch(`/api/market/depth?${q.toString()}`);
+    const res = await fetchWithTimeout(`/api/market/depth?${q.toString()}`, {}, 9000);
     if (!res.ok) return;
     const data = await res.json();
     if (!data) return;
@@ -80,7 +80,7 @@ export async function fetchBinanceHealth(forceRefresh = false) {
   state.lastHealthFetchAt = Date.now();
   try {
     const url = forceRefresh ? "/api/broker/health?refresh=true" : "/api/broker/health";
-    const res = await fetch(url);
+    const res = await fetchWithTimeout(url, {}, 10000);
     if (!res.ok) return;
     const h = await res.json();
     const dot = document.getElementById("mktHealthDot");
@@ -90,6 +90,18 @@ export async function fetchBinanceHealth(forceRefresh = false) {
 
     const lat = h.latency_ms !== null && h.latency_ms !== undefined ? `${Math.round(h.latency_ms)} ms` : "-- ms";
     if (latBadge) latBadge.textContent = lat;
+    const sysLat = document.getElementById("sysHealthLatency");
+    if (sysLat) sysLat.textContent = lat;
+    const sysMirror = document.getElementById("sysActiveMirror");
+    if (sysMirror) sysMirror.textContent = h.server || h.broker || "Exness MT5";
+    const sysClock = document.getElementById("sysClockDrift");
+    if (sysClock) sysClock.textContent = h.connected ? "Sincronizado" : "--";
+    const sysClockNote = document.getElementById("sysClockNote");
+    if (sysClockNote) sysClockNote.textContent = h.connected ? `Servidor: ${h.server || "MT5"}` : "Terminal MT5 offline";
+    const sysReqs = document.getElementById("sysTotalReqs");
+    if (sysReqs && h.symbols_count !== undefined) sysReqs.textContent = `${h.symbols_count} ativos`;
+    const sysSwitches = document.getElementById("sysMirrorSwitches");
+    if (sysSwitches) sysSwitches.textContent = h.account_type || (h.is_demo ? "DEMO" : "REAL");
 
     if (h.connected || h.ok) {
       if (dot) dot.className = "health-dot healthy";
@@ -113,13 +125,13 @@ export async function fetchBinanceBalanceAuto(force = false) {
   if (!force && Date.now() - state.lastBalanceFetchAt < 20000) return;
   state.lastBalanceFetchAt = Date.now();
   try {
-    const res = await fetch("/api/broker/account");
+    const res = await fetchWithTimeout("/api/broker/account", {}, 10000);
     if (!res.ok) return;
     const data = await res.json();
     if (data && data.connected) {
       const isDemoBroker =
         data.is_demo === true || String(data.account_type || "").toUpperCase() === "DEMO";
-      const balVal = Number(data.free_margin || data.balance || 0);
+      const balVal = Number(data.free_margin_usd ?? data.free_margin ?? data.balance_usd ?? data.balance ?? 0);
       const formattedBal = `$${balVal.toLocaleString("en-US", {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
@@ -141,12 +153,21 @@ export async function fetchBinanceBalanceAuto(force = false) {
 
       const kpiBalance = document.getElementById("kpiBinanceBalance");
       if (kpiBalance) {
-        const eqStr = Number(data.equity || data.balance || 0).toLocaleString("en-US", {
+        const eqStr = Number(data.equity_usd ?? data.equity ?? data.balance ?? 0).toLocaleString("en-US", {
           minimumFractionDigits: 2,
           maximumFractionDigits: 2,
         });
         const tag = isDemoBroker ? "USD (Demo)" : "USD (Real)";
         kpiBalance.innerHTML = `$${escapeHtml(eqStr)} <span class="kpi-currency">${tag}</span>`;
+      }
+      const statusTag = document.getElementById("binanceStatusTag");
+      if (statusTag) {
+        statusTag.textContent = isDemoBroker ? "Exness Demo" : "Exness Real";
+        statusTag.className = `status-pill ${isDemoBroker ? "testnet" : "connected"}`;
+      }
+      const kpiBtc = document.getElementById("kpiBinanceBtc");
+      if (kpiBtc) {
+        kpiBtc.textContent = `Margem livre: ${formattedBal} • ${data.server || "Exness MT5"}`;
       }
     }
   } catch (_) {
@@ -293,7 +314,7 @@ export async function fetchCandles(fullReload = false) {
   try {
     const limit = fullReload || !state.chartInitializedWithData ? 150 : 5;
     const q = new URLSearchParams({ symbol: reqSymbol, timeframe: reqTf, limit: String(limit) });
-    const res = await fetch(`/api/candles?${q.toString()}`);
+    const res = await fetchWithTimeout(`/api/candles?${q.toString()}`, {}, 10000);
     if (!res.ok) return;
     const candles = await res.json();
     if (reqSymbol !== state.activeSymbol || reqTf !== state.activeTimeframe) return;
@@ -350,7 +371,7 @@ export async function fetchPredictions() {
 
   try {
     const q = new URLSearchParams({ symbol: state.activeSymbol, timeframe: state.activeTimeframe, limit: "12" });
-    const res = await fetch(`/api/predictions?${q.toString()}`);
+    const res = await fetchWithTimeout(`/api/predictions?${q.toString()}`, {}, 10000);
     if (!res.ok) return;
     const list = await res.json();
 
@@ -401,7 +422,7 @@ export async function fetchTrades() {
   try {
     const acc = state.activeAccount === "live" ? "live" : "demo";
     const q = new URLSearchParams({ symbol: state.activeSymbol, timeframe: state.activeTimeframe, limit: "10", account: acc });
-    const res = await fetch(`/api/trades?${q.toString()}`);
+    const res = await fetchWithTimeout(`/api/trades?${q.toString()}`, {}, 10000);
     if (!res.ok) return;
     const trades = await res.json();
 
@@ -453,7 +474,7 @@ export async function fetchLogs() {
   if (!body) return;
   try {
     const logAcc = state.logAccountFilter || state.activeAccount || "demo";
-    const res = await fetch(`/api/logs?lines=40&account=${encodeURIComponent(logAcc)}`);
+    const res = await fetchWithTimeout(`/api/logs?lines=40&account=${encodeURIComponent(logAcc)}`, {}, 10000);
     if (!res.ok) return;
     const data = await res.json();
     if (data.logs && data.logs.length > 0) {
@@ -599,8 +620,8 @@ export async function pollDashboardData() {
       if (now - state.lastNewsFetchAt >= 120000) tasks.push(fetchNewsFeed(false));
     } else if (view === "ai") {
       tasks.push(fetchPredictions(), fetchTrades());
-      if (now - state.lastWatchlistFetchAt >= 20000) {
-        state.lastWatchlistFetchAt = now;
+      if (now - (state.lastCopilotFetchAt || 0) >= 20000) {
+        state.lastCopilotFetchAt = now;
         tasks.push(fetchXtbCopilotSignals());
       }
       if (now - lastAiPanelsFetchAt >= 25000) {

@@ -44,7 +44,8 @@
   box-shadow: 0 0 8px #f43f5e;
 }
 
-.binance-badge-dot.connected {
+.binance-badge-dot.connected,
+.binance-badge-dot.live {
   background: #10b981;
   box-shadow: 0 0 8px #10b981;
 }

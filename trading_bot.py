@@ -63,6 +63,12 @@ from strategy_config import DEFAULT_TIMEFRAME, OPERATIONAL_TIMEFRAMES, get_strat
 # completa em backtest com taxas + paper trading.
 LIVE_TRADING_ENABLED = False
 
+# P0-01: Quando executado diretamente (`python trading_bot.py`), registra este módulo em
+# `sys.modules["trading_bot"]` para que `runner.py`, `mt5/client.py` e `live_approvals.py`
+# enxerguem exatamente a mesma instância de `LIVE_TRADING_ENABLED` (sem split `__main__`).
+if __name__ == "__main__":
+    sys.modules.setdefault("trading_bot", sys.modules[__name__])
+
 # Garante suporte completo a UTF-8 (emojis e acentos) no terminal Windows
 try:
     if hasattr(sys.stdout, "reconfigure"):

@@ -4,6 +4,7 @@
  * governança de promoção do Modelo Campeão e checklist de prontidão para dinheiro real.
  */
 
+import { setFinanceSource } from "./finance.js";
 import { hooks, state } from "./state.js";
 import { csrfHeaders, escapeHtml, fmtUsd, isActiveForex, setText, showToast } from "./utils.js";
 
@@ -79,7 +80,7 @@ export function applyAccountTheme(account) {
   // Atualiza títulos sensíveis à conta
   const capTitle = document.getElementById("kpiCapitalTitle");
   if (capTitle) {
-    capTitle.textContent = acc === "live" ? "Capital Real (Binance Spot)" : "Patrimônio Simulado (Demo)";
+    capTitle.textContent = acc === "live" ? "Capital Real (Exness MT5)" : "Patrimônio Simulado (Demo)";
   }
   const finSub = document.getElementById("financeAccountPill");
   if (finSub) {
@@ -93,7 +94,10 @@ export function applyAccountTheme(account) {
       xtbSrcBtn.classList.remove("active");
       const botSrcBtn = document.querySelector('#financeSourceFilters .fin-pill[data-source="bot"]')
         || document.querySelector('#financeSourceFilters .fin-pill[data-source="all"]');
-      if (botSrcBtn) botSrcBtn.classList.add("active");
+      if (botSrcBtn) {
+        botSrcBtn.classList.add("active");
+        setFinanceSource(botSrcBtn.dataset.source || "bot");
+      }
     }
   }
   const consoleTitle = document.getElementById("consoleLogTitle");
@@ -397,8 +401,8 @@ export function renderAccountsOverview(data) {
 
 export async function fetchAccountsOverview() {
   try {
-    const sym = isActiveForex() ? "BTC/USDT" : state.activeSymbol || "BTC/USDT";
-    const tf = state.activeTimeframe || "1h";
+    const sym = state.activeSymbol || "BTC/USDT";
+    const tf = state.activeTimeframe || "4h";
     const q = new URLSearchParams({ symbol: sym, timeframe: tf });
     const res = await fetch(`/api/accounts/overview?${q.toString()}`);
     if (!res.ok) return null;
@@ -411,8 +415,8 @@ export async function fetchAccountsOverview() {
 }
 
 export async function promoteModelToLive(explicitVersion = null) {
-  const sym = isActiveForex() ? "BTC/USDT" : state.activeSymbol || "BTC/USDT";
-  const tf = state.activeTimeframe || "1h";
+  const sym = state.activeSymbol || "BTC/USDT";
+  const tf = state.activeTimeframe || "4h";
   const verSel = document.getElementById("govPromoteVersionSelect");
   const verVal = explicitVersion ?? (verSel && verSel.value ? Number(verSel.value) : null);
   const verLabel = verVal ? `v${verVal}` : "mais recente";
@@ -452,8 +456,8 @@ export async function promoteModelToLive(explicitVersion = null) {
 
 export async function saveAccountPoliciesFromUI() {
   try {
-    const sym = isActiveForex() ? "BTC/USDT" : state.activeSymbol || "BTC/USDT";
-    const tf = state.activeTimeframe || "1h";
+    const sym = state.activeSymbol || "BTC/USDT";
+    const tf = state.activeTimeframe || "4h";
     const autoPromote = Boolean(document.getElementById("chkAutoPromoteLive")?.checked ?? true);
     const demoAlwaysOn = Boolean(document.getElementById("chkDemoAlwaysOn")?.checked ?? true);
     const liveHighOnly = Boolean(document.getElementById("chkLiveHighPotentialOnly")?.checked ?? true);

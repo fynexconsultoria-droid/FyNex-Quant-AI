@@ -375,7 +375,7 @@ export function renderDonutChart(financeState) {
             <span class="fin-legend-name">${escapeHtml(it.label || it.category || it.reason)}</span>
           </div>
           <div class="fin-legend-right">
-            <span class="dim">${Number(it.share_pct || 0).toFixed(0)}% (${countNum})</span>
+            <span class="dim">${Number(it.share_pct || 0).toFixed(0)}% (${Number(countNum || 0)})</span>
             <strong class="${pnlCls}">${fmtSignedUsd(pnl)}</strong>
           </div>
         </div>
@@ -408,7 +408,7 @@ export function renderAssetBreakdown(financeState) {
         <div class="fin-asset-row">
           <div class="fin-asset-meta">
             <span class="fin-asset-sym">${escapeHtml(a.symbol)}</span>
-            <span class="fin-asset-sub">${a.trades}x • ${Number(a.win_rate_pct || 0).toFixed(0)}% WR</span>
+            <span class="fin-asset-sub">${Number(a.trades || 0)}x • ${Number(a.win_rate_pct || 0).toFixed(0)}% WR</span>
           </div>
           <div class="fin-asset-track">
             <div class="fin-asset-fill ${cls}" style="width: ${pctW.toFixed(1)}%;"></div>
@@ -516,7 +516,7 @@ export function bindFinanceCanvasTooltips(financeState) {
       dayTip.innerHTML = `
         <div class="tt-title">📅 ${escapeHtml(d.date)}</div>
         <div class="tt-row"><span class="tt-label">PnL do Dia</span><strong class="${pnlCls}">${fmtSignedUsd(d.pnl_usd)}</strong></div>
-        <div class="tt-row"><span class="tt-label">Operações</span><strong>${d.trades} (${d.wins}W / ${d.losses}L)</strong></div>
+        <div class="tt-row"><span class="tt-label">Operações</span><strong>${Number(d.trades || 0)} (${Number(d.wins || 0)}W / ${Number(d.losses || 0)}L)</strong></div>
       `;
       const leftPos = Math.min(rect.width - 185, Math.max(10, x + 12));
       dayTip.style.left = `${leftPos}px`;

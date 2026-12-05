@@ -28,6 +28,13 @@ const financeState = {
   dailyHoverIdx: -1,
 };
 
+export function setFinanceSource(src) {
+  const clean = String(src || "all").trim().toLowerCase();
+  if (["all", "bot", "xtb"].includes(clean)) {
+    financeState.source = clean;
+  }
+}
+
 function updateSidebarBadge(summary) {
   const badge = document.getElementById("navFinancePnlBadge");
   if (!badge || !summary) return;

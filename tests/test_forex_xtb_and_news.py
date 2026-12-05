@@ -78,26 +78,26 @@ def test_xtb_desk_open_pnl_and_close_forex(tmp_path):
     assert pos["symbol"] == "EUR/USD"
     assert pos["side"] == "BUY"
     assert pos["entry_price"] == pytest.approx(1.0850)
-    # Nocional = 0.10 * 100.000 * 1.0850 = 10.850 USD -> margem / 30 = 361.67 USD
-    assert pos["margin_usd"] == pytest.approx(361.67, abs=0.05)
+    # Nocional Cent (1/100 do Standard) = 0.10 * 1.000 * 1.0850 = 108.50 USD -> margem / 30 = 3.62 USD
+    assert pos["margin_usd"] == pytest.approx(3.62, abs=0.05)
 
-    # Preço sobe 50 pips (1.0900) -> lucro de $50.00 em 0.10 lote
+    # Preço sobe 50 pips (1.0900) -> lucro de $0.50 em 0.10 lote Cent
     snap = store.get_account_snapshot(
         live_prices={"EUR/USD": {"price": 1.0900, "bid": 1.0900, "ask": 1.0901}}
     )
     assert len(snap["open_positions"]) == 1
-    assert snap["floating_pnl_usd"] == pytest.approx(50.0, abs=0.1)
-    assert snap["equity_usd"] == pytest.approx(10_050.0, abs=0.1)
+    assert snap["floating_pnl_usd"] == pytest.approx(0.50, abs=0.05)
+    assert snap["equity_usd"] == pytest.approx(forex_market.DEFAULT_XTB_CAPITAL_USD + 0.50, abs=0.05)
 
     # Fecha manualmente
     closed = store.close_position(
         pos["id"], reason="MANUAL", quote_override={"price": 1.0900, "bid": 1.0900, "ask": 1.0901}
     )
-    assert closed["pnl_usd"] == pytest.approx(50.0, abs=0.1)
+    assert closed["pnl_usd"] == pytest.approx(0.50, abs=0.05)
 
     snap_after = store.get_account_snapshot()
     assert snap_after["open_positions"] == []
-    assert snap_after["balance_usd"] == pytest.approx(10_050.0, abs=0.1)
+    assert snap_after["balance_usd"] == pytest.approx(forex_market.DEFAULT_XTB_CAPITAL_USD + 0.50, abs=0.05)
     assert len(snap_after["recent_trades"]) == 1
 
 

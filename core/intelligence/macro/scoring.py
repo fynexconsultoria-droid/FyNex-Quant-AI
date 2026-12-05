@@ -256,7 +256,13 @@ def build_live_pre_order_intelligence(
     risk_flags: List[str] = []
     block_flags: List[str] = []
     side_u = str(side or "BUY").strip().upper()
-    is_defensive_asset = sym in ("XAU/USD", "XAG/USD", "USD/JPY", "USD/CHF", "USD/BRL")
+    # P1-16: Em pânico/risk-off, JPY e CHF valorizam (derrubando USD/JPY e USD/CHF).
+    # Logo BUY USD/JPY e BUY USD/CHF são trades RISK-ON, não defensivos!
+    is_defensive_asset = (
+        sym in ("XAU/USD", "XAG/USD", "USD/BRL")
+        if side_u == "BUY"
+        else sym in ("XAU/USD", "XAG/USD", "USD/JPY", "USD/CHF", "USD/BRL")
+    )
 
     # Pânico extremo de volatilidade (VIX >= 32) afeta liquidez/spreads em ambas as direções
     if vix_val >= 32.0:

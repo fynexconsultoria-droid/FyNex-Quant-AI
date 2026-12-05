@@ -82,8 +82,78 @@ def get_connectivity_events(limit: int = 20) -> List[Dict[str, Any]]:
         return list(_EVENT_HISTORY)[: max(1, min(40, int(limit)))]
 
 
-def probe_http_url(url: str, *, timeout: float = 4.0, accept_auth_codes: bool = True) -> Dict[str, Any]:
-    """Sonda HTTP leve com medição de latência em ms; nunca propaga exceções."""
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def validate_probe_url(url: str, *, allow_loopback: bool = False, resolve_dns: bool = True) -> tuple[bool, str]:
+    """
+    Valida URL contra SSRF (P1-19):
+    - Exige esquema `http` ou `https` (bloqueia `file://`, `ftp://`, etc.)
+    - Bloqueia credenciais `user:pass@`
+    - Bloqueia loopback, link-local (`169.254.0.0/16`), IPs privados RFC1918/ULA e multicast (exceto quando `allow_loopback=True`).
+    """
+    import ipaddress
+    import socket
+    from urllib.parse import urlparse
+
+    target = str(url or "").strip()
+    if not target:
+        return False, "URL vazia."
+    parsed = urlparse(target)
+    if parsed.scheme.lower() not in ("http", "https"):
+        return False, f"Esquema de URL não permitido: '{parsed.scheme}'."
+    if parsed.username is not None or parsed.password is not None:
+        return False, "Credenciais embutidas na URL (user:pass@) não são permitidas."
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return False, "Hostname ausente na URL."
+
+    def _is_blocked_ip(ip_obj: ipaddress._BaseAddress) -> bool:
+        if allow_loopback and ip_obj.is_loopback:
+            return False
+        return bool(
+            ip_obj.is_private
+            or ip_obj.is_loopback
+            or ip_obj.is_link_local
+            or ip_obj.is_multicast
+            or ip_obj.is_reserved
+            or ip_obj.is_unspecified
+        )
+
+    if not allow_loopback and host in ("localhost", "localhost.localdomain") or host.endswith(".local"):
+        return False, f"Host interno '{host}' bloqueado (proteção SSRF)."
+
+    try:
+        lit_ip = ipaddress.ip_address(host)
+        if _is_blocked_ip(lit_ip):
+            return False, f"Endereço IP privado/interno '{host}' bloqueado (proteção SSRF)."
+        return True, "OK"
+    except ValueError:
+        pass
+
+    if resolve_dns:
+        try:
+            infos = socket.getaddrinfo(host, parsed.port or (443 if parsed.scheme == "https" else 80), type=socket.SOCK_STREAM)
+            for _fam, _type, _proto, _canon, sockaddr in infos:
+                ip_str = sockaddr[0]
+                ip_obj = ipaddress.ip_address(ip_str)
+                if _is_blocked_ip(ip_obj):
+                    return False, f"Hostname '{host}' resolve para IP interno/privado bloqueado (proteção SSRF)."
+        except socket.gaierror:
+            pass
+    return True, "OK"
+
+
+def probe_http_url(
+    url: str,
+    *,
+    timeout: float = 4.0,
+    accept_auth_codes: bool = True,
+    allow_loopback: bool = False,
+) -> Dict[str, Any]:
+    """Sonda HTTP leve com medição de latência em ms e proteção SSRF; nunca propaga exceções."""
     target = str(url or "").strip()
     if not target:
         return {
@@ -94,14 +164,25 @@ def probe_http_url(url: str, *, timeout: float = 4.0, accept_auth_codes: bool = 
             "latency_ms": None,
             "error": "URL não configurada",
         }
+    url_ok, url_reason = validate_probe_url(target, allow_loopback=allow_loopback, resolve_dns=True)
+    if not url_ok:
+        return {
+            "configured": True,
+            "online": False,
+            "url": target,
+            "http_status": None,
+            "latency_ms": 0.0,
+            "error": url_reason,
+        }
     t0 = time.perf_counter()
     req = urllib.request.Request(
         target,
         headers={"User-Agent": "FyNex-ConnectivityHub/2.0", "Accept": "application/json,text/html,*/*"},
         method="GET",
     )
+    opener = urllib.request.build_opener(_NoRedirectHandler())
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with opener.open(req, timeout=timeout) as resp:
             dt_ms = round((time.perf_counter() - t0) * 1000.0, 1)
             code = int(getattr(resp, "status", 200))
             return {
@@ -114,7 +195,7 @@ def probe_http_url(url: str, *, timeout: float = 4.0, accept_auth_codes: bool = 
             }
     except urllib.error.HTTPError as exc:
         dt_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-        is_alive = accept_auth_codes and exc.code in (401, 403)
+        is_alive = (300 <= exc.code < 400) or (accept_auth_codes and exc.code in (401, 403))
         return {
             "configured": True,
             "online": is_alive,
@@ -217,7 +298,10 @@ def collect_connectivity_hub(
             if _LAST_HUB_SNAPSHOT is not None and (time.monotonic() - _LAST_HUB_MONO) < cache_ttl_sec:
                 return dict(_LAST_HUB_SNAPSHOT)
 
-    port = int(os.environ.get("PORT", "8000") or "8000")
+    try:
+        port = int(os.environ.get("PORT", "8000") or "8000")
+    except (TypeError, ValueError):
+        port = 8000
     local_api = (api_url or f"http://127.0.0.1:{port}/healthz").strip()
     tg_cfg = get_telegram_config()
     public_site = (site_url if site_url is not None else tg_cfg.get("public_site_url") or "").strip()
@@ -225,9 +309,9 @@ def collect_connectivity_hub(
     # Sondas de rede em paralelo para manter resposta < 3s mesmo com múltiplos endpoints
     if probe_network:
         with ThreadPoolExecutor(max_workers=5) as pool:
-            f_api = pool.submit(probe_http_url, local_api, timeout=3.0)
+            f_api = pool.submit(probe_http_url, local_api, timeout=3.0, allow_loopback=True)
             f_site = (
-                pool.submit(probe_http_url, public_site, timeout=4.5)
+                pool.submit(probe_http_url, public_site, timeout=4.5, allow_loopback=False)
                 if public_site
                 else None
             )
@@ -322,7 +406,7 @@ def collect_connectivity_hub(
     try:
         if os.path.exists(db_path):
             db_size_mb = round(os.path.getsize(db_path) / (1024.0 * 1024.0), 1)
-            with sqlite_connection(db_path, timeout=5.0, configure_pragmas=False) as conn:
+            with sqlite_connection(db_path, timeout=5.0, readonly=True, configure_pragmas=False) as conn:
                 row = conn.execute("SELECT COUNT(*) AS n FROM ohlcv_candles").fetchone()
                 candles_count = int(row["n"] or 0) if row else 0
             db_ok = True

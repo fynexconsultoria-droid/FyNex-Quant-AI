@@ -60,13 +60,45 @@ def _prepare_bench(df: Optional[pd.DataFrame]) -> Optional[pd.DataFrame]:
     return out.sort_values("_ts").drop_duplicates(subset=["_ts"], keep="last").reset_index(drop=True)
 
 
+def _infer_bar_timedelta(ts_series: pd.Series) -> pd.Timedelta:
+    """Infere a duração típica do candle a partir da mediana dos deltas positivos."""
+    s = ts_series.dropna().sort_values()
+    if len(s) < 2:
+        return pd.Timedelta(0)
+    diffs = s.diff().dropna()
+    pos = diffs[diffs > pd.Timedelta(0)]
+    if pos.empty:
+        return pd.Timedelta(0)
+    return pd.Timedelta(pos.median())
+
+
+def _compute_availability_ts(
+    bench_ts: pd.Series,
+    bench_delta: pd.Timedelta,
+    asset_delta: pd.Timedelta,
+) -> pd.Series:
+    """
+    Converte o timestamp de abertura do benchmark no timestamp real em que seu `close`
+    passa a existir (elimina look-ahead bias ao alinhar benchmarks `1d` com candles `4h`).
+    """
+    is_daily_bench = bench_delta >= pd.Timedelta(hours=20)
+    is_intraday_asset = pd.Timedelta(0) < asset_delta < pd.Timedelta(hours=20)
+    if is_daily_bench and is_intraday_asset:
+        # Barra diária aberta no dia D só fecha ao fim do pregão do dia D -> disponível a partir de D+1 00:00 UTC
+        return bench_ts.dt.normalize() + pd.Timedelta(days=1)
+    if bench_delta > pd.Timedelta(0):
+        return bench_ts + bench_delta
+    return bench_ts
+
+
 def append_intermarket_features(
     df: pd.DataFrame,
     benchmark_dfs: Optional[Dict[str, pd.DataFrame]] = None,
 ) -> Tuple[pd.DataFrame, List[str]]:
     """
     Acrescenta 6 features estacionárias intermercado (força relativa vs S&P 500,
-    regime do S&P 500, momentum do DXY e regime/aceleração do VIX) de forma 100% causal.
+    regime do S&P 500, momentum do DXY e regime/aceleração do VIX) de forma 100% causal,
+    alinhando estritamente pelo timestamp de fechamento/disponibilidade real de cada barra.
     """
     work = df.copy()
     if work.empty or "timestamp" not in work.columns or "close" not in work.columns:
@@ -77,11 +109,13 @@ def append_intermarket_features(
     bmap = benchmark_dfs or {}
     orig_index = work.index
     work_ts = _normalize_ts(work["timestamp"])
+    asset_delta = _infer_bar_timedelta(work_ts)
+    asset_close_ts = (work_ts + asset_delta) if asset_delta > pd.Timedelta(0) else work_ts
     asset_close = pd.to_numeric(work["close"], errors="coerce")
     asset_ret_5 = asset_close.pct_change(5).replace([np.inf, -np.inf], np.nan).fillna(0.0)
     asset_ret_20 = asset_close.pct_change(20).replace([np.inf, -np.inf], np.nan).fillna(0.0)
 
-    key_df = pd.DataFrame({"_row_pos": np.arange(len(work)), "_ts": work_ts.to_numpy()})
+    key_df = pd.DataFrame({"_row_pos": np.arange(len(work)), "_ts": asset_close_ts.to_numpy()})
     valid_mask = key_df["_ts"].notna()
     key_sorted = key_df[valid_mask].sort_values("_ts").reset_index(drop=True)
 
@@ -90,7 +124,9 @@ def append_intermarket_features(
         prep = _prepare_bench(bench_df)
         if prep is None or key_sorted.empty:
             return {}
+        bench_delta = _infer_bar_timedelta(prep["_ts"])
         feats = cols_builder(prep)
+        feats["_ts"] = _compute_availability_ts(feats["_ts"], bench_delta, asset_delta)
         feat_names = [c for c in feats.columns if c != "_ts"]
         merged = pd.merge_asof(
             key_sorted,

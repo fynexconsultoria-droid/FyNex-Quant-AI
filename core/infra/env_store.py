@@ -22,9 +22,16 @@ ENV_WRITE_LOCK = threading.Lock()
 
 _KEY_LINE_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=")
 _VALID_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_TELEGRAM_TOKEN_SCRUB_RE = re.compile(r"bot\d{6,15}:[A-Za-z0-9_-]{10,}")
+_CTRL_LINE_SEP_RE = re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]")
+_TELEGRAM_TOKEN_SCRUB_RE = re.compile(
+    r"(?:bot\d{5,15}:[A-Za-z0-9_-]{10,}|\b\d{6,15}:[A-Za-z0-9_-]{20,}\b)"
+)
 _APIKEY_SCRUB_RE = re.compile(
     r"((?:apikey|api_key|signature|secret|password|passwd|pwd|mt5_password|token)=)[^&\s]+",
+    re.IGNORECASE,
+)
+_JSON_SECRET_SCRUB_RE = re.compile(
+    r'("(?:apikey|api_key|signature|secret|password|passwd|pwd|mt5_password|token)"\s*:\s*")[^"]+(")',
     re.IGNORECASE,
 )
 _HEADER_SECRET_SCRUB_RE = re.compile(r"((?:X-MBX-APIKEY|Authorization)\s*[:=]\s*(?:Bearer\s+)?)[A-Za-z0-9._\-+/=]{8,}", re.IGNORECASE)
@@ -54,6 +61,8 @@ def _interprocess_env_lock(env_path: str) -> Iterator[None]:
                         break
                     except OSError:
                         time.sleep(0.05)
+                if not locked:
+                    raise TimeoutError(f"Não foi possível adquirir lock exclusivo em {lock_path} após 2.0s.")
             else:
                 import fcntl
                 fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
@@ -163,17 +172,23 @@ def update_env_keys(
         if not _VALID_KEY_RE.match(key_s):
             raise ValueError(f"Nome de variável .env inválido: {k!r}")
         val_s = "" if v is None else str(v)
-        if "\r" in val_s or "\n" in val_s:
-            raise ValueError(f"Valor da variável {key_s} não pode conter quebras de linha.")
+        if _CTRL_LINE_SEP_RE.search(val_s):
+            raise ValueError(f"Valor da variável {key_s} não pode conter quebras de linha ou caracteres de controle.")
         clean_updates[key_s] = val_s
 
     with _interprocess_env_lock(env_path):
         lines: List[str] = []
         if os.path.exists(env_path):
             with open(env_path, "r", encoding="utf-8") as f:
-                lines = f.read().splitlines()
+                raw_text = f.read().replace("\r\n", "\n").replace("\r", "\n")
+                lines = raw_text.split("\n")
+                if lines and lines[-1] == "":
+                    lines.pop()
         elif default_template is not None:
-            lines = default_template.splitlines()
+            raw_tpl = default_template.replace("\r\n", "\n").replace("\r", "\n")
+            lines = raw_tpl.split("\n")
+            if lines and lines[-1] == "":
+                lines.pop()
 
         seen: set[str] = set()
         new_lines: List[str] = []
@@ -205,13 +220,19 @@ def scrub_secrets(
     *,
     max_len: int = 300,
 ) -> str:
-    """Remove tokens de bot Telegram, apikeys/headers/assinaturas e segredos literais de mensagens de erro."""
+    """Remove tokens de bot Telegram, apikeys/headers/JSON/assinaturas e segredos literais (e URL-encoded)."""
+    from urllib.parse import quote as _url_quote
+
     msg = str(err or "")
     for secret in secrets_to_hide:
         if secret:
             msg = msg.replace(secret, "***")
+            enc = _url_quote(secret, safe="")
+            if enc and enc != secret:
+                msg = msg.replace(enc, "***")
     msg = _TELEGRAM_TOKEN_SCRUB_RE.sub("bot***", msg)
     msg = _APIKEY_SCRUB_RE.sub(r"\1***", msg)
+    msg = _JSON_SECRET_SCRUB_RE.sub(r"\1***\2", msg)
     msg = _HEADER_SECRET_SCRUB_RE.sub(r"\1***", msg)
     return msg[:max_len]
 

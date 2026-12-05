@@ -102,9 +102,12 @@ def create_target(
             (df["close"].shift(-1) > threshold).astype(float),
         )
 
-    num_cols = df.select_dtypes(include=[np.number]).columns
+    num_cols = list(df.select_dtypes(include=[np.number]).columns)
     df[num_cols] = df[num_cols].replace([np.inf, -np.inf], np.nan)
-    df_clean = df.dropna().copy()
+    drop_subset = [c for c in num_cols if c != "spread"]
+    if "Target" not in drop_subset:
+        drop_subset.append("Target")
+    df_clean = df.dropna(subset=drop_subset).copy()
     df_clean["Target"] = df_clean["Target"].astype(int)
     return df_clean
 
@@ -116,7 +119,7 @@ def compute_sample_uniqueness_weights(
     """
     Calcula pesos por unicidade temporal + magnitude de retorno (López de Prado, Cap. 4):
     - Rótulos que resolvem rápido e têm menor sobreposição com vizinhos ganham maior peso;
-    - Movimentos limpos (alta magnitude |ret|) pesam mais que timeouts laterais ruidosos;
+    - Em painéis cross-asset (`_asset_symbol`), calcula concorrência por ativo separadamente;
     - Normalizado para média 1.0 e limitado a [0.4, 2.2] para estabilidade numérica.
     """
     n = len(df)
@@ -129,12 +132,28 @@ def compute_sample_uniqueness_weights(
     else:
         spans = np.full(n, h, dtype=int)
 
-    # Concorrência aproximada em O(n) via array de diferenças
-    diff = np.zeros(n + h + 2, dtype=float)
-    idx = np.arange(n)
-    np.add.at(diff, idx, 1.0)
-    np.add.at(diff, np.minimum(idx + spans, n + h), -1.0)
-    concurrency = np.maximum(1.0, np.cumsum(diff)[:n])
+    concurrency = np.ones(n, dtype=float)
+    if "_asset_symbol" in df.columns:
+        syms = df["_asset_symbol"].astype(str).to_numpy()
+        for sym in pd.unique(syms):
+            pos_idx = np.flatnonzero(syms == sym)
+            m = len(pos_idx)
+            if m <= 1:
+                continue
+            sp = spans[pos_idx]
+            local_h = int(max(1, np.max(sp)))
+            diff = np.zeros(m + local_h + 2, dtype=float)
+            idx = np.arange(m)
+            np.add.at(diff, idx, 1.0)
+            np.add.at(diff, np.minimum(idx + sp, m + local_h), -1.0)
+            concurrency[pos_idx] = np.maximum(1.0, np.cumsum(diff)[:m])
+    else:
+        # Concorrência aproximada em O(n) via array de diferenças
+        diff = np.zeros(n + h + 2, dtype=float)
+        idx = np.arange(n)
+        np.add.at(diff, idx, 1.0)
+        np.add.at(diff, np.minimum(idx + spans, n + h), -1.0)
+        concurrency = np.maximum(1.0, np.cumsum(diff)[:n])
     uniq_w = 1.0 / concurrency
 
     if "_barrier_ret" in df.columns:

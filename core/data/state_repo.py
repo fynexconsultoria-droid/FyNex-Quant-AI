@@ -15,30 +15,33 @@ class StateAndSettingsMixin:
 
     def set_order_in_flight(self, active: bool, account: Optional[str] = None) -> None:
         val = 1 if active else 0
-        with self._get_connection() as conn:  # type: ignore[attr-defined]
+        now_s = utc_now_str()
+        try:
+            conn_ctx = self._get_connection(write_immediate=True)  # type: ignore[attr-defined]
+        except TypeError:
+            conn_ctx = self._get_connection()  # type: ignore[attr-defined]
+        with conn_ctx as conn:
             if account in ("demo", "live"):
-                cur = conn.execute(
-                    "UPDATE bot_account_state SET order_in_flight = ? WHERE account = ?",
-                    (val, account),
+                conn.execute(
+                    """
+                    INSERT INTO bot_account_state (
+                        account, pid, symbol, timeframe, trading_mode, model_version, model_accuracy,
+                        model_source, base_confidence, active_confidence, calibration_mode,
+                        calibration_badge, calibration_desc, in_position, entry_price,
+                        order_in_flight, updated_at
+                    ) VALUES (?, 0, 'BTC/USDT', '4h', ?, 0, 0.0, ?, 0.65, 0.65, '', '', '', 0, 0.0, ?, ?)
+                    ON CONFLICT(account) DO UPDATE SET
+                        order_in_flight = excluded.order_in_flight,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        account,
+                        "live" if account == "live" else "paper",
+                        "live_champion" if account == "live" else "demo_latest",
+                        val,
+                        now_s,
+                    ),
                 )
-                if cur.rowcount == 0:
-                    conn.execute(
-                        """
-                        INSERT INTO bot_account_state (
-                            account, pid, symbol, timeframe, trading_mode, model_version, model_accuracy,
-                            model_source, base_confidence, active_confidence, calibration_mode,
-                            calibration_badge, calibration_desc, in_position, entry_price,
-                            order_in_flight, updated_at
-                        ) VALUES (?, 0, 'BTC/USDT', '1h', ?, 0, 0.0, ?, 0.65, 0.65, '', '', '', 0, 0.0, ?, ?)
-                        """,
-                        (
-                            account,
-                            "live" if account == "live" else "paper",
-                            "live_champion" if account == "live" else "demo_latest",
-                            val,
-                            utc_now_str(),
-                        ),
-                    )
                 agg = conn.execute(
                     "SELECT COALESCE(MAX(order_in_flight), 0) AS any_active FROM bot_account_state"
                 ).fetchone()

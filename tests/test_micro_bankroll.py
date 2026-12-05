@@ -14,39 +14,40 @@ def test_micro_bankroll_defaults_and_4_stage_progression(tmp_path):
     db_path = str(tmp_path / "micro.db")
     mbm = MicroBankrollManager(db_path=db_path)
 
-    # Padrão: R$ 200 → R$ 400 (2×)
+    # Padrão: R$ 150 → R$ 300 (2×) em conta Standard Cent
     p1 = mbm.get_plan_status()
-    assert p1["config"]["initial_brl"] == pytest.approx(200.0)
-    assert p1["target_equity_brl"] == pytest.approx(400.0)
+    assert p1["config"]["initial_brl"] == pytest.approx(150.0)
+    assert p1["config"]["account_type"] == "cent"
+    assert p1["target_equity_brl"] == pytest.approx(300.0)
     assert p1["stage"]["stage"] == 1
     assert p1["risk_per_trade_pct"] == pytest.approx(2.5)
     assert p1["stage"]["max_positions"] == 1
 
-    # Fase 2 (30% do caminho -> ~R$ 260): piso protegido sobe acima de R$ 200!
+    # Fase 2 (30% do caminho -> ~R$ 195): piso protegido sobe acima de R$ 150!
     eq_stage2 = p1["config"]["initial_usd"] * 1.30
     p2 = mbm.get_plan_status(current_equity_usd=eq_stage2)
     assert p2["stage"]["stage"] == 2
-    assert p2["protected_floor_brl"] > 200.0
+    assert p2["protected_floor_brl"] > 150.0
     assert p2["risk_per_trade_pct"] == pytest.approx(3.0)
 
-    # Fase 4 (95% do caminho -> ~R$ 390): risco cai para 1.5% (blindagem de reta final!)
+    # Fase 4 (95% do caminho -> ~R$ 292): risco cai para 1.5% (blindagem de reta final!)
     eq_stage4 = p1["config"]["initial_usd"] * 1.95
     p4 = mbm.get_plan_status(current_equity_usd=eq_stage4)
     assert p4["stage"]["stage"] == 4
     assert p4["risk_per_trade_pct"] == pytest.approx(1.5)
 
-    # Meta 2× atingida (R$ 400+): com Auto-Rollover Infinito (padrão), NÃO estagna — avança para Ciclo #2 (R$ 408 → R$ 816) e blinda 90% do lucro!
+    # Meta 2× atingida (R$ 300+): com Auto-Rollover Infinito (padrão), NÃO estagna — avança para Ciclo #2 (R$ 306 → R$ 612) e blinda 90% do lucro!
     eq_doubled = p1["config"]["target_usd"] * 1.02
     p5 = mbm.get_plan_status(current_equity_usd=eq_doubled)
     assert p5["cycle_advanced_now"] is True
     assert p5["cycle_number"] == 2
     assert p5["cycles_completed"] == 1
-    assert p5["target_equity_brl"] >= 800.0
-    assert p5["ratchet_floor_brl"] >= 360.0
+    assert p5["target_equity_brl"] >= 600.0
+    assert p5["ratchet_floor_brl"] >= 270.0
     assert p5["locked_for_new_entries"] is False
 
     # Modo opcional manual (auto_advance_cycle=False + lock_on_target=True) continua travando se o usuário escolher sacar
-    mbm.update_config(initial_brl=200.0, target_multiplier=2.0, lock_on_target=True, auto_advance_cycle=False, reset_cycle=True)
+    mbm.update_config(initial_brl=150.0, target_multiplier=2.0, lock_on_target=True, auto_advance_cycle=False, reset_cycle=True)
     p_lock = mbm.get_plan_status(current_equity_usd=eq_doubled)
     assert p_lock["target_reached"] is True
     assert p_lock["locked_for_new_entries"] is True
@@ -120,3 +121,50 @@ def test_micro_bankroll_enforces_rr_daily_stop_and_drawdown_shield(tmp_path):
     assert chat_resp["intent"] == "micro_bankroll"
     assert "200.00" in chat_resp["reply"]
     assert "400.00" in chat_resp["reply"]
+
+
+
+def test_xtb_desk_cent_micro_contracts_and_baseline_150_brl(tmp_path):
+    from core.database import TradingDatabase
+    from core.markets.xtb_desk import DEFAULT_XTB_CAPITAL_USD, XTBDeskStore
+
+    db_path = str(tmp_path / "cent_150.db")
+    db = TradingDatabase(db_path=db_path)
+    store = XTBDeskStore(db_path=db_path)
+
+    snap0 = store.get_account_snapshot(read_only=True)
+    assert snap0["account_type"] == "cent"
+    assert snap0["balance_usd"] == pytest.approx(DEFAULT_XTB_CAPITAL_USD)
+
+    # Abre micro-lotes Cent (0.01) em EUR/USD, XAU/USD e AAPL/USD cabendo folgado em R$ 150 (~US$ 26,32)
+    p_fx = store.open_position(
+        "EUR/USD", "BUY", 0.01, leverage=100,
+        quote_override={"price": 1.08, "bid": 1.0799, "ask": 1.0801},
+        route_mt5=False,
+    )
+    p_xau = store.open_position(
+        "XAU/USD", "BUY", 0.01, leverage=50,
+        quote_override={"price": 2650.0, "bid": 2649.8, "ask": 2650.2},
+        route_mt5=False,
+    )
+    p_stk = store.open_position(
+        "AAPL/USD", "BUY", 0.01, leverage=5,
+        quote_override={"price": 230.0, "bid": 229.9, "ask": 230.1},
+        route_mt5=False,
+    )
+    assert p_fx["margin_usd"] < 1.0
+    assert p_xau["margin_usd"] < 1.0
+    assert p_stk["margin_usd"] < 1.0
+
+    # Fecha 1 trade com lucro e define baseline_id: histórico permanece, mas banca ativa volta limpa para R$ 150
+    closed = store.close_position(
+        p_fx["id"],
+        quote_override={"price": 1.10, "bid": 1.10, "ask": 1.10},
+        reason="MANUAL_CLOSE",
+    )
+    assert closed["pnl_usd"] > 0
+    db.set_account_setting("xtb_pnl_baseline_id", str(closed["trade_id"]))
+    snap_after = store.get_account_snapshot(read_only=True)
+    assert snap_after["realized_pnl_usd"] == pytest.approx(0.0)
+    assert snap_after["balance_usd"] == pytest.approx(DEFAULT_XTB_CAPITAL_USD)
+    assert len(snap_after["recent_trades"]) == 1

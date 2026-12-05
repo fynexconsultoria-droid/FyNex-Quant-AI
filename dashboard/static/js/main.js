@@ -17,6 +17,7 @@ import {
 import { getServerBackoffMs, resetServerBackoff } from "./api.js";
 import { fetchLiveApprovals, pollTelegramApprovalsNow } from "./live_approvals.js";
 import {
+  cleanupAiCenterTimers,
   fetchAiErrorLessons,
   fetchAiEvolution,
   fetchAiGoalsPanel,
@@ -73,7 +74,8 @@ function syncActiveAssetUI() {
   const catPill = document.getElementById("activeCategoryPill");
   if (catPill) {
     catPill.textContent = meta.badge || (isGlobal ? "GLOBAL" : "CRIPTO");
-    catPill.className = `asset-category-pill ${isGlobal ? "forex" : "crypto"}`;
+    catPill.classList.toggle("forex", isGlobal);
+    catPill.classList.toggle("crypto", !isGlobal);
   }
 
   const titleEl = document.getElementById("chartTitle");
@@ -191,7 +193,6 @@ function switchView(viewName) {
     fetchConnectivityHubPanel(false);
     fetchAiErrorLessons();
     fetchXtbCopilotSignals();
-    fetchAiPerformanceAndWelcome();
     pollAiTrainStatus();
   }
   if (state.activeView === "finance") {
@@ -506,6 +507,7 @@ document.addEventListener("DOMContentLoaded", () => {
   window.addEventListener("beforeunload", () => {
     if (state.pollingInterval) clearTimeout(state.pollingInterval);
     if (state.countdownInterval) clearInterval(state.countdownInterval);
+    cleanupAiCenterTimers();
     disconnectLiveMarketStream();
   });
   document.addEventListener("visibilitychange", () => {

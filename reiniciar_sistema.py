@@ -192,6 +192,13 @@ def _stop_bot_safely(timeout_sec: float = 20.0) -> str:
                 pass
         psutil.wait_procs(still_alive, timeout=3.0)
 
+    final_alive = _find_matching_processes(("trading_bot.py", "supervisor.py"))
+    if final_alive:
+        raise RuntimeError(
+            f"Abortando reinício: {len(final_alive)} processo(s) permaneceram ativos "
+            f"(order_in_flight={in_flight}) — aguarde a conclusão da ordem."
+        )
+
     _cleanup_all_stop_files()
     return f"Robô/supervisor encerrado com segurança ({len(bot_procs)} processo(s))."
 
@@ -332,8 +339,21 @@ def main() -> int:
     snap_before = _db_integrity_snapshot()
     print(f"[1/5] Snapshot pré-reinício do DB: {snap_before}")
 
+    from core.logging_setup import get_account_pid_path
+
+    # Detecta contas ativas antes do stop para preservar Demo e/ou Live no reinício
+    active_accounts: list[str] = []
     if not args.only_server:
-        print(f"[2/5] {_stop_bot_safely()}")
+        for acc_cand in ("demo", "live"):
+            if tb.get_running_bot_pid(pid_path=get_account_pid_path(acc_cand)):
+                active_accounts.append(acc_cand)
+        if not active_accounts:
+            active_accounts = ["demo"]
+        try:
+            print(f"[2/5] {_stop_bot_safely()}")
+        except RuntimeError as stop_err:
+            print(f"[ERRO] {stop_err}")
+            return 1
     if not args.only_bot:
         print(f"[3/5] {_stop_dashboard_safely(port=args.port)}")
 
@@ -344,9 +364,14 @@ def main() -> int:
         print(f"[4/5] Dashboard iniciado (PID={srv_pid}) -> http://{args.host}:{args.port} | Saudável: {server_ok}")
 
     if not args.only_server:
-        sup_pid, bot_ok = _start_bot(pyw_exe, timeframe=args.timeframe)
-        bot_pid = tb.get_running_bot_pid()
-        print(f"[4/5] Robô supervisionado iniciado (Supervisor PID={sup_pid}, Bot PID={bot_pid}) | Ativo: {bot_ok}")
+        for acc_to_start in active_accounts:
+            sup_pid, started_ok = _start_bot(pyw_exe, timeframe=args.timeframe, account=acc_to_start)
+            bot_pid = tb.get_running_bot_pid(pid_path=get_account_pid_path(acc_to_start)) or tb.get_running_bot_pid()
+            bot_ok = bot_ok and started_ok
+            print(
+                f"[4/5] Robô ({acc_to_start.upper()}) iniciado "
+                f"(Supervisor PID={sup_pid}, Bot PID={bot_pid}) | Ativo: {started_ok}"
+            )
 
     snap_after = _db_integrity_snapshot()
     preserved = (

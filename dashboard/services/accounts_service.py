@@ -213,7 +213,23 @@ def build_accounts_overview(
             live_open_pos = fetch_open_position(conn, symbol, timeframe, account="live")
             if table_exists(conn, "xtb_trades"):
                 try:
-                    xr = conn.execute("SELECT COALESCE(SUM(pnl_usd), 0.0) AS s FROM xtb_trades").fetchone()
+                    base_id = 0
+                    if table_exists(conn, "account_settings"):
+                        br = conn.execute(
+                            "SELECT value FROM account_settings WHERE key = 'xtb_pnl_baseline_id'"
+                        ).fetchone()
+                        if br and br["value"]:
+                            try:
+                                base_id = max(0, int(float(br["value"])))
+                            except (TypeError, ValueError):
+                                base_id = 0
+                    if base_id > 0:
+                        xr = conn.execute(
+                            "SELECT COALESCE(SUM(pnl_usd), 0.0) AS s FROM xtb_trades WHERE id > ?",
+                            (base_id,),
+                        ).fetchone()
+                    else:
+                        xr = conn.execute("SELECT COALESCE(SUM(pnl_usd), 0.0) AS s FROM xtb_trades").fetchone()
                     xtb_realized = float(xr["s"] or 0.0) if xr else 0.0
                 except sqlite3.OperationalError:
                     pass
@@ -252,7 +268,7 @@ def build_accounts_overview(
             "trading_mode": (demo_state.get("trading_mode") if demo_state else "paper"),
             "has_broker_demo": bool(mt5_cfg["has_credentials"]) and bool(mt5_cfg["is_demo"]),
             "broker_server": mt5_cfg["server"] if mt5_cfg["is_demo"] else "",
-            "simulated_capital_usd": round(1000.0 + demo_trades_all["total_pnl_usd"], 2),
+            "simulated_capital_usd": round(DEFAULT_XTB_CAPITAL_USD + demo_trades_all["total_pnl_usd"], 2),
             "xtb_simulated_capital_usd": round(DEFAULT_XTB_CAPITAL_USD + xtb_realized, 2),
             "trade_stats": demo_trades_pair,
             "trade_stats_all": demo_trades_all,

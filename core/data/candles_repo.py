@@ -75,13 +75,23 @@ class CandlesRepoMixin:
             else:
                 ts_val = int(ts_raw)
                 ts = ts_val * 1000 if 0 < ts_val < 100_000_000_000 else ts_val
+            # P0-11: Normaliza candles 1d para 00:00:00 UTC do pregão (evita duplicação MT5 00:00 vs Yahoo 14:30/05:00)
+            if str(timeframe or "").strip().lower() == "1d":
+                dt_day = datetime.fromtimestamp(ts / 1000, tz=timezone.utc).replace(
+                    hour=0, minute=0, second=0, microsecond=0
+                )
+                ts = int(dt_day.timestamp() * 1000)
             dt_str = datetime.fromtimestamp(ts / 1000, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
             rows.append((symbol, timeframe, ts, dt_str, o_f, h_f, l_f, c_f, v_f, sp_f))
 
         if not rows:
             return 0
 
-        with self._get_connection() as conn:  # type: ignore[attr-defined]
+        try:
+            conn_ctx = self._get_connection(write_immediate=True)  # type: ignore[attr-defined]
+        except TypeError:
+            conn_ctx = self._get_connection()  # type: ignore[attr-defined]
+        with conn_ctx as conn:
             cursor = conn.cursor()
             initial_changes = conn.total_changes
             cursor.executemany("""

@@ -8,7 +8,7 @@ import pytest
 
 from core.database import TradingDatabase
 from core.infra.sqlite import sqlite_connection
-from core.markets.xtb_desk import XTBDeskStore
+from core.markets.xtb_desk import DEFAULT_XTB_CAPITAL_USD, XTBDeskStore
 from dashboard.routers.finance import build_finance_overview, export_finance_csv
 
 
@@ -17,7 +17,7 @@ def test_finance_overview_empty_or_missing_db(tmp_path):
     res = build_finance_overview(missing_db, period="30d", source="all")
     s = res["summary"]
     assert s["total_trades"] == 0
-    assert s["equity_usd"] == pytest.approx(10000.0)
+    assert s["equity_usd"] == pytest.approx(DEFAULT_XTB_CAPITAL_USD)
     assert s["win_rate_pct"] == 0.0
     assert len(res["calendar_35d"]) == 35
     assert res["ledger"] == []
