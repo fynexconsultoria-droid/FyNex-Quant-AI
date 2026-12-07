@@ -72,6 +72,34 @@ _AUTH_FAIL_LOCK = threading.Lock()
 _AUTH_MAX_FAILS = 5
 _AUTH_WINDOW_SEC = 60.0
 
+_MUTATION_TRACKER: Dict[str, list[float]] = {}
+_MUTATION_LOCK = threading.Lock()
+_MUTATION_MAX_PER_MIN = 30
+_MUTATION_WINDOW_SEC = 60.0
+_SENSITIVE_API_PREFIXES = (
+    "/api/broker/",
+    "/api/bot/",
+    "/api/accounts/",
+    "/api/xtb/",
+    "/api/ai/train/",
+    "/api/alerts/",
+)
+
+
+def _is_mutation_rate_limited(client_ip: str) -> bool:
+    if _is_pytest_mode():
+        return False
+    key = (client_ip or "unknown").strip().lower() or "unknown"
+    now = time.monotonic()
+    with _MUTATION_LOCK:
+        stamps = [t for t in _MUTATION_TRACKER.get(key, []) if (now - t) < _MUTATION_WINDOW_SEC]
+        if len(stamps) >= _MUTATION_MAX_PER_MIN:
+            _MUTATION_TRACKER[key] = stamps
+            return True
+        stamps.append(now)
+        _MUTATION_TRACKER[key] = stamps
+        return False
+
 
 def _is_pytest_mode() -> bool:
     return bool(os.environ.get("PYTEST_CURRENT_TEST"))
@@ -295,6 +323,8 @@ def _apply_security_headers(response, *, is_api: bool = False, is_static: bool =
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=(), payment=()"
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
     if bool(_resolve_server_attr("_PUBLIC_HOSTS_REGISTERED", _PUBLIC_HOSTS_REGISTERED)):
         response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     if is_api and "Cache-Control" not in response.headers:
@@ -349,6 +379,19 @@ async def security_middleware(request: Request, call_next):
                 content={"detail": "Autenticação obrigatória para acessar o dashboard."},
             )
         )
+
+    if request.method.upper() in ("POST", "PUT", "PATCH", "DELETE") and any(
+        request.url.path.startswith(p) for p in _SENSITIVE_API_PREFIXES
+    ):
+        if _is_mutation_rate_limited(_resolve_client_ip(request)):
+            return _apply_security_headers(
+                JSONResponse(
+                    status_code=429,
+                    headers={"Retry-After": str(int(_MUTATION_WINDOW_SEC))},
+                    content={"detail": "Limite de requisições sensíveis excedido. Aguarde antes de tentar novamente."},
+                ),
+                is_api=True,
+            )
 
     response = await call_next(request)
     return _apply_security_headers(

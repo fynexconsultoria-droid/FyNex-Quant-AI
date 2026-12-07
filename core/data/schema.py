@@ -372,3 +372,20 @@ def init_trading_database_schema(conn: sqlite3.Connection) -> None:
         ("resolved_at", "TEXT"),
     ]:
         ensure_column(cursor, "shadow_predictions", col_name, col_def)
+
+    # 16. Trilha imutável de auditoria de segurança (API, Telegram Admin Único e Transações Live)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS security_audit_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            created_at TEXT NOT NULL,
+            channel TEXT NOT NULL,
+            action TEXT NOT NULL,
+            actor TEXT NOT NULL,
+            allowed INTEGER NOT NULL DEFAULT 1,
+            detail TEXT NOT NULL DEFAULT ''
+        );
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_security_audit_ts
+        ON security_audit_log(created_at DESC, channel, allowed);
+    """)

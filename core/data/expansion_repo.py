@@ -539,6 +539,42 @@ class ExpansionRepoMixin:
             cols = [d[0] for d in cur.description]
             return [dict(zip(cols, row)) for row in cur.fetchall()]
 
+    def record_security_event(
+        self,
+        *,
+        channel: str,
+        action: str,
+        actor: str,
+        allowed: bool = True,
+        detail: str = "",
+    ) -> None:
+        now = utc_now_str()
+        with self._get_connection(write_immediate=True) as conn:  # type: ignore[attr-defined]
+            conn.execute(
+                """
+                INSERT INTO security_audit_log (created_at, channel, action, actor, allowed, detail)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (now, str(channel)[:40], str(action)[:80], str(actor)[:80], 1 if allowed else 0, str(detail)[:400]),
+            )
+            conn.commit()
+
+    def list_security_events(self, *, limit: int = 50, only_blocked: bool = False) -> List[Dict[str, Any]]:
+        where = "WHERE allowed = 0" if only_blocked else ""
+        with self._get_connection() as conn:  # type: ignore[attr-defined]
+            cur = conn.execute(
+                f"""
+                SELECT id, created_at, channel, action, actor, allowed, detail
+                FROM security_audit_log
+                {where}
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                (max(1, int(limit)),),
+            )
+            cols = [d[0] for d in cur.description]
+            return [dict(zip(cols, row)) for row in cur.fetchall()]
+
     def run_db_maintenance(self, *, vacuum: bool = False) -> Dict[str, Any]:
         """Executa `ANALYZE`, checkpoint WAL e opcionalmente `VACUUM`."""
         with self._get_connection(write_immediate=True) as conn:  # type: ignore[attr-defined]

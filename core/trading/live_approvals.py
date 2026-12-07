@@ -742,15 +742,24 @@ class LiveOrderApprovalStore(SQLiteStoreBase):
         authorized_chat_id = str(res.get("chat_id") or "").strip()
         if not authorized_chat_id:
             return []
-        authorized_admin_user_id = str(os.environ.get("TELEGRAM_ADMIN_USER_ID", "") or "").strip()
-        if not authorized_admin_user_id:
-            try:
-                from core.infra.env_store import get_env_value, read_env_file
-                from core.notifications.telegram import ENV_PATH as TG_ENV_PATH
+        env_data: Dict[str, Any] = {}
+        try:
+            from core.infra.env_store import read_env_file
+            from core.notifications.telegram import ENV_PATH as TG_ENV_PATH
 
-                authorized_admin_user_id = str(get_env_value(read_env_file(TG_ENV_PATH), "TELEGRAM_ADMIN_USER_ID", "")).strip()
-            except Exception:
-                authorized_admin_user_id = ""
+            env_data = read_env_file(TG_ENV_PATH)
+        except Exception:
+            env_data = {}
+
+        authorized_admin_user_id = str(
+            os.environ.get("TELEGRAM_ADMIN_USER_ID", "")
+            or (env_data.get("TELEGRAM_ADMIN_USER_ID") or "")
+        ).strip()
+        strict_private_raw = str(
+            os.environ.get("TELEGRAM_STRICT_PRIVATE_ONLY", "")
+            or (env_data.get("TELEGRAM_STRICT_PRIVATE_ONLY") or "true")
+        ).strip().lower()
+        strict_private = strict_private_raw in ("1", "true", "yes", "sim")
         updates = res.get("updates") or []
         if not updates:
             return []
@@ -798,17 +807,53 @@ class LiveOrderApprovalStore(SQLiteStoreBase):
                     action_kind = "reject"
                     target_order_id = int(m_rej.group(1))
 
-            # Segurança estrita: aceita comandos SOMENTE do chat autorizado (e bloqueia bots/usuários não autorizados)
-            if not sender_chat_id or sender_chat_id != authorized_chat_id:
+            # Segurança estrita (Admin Único): aceita comandos SOMENTE do administrador autorizado
+            import secrets as _secrets
+
+            chat_obj = (msg_obj.get("chat") or {}) if isinstance(msg_obj, dict) else {}
+            chat_type = str(chat_obj.get("type") or "").strip().lower()
+            # Para chat privado (ID numérico positivo), o próprio TELEGRAM_CHAT_ID é o admin_user_id obrigatório
+            effective_admin_uid = authorized_admin_user_id or (
+                authorized_chat_id if authorized_chat_id.isdigit() else ""
+            )
+            sender_uid = str(sender_user.get("id") or "").strip()
+
+            def _audit_tg(action_name: str, allowed_flag: bool, detail_msg: str) -> None:
+                try:
+                    from core.database import TradingDatabase
+
+                    TradingDatabase(db_path=self.db_path).record_security_event(
+                        channel="telegram",
+                        action=action_name,
+                        actor=f"uid:{sender_uid or 'unknown'}|chat:{sender_chat_id or 'unknown'}",
+                        allowed=allowed_flag,
+                        detail=detail_msg,
+                    )
+                except Exception:
+                    pass
+
+            if not sender_chat_id or not _secrets.compare_digest(sender_chat_id, authorized_chat_id):
+                _audit_tg("unauthorized_chat", False, f"chat_id={sender_chat_id} rejeitado")
                 continue
             if bool(sender_user.get("is_bot", False)):
+                _audit_tg("bot_sender_blocked", False, "remetente is_bot=True bloqueado")
                 continue
-            sender_uid = str(sender_user.get("id") or "").strip()
-            if authorized_admin_user_id and sender_uid and sender_uid != authorized_admin_user_id:
+            if strict_private and authorized_chat_id.isdigit() and chat_type and chat_type != "private":
+                _audit_tg("non_private_chat_blocked", False, f"chat_type={chat_type} rejeitado")
                 continue
+            if effective_admin_uid:
+                if sender_uid and not _secrets.compare_digest(sender_uid, effective_admin_uid):
+                    _audit_tg("unauthorized_user_id", False, f"uid={sender_uid} != admin")
+                    continue
+                if not sender_uid and (action_kind in ("approve", "reject") or cb_data.startswith("cmd:") or raw_msg_text.startswith("/")):
+                    # Se o update veio sem campo `from.id` em chat privado, bloqueia ações sensíveis (fail-closed)
+                    if action_kind in ("approve", "reject"):
+                        _audit_tg("missing_sender_uid_blocked", False, "from.id ausente em aprovacao/rejeicao")
+                        continue
             # Em grupos (chat_id negativo), aprovações/rejeições exigem TELEGRAM_ADMIN_USER_ID configurado
             if authorized_chat_id.startswith("-") and action_kind in ("approve", "reject"):
-                if not authorized_admin_user_id or sender_uid != authorized_admin_user_id:
+                if not authorized_admin_user_id or not sender_uid or not _secrets.compare_digest(sender_uid, authorized_admin_user_id):
+                    _audit_tg("group_unauthorized_approval", False, f"uid={sender_uid} bloqueado em grupo")
                     continue
 
             if action_kind and target_order_id is not None:

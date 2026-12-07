@@ -196,6 +196,39 @@ def execute_remote_control_command(
     """
     k = str(cmd or "").strip().lower().lstrip("/")
 
+    def _audit_action(action_name: str, detail_txt: str) -> None:
+        try:
+            TradingDatabase(db_path=db_path).record_security_event(
+                channel="telegram_admin",
+                action=action_name,
+                actor="authorized_admin",
+                allowed=True,
+                detail=detail_txt,
+            )
+        except Exception:
+            pass
+
+    if k in ("seguranca", "security", "auditoria"):
+        db = TradingDatabase(db_path=db_path)
+        blocked = db.list_security_events(limit=5, only_blocked=True)
+        env_d = read_env_file(_env_file_path(env_path))
+        strict_priv = str(get_env_value(env_d, "TELEGRAM_STRICT_PRIVATE_ONLY", "true")).lower() in ("1", "true", "yes", "sim")
+        admin_set = bool(get_env_value(env_d, "TELEGRAM_ADMIN_USER_ID", ""))
+        dash_pwd = bool(get_env_value(env_d, "FYNEX_DASHBOARD_PASSWORD", ""))
+        direct_live = str(get_env_value(env_d, "FYNEX_ALLOW_DIRECT_LIVE_BROKER_API", "false")).lower() in ("1", "true", "yes", "sim")
+        b_lines = [f"• [{e['created_at']}] {e['channel']}/{e['action']} ({e['actor']})" for e in blocked]
+        b_txt = "\n".join(b_lines) if b_lines else "• Nenhuma tentativa bloqueada registrada."
+        return (
+            f"🛡️ AUDITORIA DE SEGURANÇA — FYNEX QUANT AI\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"• Admin Único Telegram travado: {'✅ SIM (chat privado + user_id)' if (admin_set and strict_priv) else '⚠️ Parcial'}\n"
+            f"• API Broker Live direta: {'⚠️ ABERTA' if direct_live else '🔒 BLOQUEADA (fail-closed)'}\n"
+            f"• Senha no Dashboard: {'🔒 Configurada' if dash_pwd else 'ℹ️ Localhost apenas (defina FYNEX_DASHBOARD_PASSWORD para rede)'}\n"
+            f"• Rate Limit API mutável: ✅ Ativo (30 req/min por IP)\n\n"
+            f"🚫 ÚLTIMAS TENTATIVAS BLOQUEADAS\n{b_txt}",
+            CONTROL_INLINE_KEYBOARD,
+        )
+
     if k in ("v5", "shadow", "neural", "onnx", "drift"):
         return build_v5_intelligence_report(db_path=db_path, models_dir=models_dir), CONTROL_INLINE_KEYBOARD
 
@@ -207,6 +240,7 @@ def execute_remote_control_command(
         now_s = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
         with open(sp, "w", encoding="utf-8") as f:
             f.write(f"STOP ativado via Telegram em {now_s}\n")
+        _audit_action("killswitch_on", "Arquivo STOP criado via Telegram")
         return (
             f"🛑 KILL-SWITCH ATIVADO ({now_s})\n\n"
             f"• Todas as NOVAS entradas (Demo e Conta Real) estão bloqueadas imediatamente.\n"
@@ -219,6 +253,7 @@ def execute_remote_control_command(
         sp = _stop_file_path(base_dir)
         if os.path.exists(sp):
             os.remove(sp)
+            _audit_action("killswitch_off", "Arquivo STOP removido via Telegram")
             msg = "✅ KILL-SWITCH REMOVIDO!\n\nAs entradas da IA foram liberadas novamente (mantendo todas as travas de risco e aprovação)."
         else:
             msg = "🟢 O Kill-Switch já estava desligado — operação normal."
@@ -237,6 +272,7 @@ def execute_remote_control_command(
 
     if k in ("live_auto_confirm_on", "live_auto_on"):
         update_env_keys({"LIVE_AUTO_EXECUTE": "true"}, _env_file_path(env_path))
+        _audit_action("live_auto_execute_on", "LIVE_AUTO_EXECUTE=true confirmado via Telegram")
         return (
             "⚡ LIVE_AUTO_EXECUTE = TRUE salvo no .env.\n"
             "Ordens da Conta Real que passarem no gate quantitativo, Filtro 1h e Micro-Caixa serão executadas automaticamente.",
@@ -245,6 +281,7 @@ def execute_remote_control_command(
 
     if k in ("live_auto_confirm_off", "live_auto_off"):
         update_env_keys({"LIVE_AUTO_EXECUTE": "false"}, _env_file_path(env_path))
+        _audit_action("live_auto_execute_off", "LIVE_AUTO_EXECUTE=false confirmado via Telegram")
         return (
             "🔐 LIVE_AUTO_EXECUTE = FALSE salvo no .env.\n"
             "Modo seguro restaurado: toda ordem na Conta Real volta a exigir sua aprovação manual.",
