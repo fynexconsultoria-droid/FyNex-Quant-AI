@@ -36,30 +36,38 @@ from core.notifications.telegram import (
 logger = logging.getLogger("QuantTradingBot")
 
 TELEGRAM_BOT_COMMANDS: List[Dict[str, str]] = [
+    {"command": "menu", "description": "Menu principal interativo da FyNex IA"},
+    {"command": "controle", "description": "Controle remoto total (ligar/parar robo, Kill-Switch, treinar)"},
+    {"command": "v5", "description": "IA v5: Rede Neural ONNX, LightGBM Global, Shadow e Drift"},
     {"command": "status", "description": "Status da IA, robos 4h/1d e modelos ativos"},
     {"command": "mercado", "description": "Panorama macro, bolsas, VIX, ouro e BTC"},
-    {"command": "metas", "description": "Progresso das 8 metas infinitas, XP e anti-estagnacao"},
-    {"command": "microcaixa", "description": "Escada infinita de dobra (R$ 200 -> 2x -> 4x -> 8x)"},
+    {"command": "microcaixa", "description": "Banca base US$ 50 (R$ 285) -> escada 2x -> 4x"},
     {"command": "operacoes", "description": "Posicoes abertas e resultado das ultimas operacoes"},
+    {"command": "metas", "description": "Progresso das 8 metas infinitas, XP e anti-estagnacao"},
     {"command": "servidor", "description": "Central de conexoes (API, Site, MT5, Feeds, DB)"},
     {"command": "reconectar", "description": "Auto-healing: reconecta MT5, limpa feeds e checa robos"},
     {"command": "pendentes", "description": "Ordens da Conta Real aguardando aprovacao"},
+    {"command": "pausar", "description": "Ativa Kill-Switch STOP (trava novas entradas)"},
+    {"command": "retomar", "description": "Remove Kill-Switch STOP (libera entradas)"},
     {"command": "resumo", "description": "Resumo consolidado completo do dia"},
-    {"command": "ajuda", "description": "Menu interativo de comandos da FyNex IA"},
 ]
 
 MENU_INLINE_KEYBOARD: Dict[str, Any] = {
     "inline_keyboard": [
         [
+            {"text": "🧠 IA v5 & Shadow", "callback_data": "cmd:v5"},
+            {"text": "🎛️ Controle Total", "callback_data": "cmd:controle"},
+        ],
+        [
             {"text": "🤖 Status IA", "callback_data": "cmd:status"},
             {"text": "🌍 Mercado 4h", "callback_data": "cmd:mercado"},
         ],
         [
-            {"text": "🎯 Metas & XP", "callback_data": "cmd:metas"},
-            {"text": "💰 Micro-Caixa", "callback_data": "cmd:microcaixa"},
+            {"text": "💰 Banca $50", "callback_data": "cmd:microcaixa"},
+            {"text": "📈 Operações", "callback_data": "cmd:operacoes"},
         ],
         [
-            {"text": "📈 Operações", "callback_data": "cmd:operacoes"},
+            {"text": "🎯 Metas & XP", "callback_data": "cmd:metas"},
             {"text": "🌐 Conexões (8)", "callback_data": "cmd:servidor"},
         ],
         [
@@ -222,18 +230,23 @@ def check_connectivity_status(
 
 def build_menu_message() -> str:
     return (
-        "🤖 FyNex Quant AI — Central Interativa Telegram (Swing 4h–2d)\n\n"
-        "Use os botões abaixo ou digite um comando:\n"
-        "• /status — Saúde da IA, robôs 4h/1d e modelos\n"
+        "🤖 FyNex Quant AI v5 — Central Interativa & Controle Total (Swing 4h–2d)\n"
+        "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "📊 Consultas & Inteligência:\n"
+        "• /v5 — Rede Neural ONNX, LightGBM Global, Placar Shadow e Drift\n"
+        "• /status — Saúde da IA, robôs 4h/1d e modelos ativos\n"
         "• /mercado — Macro, Bolsas, DXY, VIX, Ouro, Petróleo e BTC\n"
-        "• /metas — 8 Metas Infinitas, XP e Anti-Estagnação\n"
-        "• /microcaixa — Escada de Dobra (R$ 200 → 2× → 4× → 8×)\n"
+        "• /microcaixa — Banca base US$ 50 (R$ 285) → Escada 2× → 4×\n"
         "• /operacoes — Posições abertas e PnL recente\n"
+        "• /metas — 8 Metas Infinitas, XP e Anti-Estagnação\n"
         "• /servidor — Central de Conexões (API, Site, MT5, Feeds, DB)\n"
-        "• /reconectar — Auto-Healing (reconecta MT5, limpa feeds e checa robôs)\n"
-        "• /pendentes — Ordens da Conta Real aguardando aprovação\n"
-        "• /resumo — Relatório consolidado de hoje\n\n"
-        "💬 Dica: você também pode fazer qualquer pergunta livre aqui (ex.: 'como está o ouro?', 'o site está online?', 'estamos lucrando?')."
+        "• /resumo — Relatório executivo consolidado de hoje\n\n"
+        "🎛️ Controle Remoto Total:\n"
+        "• /controle — Painel com botões (iniciar/parar/reiniciar robô, treinar IA, Auto-Exec Live)\n"
+        "• /pausar | /retomar — Ativa ou remove o Kill-Switch (STOP)\n"
+        "• /pendentes — Aprovar ou rejeitar ordens da Conta Real\n"
+        "• /reconectar — Auto-Healing de conexões\n\n"
+        "💬 Você também pode enviar qualquer pergunta livre por texto."
     )
 
 
@@ -560,6 +573,14 @@ def dispatch_telegram_report(
 ) -> Tuple[str, Optional[Dict[str, Any]]]:
     """Gera `(mensagem, reply_markup)` para um comando ou tipo de relatório."""
     k = str(kind or "menu").strip().lower().lstrip("/")
+
+    # Comandos de controle remoto total e relatórios IA v5 (módulo dedicado)
+    from core.notifications.telegram_remote_control import execute_remote_control_command
+
+    remote_res = execute_remote_control_command(k, db_path=db_path, models_dir=models_dir)
+    if remote_res is not None:
+        return remote_res
+
     if k in ("start", "ajuda", "help", "menu"):
         return build_menu_message(), MENU_INLINE_KEYBOARD
     if k in ("status", "ia", "bot", "robo"):
