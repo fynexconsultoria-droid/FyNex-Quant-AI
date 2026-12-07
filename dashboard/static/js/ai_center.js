@@ -746,3 +746,94 @@ export async function fetchAiErrorLessons() {
     // silencioso
   }
 }
+
+
+export async function fetchAiV5Status() {
+  try {
+    const sym = encodeURIComponent(state.activeSymbol || "BTC/USDT");
+    const tf = encodeURIComponent(state.activeTimeframe || "4h");
+    const data = await apiGet(`/api/ai/v5-status?symbol=${sym}&timeframe=${tf}&limit=10`);
+
+    const onnxBadge = document.getElementById("aiV5OnnxBadge");
+    if (onnxBadge) {
+      onnxBadge.textContent = data.onnx_ready ? "✅ SeqNet ONNX Ativa" : "⚪ ONNX Offline";
+      onnxBadge.className = data.onnx_ready ? "xtb-tag" : "badge badge-subtle";
+    }
+
+    const drift = data.drift_monitor || {};
+    const sev = String(drift.severity || "ok").toUpperCase();
+    const driftBadge = document.getElementById("aiV5DriftBadge");
+    if (driftBadge) {
+      const psiVal = Number(drift.max_psi || 0).toFixed(3);
+      driftBadge.textContent = `Drift: ${sev} (PSI ${psiVal})`;
+      driftBadge.className = sev === "OK" ? "badge badge-subtle" : "side-pill sell";
+    }
+
+    const ens = data.ensemble_v5 || {};
+    const hm = ens.holdout_metrics || {};
+    setText("aiV5Auc", hm.roc_auc != null ? Number(hm.roc_auc).toFixed(4) : "--");
+    setText(
+      "aiV5LossSub",
+      hm.log_loss != null
+        ? `LogLoss: ${Number(hm.log_loss).toFixed(4)} • Brier: ${Number(hm.brier_score || 0).toFixed(4)}`
+        : "Aguardando avaliação holdout"
+    );
+
+    const weights = (ens.stacking && ens.stacking.weights) || [];
+    if (weights.length >= 2) {
+      setText("aiV5Weights", `${(weights[0] * 100).toFixed(0)}% / ${(weights[1] * 100).toFixed(0)}%`);
+      setText("aiV5SourcesSub", `LGBM ${(weights[0] * 100).toFixed(1)}% • SeqNet ONNX ${(weights[1] * 100).toFixed(1)}%`);
+    }
+
+    const sb = data.scoreboard_global || data.scoreboard_symbol || {};
+    const totalRes = Number(sb.total_resolved || 0);
+    const entries = Number(sb.shadow_entries || 0);
+    setText("aiV5ShadowWinRate", entries > 0 ? `${(Number(sb.shadow_win_rate || 0) * 100).toFixed(1)}%` : "Shadow ativo");
+    setText(
+      "aiV5ShadowCounts",
+      `Resolvidas: ${totalRes} • Entradas: ${entries} (TP ${Number(sb.shadow_tp || 0)} × SL ${Number(sb.shadow_sl || 0)})`
+    );
+
+    const rows = data.recent_shadow || [];
+    if (rows.length > 0) {
+      const last = rows[0];
+      setText("aiV5LastEns", `${(Number(last.prob_ensemble || 0) * 100).toFixed(1)}%`);
+      setText("aiV5LastRegime", `${last.symbol} • Regime: ${last.regime || "normal"}`);
+    } else {
+      setText("aiV5LastEns", "--");
+      setText("aiV5LastRegime", "Aguardando próximo candle fechado 4h");
+    }
+
+    const tbody = document.getElementById("aiV5ShadowTbody");
+    if (tbody) {
+      if (!rows.length) {
+        tbody.innerHTML = '<tr><td colspan="7" class="ai-v5-empty">Nenhuma leitura Shadow registrada ainda neste ativo.</td></tr>';
+      } else {
+        tbody.innerHTML = rows
+          .slice(0, 8)
+          .map((r) => {
+            const lg = r.prob_lgbm != null ? `${(Number(r.prob_lgbm) * 100).toFixed(1)}%` : "--";
+            const sq = r.prob_seqnet != null ? `${(Number(r.prob_seqnet) * 100).toFixed(1)}%` : "--";
+            const ep = `${(Number(r.prob_ensemble || 0) * 100).toFixed(1)}%`;
+            const actPill = r.would_enter
+              ? '<span class="side-pill buy">ENTRAR</span>'
+              : '<span class="badge badge-subtle">AGUARDAR</span>';
+            return `
+              <tr>
+                <td><strong>${escapeHtml(r.symbol || "")}</strong></td>
+                <td class="dim mono-val">${escapeHtml(r.recorded_at || "")}</td>
+                <td class="mono-val">${lg}</td>
+                <td class="mono-val accent-cyan">${sq}</td>
+                <td class="mono-val"><strong>${ep}</strong></td>
+                <td class="dim">${escapeHtml(r.regime || "normal")}</td>
+                <td>${actPill}</td>
+              </tr>
+            `;
+          })
+          .join("");
+      }
+    }
+  } catch (_) {
+    // silencioso
+  }
+}

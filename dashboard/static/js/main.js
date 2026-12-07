@@ -22,6 +22,7 @@ import {
   fetchAiEvolution,
   fetchAiGoalsPanel,
   fetchAiTrainSchedule,
+  fetchAiV5Status,
   fetchConnectivityHubPanel,
   fetchMacroIntelligence,
   fetchMicroBankrollPanel,
@@ -184,6 +185,7 @@ function switchView(viewName) {
 
   if (state.activeView === "terminal") setTimeout(resizeChart, 30);
   if (state.activeView === "ai") {
+    fetchAiV5Status();
     fetchAccountsOverview();
     fetchLiveApprovals();
     fetchMacroIntelligence(false);
@@ -469,21 +471,33 @@ document.addEventListener("DOMContentLoaded", () => {
   fetchAiTrainSchedule();
   connectLiveMarketStream();
 
+  const btnRefreshAiV5 = document.getElementById("btnRefreshAiV5");
+  if (btnRefreshAiV5) {
+    btnRefreshAiV5.addEventListener("click", () => {
+      fetchAiV5Status();
+      showToast("IA v5 & Shadow atualizados.", "info");
+    });
+  }
+
   window.addEventListener("popstate", () => {
     const acc = detectInitialAccount();
     switchAccount(acc, { pushUrl: false, refresh: true });
   });
 
-  // Polling adaptativo com backoff automático para PCs e servidores remotos
+  // Polling adaptativo com backoff automático (economiza CPU/RAM em Swing 4h/1d e pausa com aba oculta)
   let pollTick = 0;
   const scheduleNextPoll = () => {
-    const delayMs = getServerBackoffMs(5000);
+    const baseDelay = state.activeView === "terminal" ? 7500 : 12000;
+    const delayMs = getServerBackoffMs(baseDelay);
     state.pollingInterval = setTimeout(async () => {
       if (!document.hidden) {
         pollTick += 1;
         await pollDashboardData();
         if (state.activeView === "finance" && pollTick % 2 === 0) fetchFinanceOverview(false);
-        if (state.activeView === "ai" && pollTick % 3 === 0) pollAiTrainStatus();
+        if (state.activeView === "ai" && pollTick % 2 === 0) {
+          pollAiTrainStatus();
+          fetchAiV5Status();
+        }
       }
       scheduleNextPoll();
     }, delayMs);

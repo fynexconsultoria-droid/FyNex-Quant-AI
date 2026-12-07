@@ -1,8 +1,63 @@
         <section class="view-section" id="view-ai">
           <div class="view-header">
             <div>
-              <h2>Robô Quantitativo & Inteligência Artificial</h2>
-              <p class="view-subtitle">Monitoramento de acurácia viva, governança Demo → Conta Real, modelo campeão em operação e histórico de sinais</p>
+              <h2>Robô Quantitativo & Inteligência Artificial v5</h2>
+              <p class="view-subtitle">Rede Neural ONNX, LightGBM Global v3, Modo Shadow ao vivo, Drift PSI/KS, governança Demo → Conta Real e banca base US$ 50</p>
+            </div>
+          </div>
+
+          <!-- Central IA v5: Rede Neural ONNX + LightGBM Global v3 + Modo Shadow + Drift -->
+          <div class="card ai-v5-card" id="aiV5Card">
+            <div class="card-header">
+              <div>
+                <h3>🧠 Central IA v5 — Rede Neural ONNX, LightGBM Global &amp; Modo Shadow</h3>
+                <span class="ticket-sub">Inferência leve via ONNX Runtime (sem PyTorch em produção) rodando em paralelo ao campeão com monitor de Drift PSI/KS</span>
+              </div>
+              <div class="ai-v5-head-actions">
+                <span class="badge badge-subtle" id="aiV5OnnxBadge">Verificando ONNX...</span>
+                <span class="badge badge-subtle" id="aiV5DriftBadge">Drift: --</span>
+                <button type="button" class="btn btn-secondary" id="btnRefreshAiV5" style="height:30px;padding:0 0.7rem;font-size:0.74rem;">🔄 Atualizar</button>
+              </div>
+            </div>
+            <div class="ai-v5-kpi-grid">
+              <div class="ai-v5-kpi">
+                <span class="ai-v5-kpi-lbl">Ensemble v5 (Holdout AUC)</span>
+                <span class="ai-v5-kpi-val accent-cyan" id="aiV5Auc">--</span>
+                <span class="ai-v5-kpi-sub" id="aiV5LossSub">LogLoss: -- • Brier: --</span>
+              </div>
+              <div class="ai-v5-kpi">
+                <span class="ai-v5-kpi-lbl">Pesos Aprendidos</span>
+                <span class="ai-v5-kpi-val" id="aiV5Weights">--</span>
+                <span class="ai-v5-kpi-sub" id="aiV5SourcesSub">LGBM + SeqNet ONNX</span>
+              </div>
+              <div class="ai-v5-kpi">
+                <span class="ai-v5-kpi-lbl">Placar Shadow (Ao Vivo)</span>
+                <span class="ai-v5-kpi-val text-up" id="aiV5ShadowWinRate">--</span>
+                <span class="ai-v5-kpi-sub" id="aiV5ShadowCounts">Resolvidas: 0 • TP 0 × SL 0</span>
+              </div>
+              <div class="ai-v5-kpi">
+                <span class="ai-v5-kpi-lbl">Última Leitura Shadow</span>
+                <span class="ai-v5-kpi-val" id="aiV5LastEns">--</span>
+                <span class="ai-v5-kpi-sub" id="aiV5LastRegime">Aguardando candle 4h...</span>
+              </div>
+            </div>
+            <div class="ai-v5-table-wrap">
+              <table class="ai-v5-table">
+                <thead>
+                  <tr>
+                    <th>Ativo</th>
+                    <th>Horário (UTC)</th>
+                    <th>LGBM v3</th>
+                    <th>SeqNet ONNX</th>
+                    <th>Ensemble v5</th>
+                    <th>Regime</th>
+                    <th>Ação Shadow</th>
+                  </tr>
+                </thead>
+                <tbody id="aiV5ShadowTbody">
+                  <tr><td colspan="7" class="ai-v5-empty">Carregando leituras Shadow v5...</td></tr>
+                </tbody>
+              </table>
             </div>
           </div>
 

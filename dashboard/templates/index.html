@@ -4,9 +4,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>FyNex Quant Desk v3 — Terminal Institucional Multi-Ativos (Exness MT5 • 4h–2d)</title>
+  <title>FyNex Quant Desk v5 — Terminal Institucional IA (ONNX • LightGBM • Exness MT5)</title>
   <meta name="description"
-    content="Terminal Quantitativo Institucional para Ações EUA Exness, Forex, Metais, Índices, Cripto e Machine Learning v2 Contínuo">
+    content="Terminal Quantitativo Institucional com Rede Neural ONNX, LightGBM Global v3, Modo Shadow v5, Filtro 1h Ao Vivo e Gestão de Banca $50 USD">
 
   <!-- Fontes Institucionais (Plus Jakarta Sans + JetBrains Mono) -->
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -15,10 +15,20 @@
     href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600;700&display=swap"
     rel="stylesheet">
 
-  <!-- TradingView Lightweight Charts CDN -->
-  <script src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
+  <!-- TradingView Lightweight Charts CDN (defer: não bloqueia o primeiro paint) -->
+  <script defer src="https://unpkg.com/lightweight-charts@4.1.1/dist/lightweight-charts.standalone.production.js"></script>
 
-  <link rel="stylesheet" href="/static/style.css?v=7">
+  <!-- CSS em paralelo (elimina cascata de 10 @import sequenciais) -->
+  <link rel="stylesheet" href="/static/css/tokens.css?v=6">
+  <link rel="stylesheet" href="/static/css/base.css?v=6">
+  <link rel="stylesheet" href="/static/css/layout.css?v=5">
+  <link rel="stylesheet" href="/static/css/components.css?v=6">
+  <link rel="stylesheet" href="/static/css/modal_broker.css?v=6">
+  <link rel="stylesheet" href="/static/css/view_terminal.css?v=6">
+  <link rel="stylesheet" href="/static/css/view_ai.css?v=6">
+  <link rel="stylesheet" href="/static/css/view_finance.css?v=6">
+  <link rel="stylesheet" href="/static/css/view_accounts.css?v=6">
+  <link rel="stylesheet" href="/static/css/v3_institutional.css?v=8">
 </head>
 
 <body>

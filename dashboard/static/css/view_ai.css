@@ -664,3 +664,91 @@ select optgroup {
     transition-duration: 0.01ms !important;
   }
 }
+
+
+/* ==========================================================================
+   Central IA v5 (Rede Neural ONNX + LightGBM Global + Modo Shadow + Drift)
+   ========================================================================== */
+.view-section:not(.active) {
+  content-visibility: auto;
+}
+
+.ai-v5-card {
+  margin-bottom: 1.15rem;
+  border: 1px solid rgba(0, 242, 254, 0.22);
+}
+
+.ai-v5-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.ai-v5-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  gap: 0.7rem;
+  margin-bottom: 0.9rem;
+}
+
+.ai-v5-kpi {
+  background: rgba(255, 255, 255, 0.025);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 10px;
+  padding: 0.7rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+}
+
+.ai-v5-kpi-lbl {
+  font-size: 0.71rem;
+  color: var(--text-muted, #94a3b8);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.ai-v5-kpi-val {
+  font-family: var(--font-mono, monospace);
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+.ai-v5-kpi-sub {
+  font-size: 0.72rem;
+  color: var(--text-muted, #94a3b8);
+}
+
+.ai-v5-table-wrap {
+  overflow-x: auto;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.ai-v5-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+}
+
+.ai-v5-table th,
+.ai-v5-table td {
+  padding: 0.48rem 0.65rem;
+  text-align: left;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.ai-v5-table th {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted, #94a3b8);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.ai-v5-empty {
+  text-align: center !important;
+  color: var(--text-muted, #94a3b8);
+  padding: 0.9rem !important;
+}
