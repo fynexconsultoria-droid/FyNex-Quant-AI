@@ -193,3 +193,54 @@ def create_custom_ai_goal(payload: AiCustomGoalPayload):
 @router.post("/api/ai/train/evolution-phase", dependencies=[Depends(require_csrf)])
 def trigger_ai_evolution_phase(offline: bool = Query(default=False)):
     return start_evolution_phase_job(offline=offline, trigger="manual")
+
+
+@router.get("/api/ai/v5-status")
+def get_ai_v5_status(
+    symbol: str = Query(default="BTC/USDT", pattern=SYMBOL_PATTERN),
+    timeframe: str = Query(default="4h", pattern=TIMEFRAME_PATTERN),
+    limit: int = Query(default=20, ge=1, le=100),
+):
+    """Expõe o status da IA v5 (Modo Shadow ONNX + LightGBM Global v3, model_registry e monitor de drift)."""
+    import json
+    import os
+
+    from core.database import TradingDatabase
+    from core.logging_setup import DEFAULT_MODELS_DIR
+
+    db = TradingDatabase(db_path=_db_path())
+    scoreboard = db.get_shadow_scoreboard(symbol=symbol, timeframe=timeframe)
+    scoreboard_all = db.get_shadow_scoreboard(timeframe=timeframe)
+    recent_shadow = db.get_shadow_summary(symbol=symbol, timeframe=timeframe, limit=limit)
+    registry = db.list_registered_models(timeframe=timeframe, limit=20)
+
+    ensemble_info = None
+    drift_info = None
+    ens_path = os.path.join(DEFAULT_MODELS_DIR, f"ensemble_v5_GLOBAL_MULTI_{timeframe}.json")
+    if os.path.exists(ens_path):
+        try:
+            with open(ens_path, "r", encoding="utf-8") as f:
+                raw = json.load(f)
+            ensemble_info = {
+                "generated_at": raw.get("generated_at"),
+                "sources": raw.get("sources"),
+                "stacking": raw.get("stacking"),
+                "holdout_metrics": raw.get("holdout_metrics"),
+                "shadow_governance": raw.get("shadow_governance"),
+            }
+            drift_info = raw.get("drift_monitor")
+        except Exception:
+            pass
+
+    onnx_manifest = os.path.join(DEFAULT_MODELS_DIR, f"seqnet_GLOBAL_MULTI_{timeframe}.json")
+    return {
+        "symbol": symbol,
+        "timeframe": timeframe,
+        "onnx_ready": os.path.exists(onnx_manifest),
+        "scoreboard_symbol": scoreboard,
+        "scoreboard_global": scoreboard_all,
+        "recent_shadow": recent_shadow,
+        "model_registry": registry,
+        "ensemble_v5": ensemble_info,
+        "drift_monitor": drift_info,
+    }

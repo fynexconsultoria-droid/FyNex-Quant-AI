@@ -283,3 +283,65 @@ def load_crypto_candles(
                 logger.warning(f"[CANDLES] Fallback ao vivo falhou para {symbol} ({timeframe}): {exc}")
 
     return candles
+
+
+def load_predictions(
+    *,
+    db_path: str,
+    symbol: str,
+    timeframe: str,
+    limit: int = 15,
+) -> List[Dict[str, Any]]:
+    """Retorna as últimas previsões e seus status de validação."""
+    with sqlite_readonly_optional(db_path) as conn:
+        if conn is None or not table_exists(conn, "predictions"):
+            return []
+        try:
+            rows = conn.execute(
+                """
+                SELECT id, symbol, timeframe, predicted_at, model_version, prediction, prob_up, prob_down,
+                       entry_price, actual_close, actual_direction, is_correct
+                FROM predictions
+                WHERE symbol = ? AND timeframe = ?
+                ORDER BY id DESC LIMIT ?
+                """,
+                (symbol, timeframe, limit),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        except sqlite3.OperationalError:
+            return []
+
+
+def load_trades(
+    *,
+    db_path: str,
+    symbol: Optional[str] = None,
+    timeframe: Optional[str] = None,
+    limit: int = 20,
+    account: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Retorna histórico de operações executadas (filtrável por par, timeframe e conta demo/live)."""
+    with sqlite_readonly_optional(db_path) as conn:
+        if conn is None or not table_exists(conn, "simulated_trades"):
+            return []
+        try:
+            clauses = []
+            params: List[Any] = []
+            if symbol:
+                clauses.append("symbol = ?")
+                params.append(symbol)
+            if timeframe:
+                clauses.append("timeframe = ?")
+                params.append(timeframe)
+            mode_sql = account_mode_clause(account)
+            if mode_sql:
+                clauses.append(mode_sql)
+            where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            params.append(limit)
+            rows = conn.execute(
+                f"SELECT * FROM simulated_trades {where_sql} ORDER BY id DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+            return [dict(r) for r in rows]
+        except sqlite3.OperationalError:
+            return []

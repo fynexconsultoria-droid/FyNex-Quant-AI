@@ -33,7 +33,7 @@ body[data-account="demo"] {
 }
 
 body[data-account="live"] {
-  --account-primary: #eab308;
+  --account-primary: var(--accent-gold);
   --account-secondary: #0ecb81;
   --account-bg-soft: rgba(234, 179, 8, 0.09);
   --account-border: rgba(234, 179, 8, 0.42);
@@ -95,7 +95,7 @@ main.dashboard-container,
 *::-webkit-scrollbar-track,
 ::-webkit-scrollbar-track,
 .sidebar::-webkit-scrollbar-track {
-  background: #08090c;
+  background: var(--bg-dark);
 }
 
 *::-webkit-scrollbar-thumb,
@@ -114,7 +114,7 @@ main.dashboard-container,
 *::-webkit-scrollbar-corner,
 ::-webkit-scrollbar-corner,
 .sidebar::-webkit-scrollbar-corner {
-  background: #08090c;
+  background: var(--bg-dark);
 }
 
 @supports (-moz-appearance: none) {
@@ -123,7 +123,7 @@ main.dashboard-container,
   body,
   .sidebar {
     scrollbar-width: thin;
-    scrollbar-color: #1c202b #08090c;
+    scrollbar-color: #1c202b var(--bg-dark);
   }
 }
 
@@ -190,7 +190,7 @@ body[data-account="live"] .brand-logo {
 }
 
 body[data-account="live"] .brand-name .highlight {
-  background: linear-gradient(135deg, #fde047, #eab308);
+  background: linear-gradient(135deg, #fde047, var(--accent-gold));
   background-clip: text;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;
@@ -397,7 +397,7 @@ body[data-account="live"] .brand-name .highlight {
 
 .nav-pill.live-pill {
   background: rgba(14, 203, 129, 0.14);
-  color: #34d399;
+  color: var(--color-success-light);
   border: 1px solid rgba(14, 203, 129, 0.28);
 }
 
@@ -691,14 +691,14 @@ body[data-account="demo"] .topbar {
 }
 
 .btn-acc-gold {
-  background: linear-gradient(180deg, #f0b90b, #d49e06);
+  background: linear-gradient(180deg, var(--accent-amber), #d49e06);
   color: #130f02;
   font-weight: 700;
   border: 1px solid rgba(240, 185, 11, 0.55);
 }
 
 .btn-acc-gold:hover {
-  background: linear-gradient(180deg, #facc15, #eab308);
+  background: linear-gradient(180deg, #facc15, var(--accent-gold));
   color: #0e0b01;
 }
 
@@ -973,7 +973,7 @@ body[data-account="demo"] .topbar {
 }
 
 .ticket-summary {
-  background: #0c0e14;
+  background: var(--bg-input);
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
 }
@@ -1131,7 +1131,7 @@ body[data-account="demo"] .topbar {
 }
 
 .data-table thead th {
-  background: #0c0e14;
+  background: var(--bg-input);
   color: var(--text-dim);
   font-size: 0.67rem;
   font-weight: 700;
@@ -1197,7 +1197,7 @@ body[data-account="demo"] .topbar {
   border-radius: 9px;
   background: rgba(240, 185, 11, 0.11);
   border: 1px solid rgba(240, 185, 11, 0.36);
-  color: #fde68a;
+  color: var(--color-amber-soft);
   font-size: 0.8rem;
   font-weight: 500;
 }
@@ -1326,7 +1326,7 @@ body[data-account="demo"] .topbar {
   gap: 0.6rem;
   padding: 0.52rem 0.95rem;
   border-top: 1px solid rgba(255, 255, 255, 0.065);
-  background: #0c0e14;
+  background: var(--bg-input);
   font-size: 0.7rem;
   color: var(--text-dim);
 }

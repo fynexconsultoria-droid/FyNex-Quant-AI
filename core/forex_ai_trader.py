@@ -25,8 +25,8 @@ from ta.trend import EMAIndicator
 
 import alerts
 from core import forex_market, xtb_copilot
+from core._scanner_common import ScannerTraderMixin
 from core.database import TradingDatabase
-from core.infra.utils import parse_utc_str
 from core.intelligence.intermarket import evaluate_intermarket_and_policy
 from core.logging_setup import DEFAULT_MODELS_DIR
 from core.ml import (
@@ -360,7 +360,7 @@ def evaluate_forex_opportunity(
     }
 
 
-class ForexAITrader:
+class ForexAITrader(ScannerTraderMixin):
     """
     Escaneia os principais pares de moedas quando o mercado Forex está aberto,
     escolhe a melhor oportunidade acima do limiar mínimo de convicção (`min_score=72`)
@@ -419,53 +419,7 @@ class ForexAITrader:
 
     def _get_symbol_ml_model(self, symbol: str) -> Tuple[Optional[Any], Optional[List[str]]]:
         """Carrega (com cache + hot-reload por versão) o modelo ML treinado para um par Forex/XTB (4h/1d)."""
-        try:
-            tf = getattr(self, "timeframe", "4h")
-            meta = self.model_storage.load_metadata(symbol, tf)
-            if not meta:
-                return None, None
-            val = meta.get("validation") if isinstance(meta.get("validation"), dict) else None
-            if val:
-                buy_sig = int(val.get("buy_signals", 0) or 0)
-                sim_pnl = float(val.get("sim_pnl_pct", 0.0) or 0.0)
-                pf = float(val.get("profit_factor", 0.0) or 0.0)
-                if buy_sig >= 10 and sim_pnl < -5.0 and pf < 0.90:
-                    return None, None
-            disk_ver = int(meta.get("version", 0) or 0)
-            with self._ml_cache_lock:
-                cached = self._ml_cache.get(symbol)
-                if cached and cached[0] == disk_ver:
-                    return cached[1], cached[2]
-            loaded = self.model_storage.load_latest_model(symbol, tf)
-            if not loaded:
-                return None, None
-            mdl, ver, _acc, fcols = loaded
-            if len(list(getattr(mdl, "classes_", []))) < 2:
-                return None, None
-            with self._ml_cache_lock:
-                self._ml_cache[symbol] = (int(ver), mdl, list(fcols))
-            return mdl, list(fcols)
-        except Exception:
-            return None, None
-
-    def _is_symbol_in_sl_cooldown(self, symbol: str, recent_trades: List[Dict[str, Any]], now_dt: datetime) -> bool:
-        """Bloqueia reentrada imediata no mesmo par após Stop Loss ou prejuízo recente."""
-        if self.sl_cooldown_hours <= 0:
-            return False
-        sym_u = symbol.upper()
-        for tr in recent_trades:
-            if str(tr.get("symbol", "")).upper() != sym_u:
-                continue
-            reason = str(tr.get("reason", "")).upper()
-            pnl = _safe_float(tr.get("pnl_usd"), 0.0) or 0.0
-            if "STOP" in reason or pnl < 0:
-                closed_dt = parse_utc_str(str(tr.get("closed_at") or ""))
-                if closed_dt is not None:
-                    elapsed_h = (now_dt - closed_dt).total_seconds() / 3600.0
-                    if elapsed_h < self.sl_cooldown_hours:
-                        return True
-            break
-        return False
+        return self._load_cached_ml_model(symbol, getattr(self, "timeframe", "4h"), cache_key=symbol)
 
     def run_cycle(
         self,
@@ -752,6 +706,14 @@ class ForexAITrader:
 
                             route_demo, _ = mt5_broker.should_route_to_mt5(account_mode="demo")
                             if route_demo:
+                                # Auditoria P1-5: verifica se o símbolo está aberto para negociação no MT5 (evita spam em domingo/feriado)
+                                if hasattr(mt5_broker, "get_mt5_symbol_spec"):
+                                    sym_spec = mt5_broker.get_mt5_symbol_spec(sym)
+                                    if sym_spec and sym_spec.get("trade_mode") is not None and int(sym_spec["trade_mode"]) in (0, 3):
+                                        logger.info(
+                                            f"💱 [FOREX IA] {sym} com mercado fechado no MT5 (trade_mode={sym_spec['trade_mode']}) — aguardando sessão aberta."
+                                        )
+                                        continue
                                 mt5_tick = mt5_broker.fetch_mt5_ticker(sym)
                                 if mt5_tick and float(mt5_tick.get("price") or 0.0) > 0:
                                     exec_quote = mt5_tick

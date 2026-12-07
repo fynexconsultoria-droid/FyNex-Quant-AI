@@ -41,7 +41,7 @@ def _empty_backtest_result(
     timeframe: str,
     samples: int,
     message: str,
-    initial_capital: float = 26.32,
+    initial_capital: float = 50.0,
 ) -> Dict[str, Any]:
     return {
         "timeframe": timeframe,
@@ -149,7 +149,7 @@ def _compute_backtest_metrics(
 def run_walk_forward_backtest(
     df: pd.DataFrame,
     timeframe: str = "5m",
-    initial_capital: float = 26.32,
+    initial_capital: float = 50.0,
     trade_amount_usdt: float = 50.0,
     confidence_threshold: Optional[float] = None,
     stop_loss_pct: Optional[float] = None,

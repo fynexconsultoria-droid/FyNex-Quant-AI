@@ -2,17 +2,16 @@
  * Watchlist Multi-Ativos e Mesa de Operações XTB (FyNex Quant AI)
  */
 
+import { apiGet, apiPost } from "./api.js";
 import { hooks, state } from "./state.js";
-import { csrfHeaders, escapeHtml, fmtSignedUsd, fmtUsd, formatPrice, getInstrumentMeta, showToast } from "./utils.js";
+import { escapeHtml, fmtSignedUsd, fmtUsd, formatPrice, getInstrumentMeta, showToast } from "./utils.js";
 
 let xtbOrderInFlight = false;
 const xtbClosingIds = new Set();
 
 export async function fetchInstrumentsCatalog() {
   try {
-    const res = await fetch("/api/market/instruments");
-    if (!res.ok) return;
-    const data = await res.json();
+    const data = await apiGet("/api/market/instruments");
     const map = {};
     for (const inst of data.instruments || []) {
       map[inst.symbol] = inst;
@@ -26,9 +25,7 @@ export async function fetchInstrumentsCatalog() {
 export async function fetchWatchlist() {
   state.lastWatchlistFetchAt = Date.now();
   try {
-    const res = await fetch("/api/market/watchlist?category=all");
-    if (!res.ok) return;
-    const data = await res.json();
+    const data = await apiGet("/api/market/watchlist?category=all");
     state.watchlistData = data.items || [];
     renderWatchlist();
   } catch (_) {
@@ -163,16 +160,7 @@ export async function submitXtbOrder(side) {
 
   xtbOrderInFlight = true;
   try {
-    const res = await fetch("/api/xtb/order", {
-      method: "POST",
-      headers: csrfHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      showToast(data.detail || "Não foi possível abrir a ordem.", "error");
-      return;
-    }
+    const data = await apiPost("/api/xtb/order", payload);
     showToast(`✅ ${data.message}`, "success");
     const slEl = document.getElementById("xtbSlInput");
     const tpEl = document.getElementById("xtbTpInput");
@@ -180,7 +168,7 @@ export async function submitXtbOrder(side) {
     if (tpEl) tpEl.value = "";
     await fetchXtbAccount();
   } catch (err) {
-    showToast(`Erro ao enviar ordem: ${err}`, "error");
+    showToast(err?.payload?.detail || err?.message || `Erro ao enviar ordem: ${err}`, "error");
   } finally {
     xtbOrderInFlight = false;
   }
@@ -190,19 +178,11 @@ export async function closeXtbPosition(posId) {
   if (xtbClosingIds.has(posId)) return;
   xtbClosingIds.add(posId);
   try {
-    const res = await fetch(`/api/xtb/close/${posId}`, {
-      method: "POST",
-      headers: csrfHeaders(),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      showToast(data.detail || "Erro ao fechar posição.", "error");
-      return;
-    }
+    const data = await apiPost(`/api/xtb/close/${posId}`);
     showToast(`💰 ${data.message}`, "success");
     await fetchXtbAccount();
   } catch (err) {
-    showToast(`Erro ao fechar posição: ${err}`, "error");
+    showToast(err?.payload?.detail || err?.message || `Erro ao fechar posição: ${err}`, "error");
   } finally {
     xtbClosingIds.delete(posId);
   }
@@ -211,9 +191,7 @@ export async function closeXtbPosition(posId) {
 export async function fetchXtbAccount() {
   state.lastXtbFetchAt = Date.now();
   try {
-    const res = await fetch("/api/xtb/account");
-    if (!res.ok) return;
-    const acc = await res.json();
+    const acc = await apiGet("/api/xtb/account");
 
     state.xtbFreeMarginUsd = Number(acc.free_margin_usd || 0);
     const positions = acc.open_positions || [];

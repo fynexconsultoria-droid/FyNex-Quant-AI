@@ -2,6 +2,7 @@
  * Feed de Notícias Financeiras ao Vivo (FyNex Quant AI)
  */
 
+import { apiGet } from "./api.js";
 import { state } from "./state.js";
 import { escapeHtml, safeHref } from "./utils.js";
 
@@ -91,9 +92,7 @@ export async function fetchNewsFeed(forceRefresh = false) {
       limit: "36",
       refresh: forceRefresh ? "true" : "false",
     });
-    const res = await fetch(`/api/news?${params.toString()}`);
-    if (!res.ok || seq !== newsFetchSeq) return;
-    const data = await res.json();
+    const data = await apiGet(`/api/news?${params.toString()}`);
     if (seq !== newsFetchSeq) return;
     state.newsCacheItems = data.items || [];
 

@@ -19,16 +19,14 @@ import logging
 import math
 import os
 import re
-import sqlite3
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import alerts
 from core import macro_intelligence
 from core.database import TradingDatabase
 from core.infra.env_store import scrub_secrets
-from core.infra.sqlite import SCHEMA_REGISTRY, ensure_wal_mode, sqlite_connection
+from core.infra.sqlite import SQLiteStoreBase, ensure_wal_mode
 from core.infra.utils import parse_utc_str, utc_now_str
 from core.notifications.telegram import (
     answer_telegram_callback,
@@ -132,22 +130,10 @@ def format_live_approval_message(proposal: Dict[str, Any], *, channel: str = "te
     )
 
 
-class LiveOrderApprovalStore:
+class LiveOrderApprovalStore(SQLiteStoreBase):
     """Gerencia propostas de ordens reais pendentes de aprovação do administrador."""
 
-    def __init__(self, db_path: str):
-        self.db_path = db_path
-        SCHEMA_REGISTRY.ensure_initialized("live_approvals", self.db_path, self._init_tables)
-
-    @contextmanager
-    def _connect(self, *, write_immediate: bool = False) -> Iterator[sqlite3.Connection]:
-        with sqlite_connection(
-            self.db_path,
-            timeout=15.0,
-            configure_pragmas=False,
-            write_immediate=write_immediate,
-        ) as conn:
-            yield conn
+    _schema_name = "live_approvals"
 
     def _init_tables(self) -> None:
         ensure_wal_mode(self.db_path)

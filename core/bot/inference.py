@@ -133,6 +133,58 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
     except Exception:
         pass
 
+    # Observação paralela em Modo Shadow (LightGBM Global v3 + Rede Neural FyNex-SeqNet ONNX — zero impacto nas ordens)
+    try:
+        from core.bot.shadow_v5 import evaluate_and_log_shadow_v5
+
+        if hasattr(runner.db, "resolve_pending_shadow_predictions"):
+            runner.db.resolve_pending_shadow_predictions(
+                runner.symbol,
+                runner.timeframe,
+                default_tp_pct=dyn_tp,
+                default_sl_pct=dyn_sl,
+                default_horizon=runner.horizon_candles,
+            )
+        evaluate_and_log_shadow_v5(
+            db=runner.db,
+            symbol=runner.symbol,
+            timeframe=runner.timeframe,
+            candle_timestamp=closed_ts,
+            entry_price=closed_close,
+            champion_prob_up=prob_up,
+            tp_pct=dyn_tp,
+            sl_pct=dyn_sl,
+            horizon_candles=runner.horizon_candles,
+        )
+    except Exception:
+        pass
+
+    # Persiste spread real do candle fechado em spread_ticks_agg (P1-4)
+    try:
+        sp_val = float(feat_dict.get("spread", 0.0) or 0.0)
+        if sp_val > 0.0 and hasattr(runner.db, "save_spread_agg"):
+            runner.db.save_spread_agg(runner.symbol, runner.timeframe, closed_ts, sp_val, sp_val, sp_val, samples=1)
+    except Exception:
+        pass
+
+    # Detector anti-colapso (P0-1): alerta se últimas 5 previsões tiverem probabilidade idêntica
+    try:
+        with runner.db._get_connection() as conn:
+            last5 = [
+                float(r["prob_up"])
+                for r in conn.execute(
+                    "SELECT prob_up FROM predictions WHERE symbol = ? AND timeframe = ? ORDER BY id DESC LIMIT 5",
+                    (runner.symbol, runner.timeframe),
+                ).fetchall()
+            ]
+        if len(last5) == 5 and (max(last5) - min(last5)) < 1e-6:
+            logger.warning(
+                f"   🚨 [ANTI-COLAPSO IA] {runner.symbol} ({runner.timeframe}) emitiu 5 previsões idênticas "
+                f"({last5[0]:.6f}). Modelo possivelmente degenerado — recomenda-se retreino!"
+            )
+    except Exception:
+        pass
+
     from core.intelligence.intermarket import evaluate_intermarket_and_policy
 
     im_eval = evaluate_intermarket_and_policy(runner.symbol, runner.last_macro)

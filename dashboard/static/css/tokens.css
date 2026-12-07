@@ -33,6 +33,16 @@
   --accent-amber: #f0b90b;
   --accent-gold: #eab308;
 
+  /* Semantic Status Palette */
+  --color-success: #10b981;
+  --color-success-light: #34d399;
+  --color-sky: #38bdf8;
+  --color-amber-soft: #fde68a;
+  --color-danger: #f43f5e;
+  --color-danger-dark: #e11d48;
+  --color-danger-soft: #fda4af;
+  --color-slate-light: #cbd5e1;
+
   /* Typography */
   --font-sans: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   --font-mono: 'JetBrains Mono', 'IBM Plex Mono', 'Fira Code', monospace;

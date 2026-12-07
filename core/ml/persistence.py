@@ -436,6 +436,18 @@ class ModelPersistence:
             bs = int(val_metrics["buy_signals"])
             if bs < 5:
                 reasons.append(f"buy_signals={bs} < 5")
+        if val_metrics.get("holdout_buy_signals") is not None:
+            hbs = int(val_metrics["holdout_buy_signals"])
+            if hbs < 30:
+                reasons.append(f"holdout_buy_signals={hbs} < 30")
+        if val_metrics.get("deflated_sharpe") is not None:
+            dsr = float(val_metrics["deflated_sharpe"])
+            if dsr <= 0.0:
+                reasons.append(f"deflated_sharpe={dsr:.3f} <= 0")
+        if val_metrics.get("pf_ci_low") is not None:
+            pf_low = float(val_metrics["pf_ci_low"])
+            if pf_low < 1.0:
+                reasons.append(f"pf_ci_low={pf_low:.2f} < 1.0")
 
         if reasons:
             raise ValueError(

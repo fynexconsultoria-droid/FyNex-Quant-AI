@@ -207,3 +207,44 @@ def consume_stop_signal(stop_path: str = STOP_SIGNAL_PATH) -> bool:
                     _time.sleep(0.05 * (attempt + 1))
         return True
     return False
+
+
+def stop_all_running_bots(timeout_sec: float = 20.0, poll_interval: float = 0.5) -> int:
+    """Envia sinal de parada limpa (.stop) para todas as contas (legado, demo e live) e aguarda encerramento."""
+    import time as _time
+    from core.logging_setup import get_account_pid_path, get_account_stop_path
+
+    accounts = (None, "demo", "live")
+    pids: Dict[Optional[str], Optional[int]] = {}
+    for acc in accounts:
+        pid_path = get_account_pid_path(acc) if acc else PID_FILE_PATH
+        stop_path = get_account_stop_path(acc) if acc else STOP_SIGNAL_PATH
+        pids[acc] = get_running_bot_pid(pid_path=pid_path)
+        request_bot_stop(stop_path=stop_path)
+
+    active = {acc: pid for acc, pid in pids.items() if pid}
+    if not active:
+        print("Nenhum robô ativo encontrado (sinais .stop gravados).")
+        return 0
+
+    print(f"Enviando parada limpa para: {active}")
+    steps = max(1, int(timeout_sec / max(0.05, poll_interval)))
+    for _ in range(steps):
+        if not any(_call_is_pid_alive(p) for p in active.values()):
+            break
+        _time.sleep(poll_interval)
+
+    still = [p for p in active.values() if _call_is_pid_alive(p)]
+    if still:
+        print(f"[AVISO] Processo(s) ainda ativo(s) após {int(timeout_sec)}s: {still}")
+        return 1
+
+    print("Parada limpa concluída.")
+    return 0
+
+
+if __name__ == "__main__":
+    if len(sys.argv) >= 2 and sys.argv[1].strip().lower() == "stop":
+        sys.exit(stop_all_running_bots())
+    print("Uso: python -m core.process stop")
+    sys.exit(2)

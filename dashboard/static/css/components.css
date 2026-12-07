@@ -76,7 +76,7 @@ input:focus-visible {
 
 .nav-pill.pos-pill {
   background: rgba(16, 185, 129, 0.16);
-  color: #34d399;
+  color: var(--color-success-light);
   border: 1px solid rgba(16, 185, 129, 0.35);
 }
 
@@ -229,7 +229,7 @@ input:focus-visible {
 }
 
 .view-header h2 {
-  background: linear-gradient(90deg, #ffffff 0%, #cbd5e1 100%);
+  background: linear-gradient(90deg, #ffffff 0%, var(--color-slate-light) 100%);
   background-clip: text;
   -webkit-background-clip: text;
   -webkit-text-fill-color: transparent;

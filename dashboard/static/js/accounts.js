@@ -4,9 +4,10 @@
  * governança de promoção do Modelo Campeão e checklist de prontidão para dinheiro real.
  */
 
+import { apiGet, apiPost } from "./api.js";
 import { setFinanceSource } from "./finance.js";
 import { hooks, state } from "./state.js";
-import { csrfHeaders, escapeHtml, fmtUsd, isActiveForex, setText, showToast } from "./utils.js";
+import { escapeHtml, fmtUsd, isActiveForex, setText, showToast } from "./utils.js";
 
 const STORAGE_KEY = "fynex_active_account";
 
@@ -404,9 +405,7 @@ export async function fetchAccountsOverview() {
     const sym = state.activeSymbol || "BTC/USDT";
     const tf = state.activeTimeframe || "4h";
     const q = new URLSearchParams({ symbol: sym, timeframe: tf });
-    const res = await fetch(`/api/accounts/overview?${q.toString()}`);
-    if (!res.ok) return null;
-    const data = await res.json();
+    const data = await apiGet(`/api/accounts/overview?${q.toString()}`);
     renderAccountsOverview(data);
     return data;
   } catch (_) {
@@ -429,26 +428,17 @@ export async function promoteModelToLive(explicitVersion = null) {
   const btn = document.getElementById("btnPromoteModelToLive");
   if (btn) btn.disabled = true;
   try {
-    const res = await fetch("/api/accounts/promote-model", {
-      method: "POST",
-      headers: csrfHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({
-        symbol: sym,
-        timeframe: tf,
-        version: verVal,
-        notes: `Promovido da Conta Demo para Conta Real via dashboard (${sym} ${tf})`,
-      }),
+    const data = await apiPost("/api/accounts/promote-model", {
+      symbol: sym,
+      timeframe: tf,
+      version: verVal,
+      notes: `Promovido da Conta Demo para Conta Real via dashboard (${sym} ${tf})`,
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      showToast(data.detail || `Falha ao promover modelo (HTTP ${res.status}).`, "error");
-      return;
-    }
     showToast(`🏆 ${data.message}`, "success");
     await fetchAccountsOverview();
     if (typeof hooks.onRefreshStatus === "function") await hooks.onRefreshStatus();
   } catch (err) {
-    showToast(`Erro ao promover modelo: ${err}`, "error");
+    showToast(err?.payload?.detail || err?.message || `Erro ao promover modelo: ${err}`, "error");
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -466,31 +456,22 @@ export async function saveAccountPoliciesFromUI() {
     const liveMicroCompound = Boolean(document.getElementById("chkLiveMicroCompound")?.checked ?? true);
     const liveCompoundPct = Number(document.getElementById("liveCompoundPctSelect")?.value || 40);
 
-    const res = await fetch("/api/accounts/policy", {
-      method: "POST",
-      headers: csrfHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({
-        auto_promote_to_live: autoPromote,
-        demo_always_on_training: demoAlwaysOn,
-        live_high_potential_only: liveHighOnly,
-        live_min_confidence_pct: liveMinConf,
-        live_min_potential_score: liveMinScore,
-        live_micro_compound_enabled: liveMicroCompound,
-        live_compound_alloc_pct: liveCompoundPct,
-        symbol: sym,
-        timeframe: tf,
-      }),
+    const data = await apiPost("/api/accounts/policy", {
+      auto_promote_to_live: autoPromote,
+      demo_always_on_training: demoAlwaysOn,
+      live_high_potential_only: liveHighOnly,
+      live_min_confidence_pct: liveMinConf,
+      live_min_potential_score: liveMinScore,
+      live_micro_compound_enabled: liveMicroCompound,
+      live_compound_alloc_pct: liveCompoundPct,
+      symbol: sym,
+      timeframe: tf,
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      showToast(data.detail || "Falha ao atualizar política das contas.", "error");
-      return;
-    }
     showToast(data.message || "Política de Demo e Conta Real atualizada.", "success");
     await fetchAccountsOverview();
     if (typeof hooks.onRefreshStatus === "function") await hooks.onRefreshStatus();
   } catch (err) {
-    showToast(`Erro ao salvar política: ${err}`, "error");
+    showToast(err?.payload?.detail || err?.message || `Erro ao salvar política: ${err}`, "error");
   }
 }
 
@@ -513,9 +494,9 @@ export async function controlAccountBot(targetAccount) {
   }
 
   try {
-    let res;
+    let data;
     if (isOnline) {
-      res = await fetch(`/api/bot/stop?account=${acc}`, { method: "POST", headers: csrfHeaders() });
+      data = await apiPost(`/api/bot/stop?account=${acc}`);
     } else {
       const targetSymbol = state.activeSymbol || "AAPL/USD";
       const q = new URLSearchParams({
@@ -524,17 +505,14 @@ export async function controlAccountBot(targetAccount) {
         account: acc,
         trading_mode: acc === "live" ? "live" : "paper",
       });
-      res = await fetch(`/api/bot/start?${q.toString()}`, { method: "POST", headers: csrfHeaders() });
+      data = await apiPost(`/api/bot/start?${q.toString()}`);
     }
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      showToast(data.detail || `Falha ao controlar robô ${acc.toUpperCase()} (HTTP ${res.status}).`, "error");
-    } else {
-      showToast(data.message || `Comando enviado ao robô ${acc.toUpperCase()}.`, "success");
-    }
+    showToast(data.message || `Comando enviado ao robô ${acc.toUpperCase()}.`, "success");
     await fetchAccountsOverview();
     if (typeof hooks.onRefreshStatus === "function") await hooks.onRefreshStatus();
   } catch (err) {
-    showToast(`Erro ao comunicar com servidor: ${err}`, "error");
+    showToast(err?.payload?.detail || err?.message || `Erro ao comunicar com servidor: ${err}`, "error");
+    await fetchAccountsOverview();
+    if (typeof hooks.onRefreshStatus === "function") await hooks.onRefreshStatus();
   }
 }

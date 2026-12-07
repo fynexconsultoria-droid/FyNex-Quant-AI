@@ -33,10 +33,10 @@ def test_telegram_commands_callbacks_and_natural_language(tmp_path):
 
     # Pergunta livre sobre micro-caixa delega ao ai_chat
     reply_mc, _, intent_mc = tga.handle_telegram_admin_message(
-        "como esta meu microcaixa de 150 reais?", db_path=db_path, probe_network=False
+        "como esta meu microcaixa de 50 dolares?", db_path=db_path, probe_network=False
     )
     assert intent_mc == "micro_bankroll"
-    assert "150.00" in reply_mc
+    assert "285.00" in reply_mc
 
     # Callback de botão inline
     cb = tga.handle_telegram_callback_command("cmd:metas", db_path=db_path, probe_network=False)

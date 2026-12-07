@@ -3,7 +3,7 @@
  */
 
 import { fetchAccountsOverview } from "./accounts.js";
-import { fetchWithTimeout, reportServerReachability } from "./api.js";
+import { apiPost, fetchWithTimeout, reportServerReachability } from "./api.js";
 import { fetchLiveApprovals } from "./live_approvals.js";
 import {
   fetchAiErrorLessons,
@@ -17,7 +17,7 @@ import { fetchXtbCopilotSignals } from "./copilot_alerts.js";
 import { fetchNewsFeed } from "./news.js";
 import { state } from "./state.js";
 import { update24hStatsUI, updateBidAskUI, updateLiveTickerPrice } from "./stream.js";
-import { csrfHeaders, escapeHtml, isActiveForex, showToast } from "./utils.js";
+import { escapeHtml, isActiveForex, showToast } from "./utils.js";
 import { fetchInstrumentsCatalog, fetchWatchlist, fetchXtbAccount } from "./xtb_desk.js";
 
 function updateBrokerButtonUI(brokerCfg) {
@@ -501,9 +501,9 @@ export async function toggleBot() {
   const btn = document.getElementById("btnToggleBot");
   if (btn) btn.disabled = true;
   try {
-    let res;
+    let data;
     if (state.isBotOnline) {
-      res = await fetch(`/api/bot/stop?account=${acc}`, { method: "POST", headers: csrfHeaders() });
+      data = await apiPost(`/api/bot/stop?account=${acc}`);
     } else {
       const targetSymbol = state.activeSymbol || "AAPL/USD";
       const q = new URLSearchParams({
@@ -512,17 +512,13 @@ export async function toggleBot() {
         account: acc,
         trading_mode: acc === "live" ? "live" : "paper",
       });
-      res = await fetch(`/api/bot/start?${q.toString()}`, { method: "POST", headers: csrfHeaders() });
+      data = await apiPost(`/api/bot/start?${q.toString()}`);
     }
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      showToast(data.detail || `Falha ao controlar o robô (HTTP ${res.status}).`, "error");
-    } else {
-      showToast(data.message || (state.isBotOnline ? "Robô finalizado." : "Robô iniciado em segundo plano!"), "success");
-    }
+    showToast(data.message || (state.isBotOnline ? "Robô finalizado." : "Robô iniciado em segundo plano!"), "success");
     await Promise.all([fetchStatus(), fetchAccountsOverview()]);
   } catch (err) {
-    showToast(`Falha ao comunicar com o servidor: ${err}`, "error");
+    showToast(err?.payload?.detail || err?.message || `Falha ao comunicar com o servidor: ${err}`, "error");
+    await Promise.all([fetchStatus(), fetchAccountsOverview()]);
   } finally {
     if (btn) btn.disabled = false;
   }

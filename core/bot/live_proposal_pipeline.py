@@ -15,6 +15,7 @@ import os
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from core import entry_guard, macro_intelligence, mt5 as mt5_broker
+from core.bot.live_1h_filter import evaluate_live_1h_timing
 from core.infra.env_store import get_env_value, read_env_file
 from core.logging_setup import BASE_DIR, logger
 from core.market_data import fetch_live_ohlcv
@@ -113,6 +114,15 @@ def submit_live_proposal(
             logger.warning(
                 f"   🛑 [PESQUISA PRÉ-ORDEM BLOQUEOU CONTA REAL] {symbol}: "
                 f"{'; '.join(pre_intel.get('risk_flags') or [])}"
+            )
+        return None
+
+    live_1h_check = evaluate_live_1h_timing(symbol, side=side_u)
+    if not live_1h_check.get("allowed", True):
+        if log_events:
+            logger.warning(
+                f"   ⏱️ [FILTRO 1H AO VIVO BLOQUEOU CONTA REAL] {symbol} ({side_u}): "
+                f"{'; '.join(live_1h_check.get('block_reasons') or live_1h_check.get('flags') or [])}"
             )
         return None
 
@@ -223,6 +233,16 @@ def submit_live_proposal(
                     logger.warning(f"   ⚠️ [MICRO-BANCA CONTA REAL] {symbol}: {micro_note}")
                 return None
 
+    size_mult_1h = float(live_1h_check.get("size_multiplier", 1.0) or 1.0)
+    if live_1h_check.get("available") and 0.5 <= size_mult_1h < 1.0:
+        min_order_floor = float(live_pol.get("live_min_order_usdt", 10.0))
+        live_amount = max(min_order_floor, round(live_amount * size_mult_1h, 2))
+        if log_events:
+            logger.info(
+                f"   ⏱️ [FILTRO 1H AO VIVO] {symbol}: cautela ({', '.join(live_1h_check.get('flags') or [])}) "
+                f"— tamanho ajustado x{size_mult_1h:.2f} -> ${live_amount:.2f}"
+            )
+
     pot_prefix = f"{pot_badge} • " if pot_badge else ""
     micro_suffix = f" • {micro_note}" if micro_note else ""
     conf_th = max(
@@ -235,6 +255,7 @@ def submit_live_proposal(
         "features": feat_dict,
         "macro": dict(runner.last_macro) if runner.last_macro else None,
         "pre_order_intel": pre_intel,
+        "live_1h_timing": live_1h_check,
         "live_potential_score": pot_score,
         "live_potential_badge": pot_badge,
         "micro_bankroll_note": micro_note,

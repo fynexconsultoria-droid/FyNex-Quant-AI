@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import os
-import sqlite3
-from typing import Any, Optional
+from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from core import forex_market
-from core.infra.sqlite import sqlite_readonly_optional, table_exists
 from core.infra.utils import tail_lines
 from core.logging_setup import (
     BASE_DIR,
@@ -21,13 +19,12 @@ from core.logging_setup import (
 )
 from dashboard.schemas import ACCOUNT_PATTERN, SYMBOL_PATTERN, TIMEFRAME_PATTERN
 from dashboard.security import require_csrf
-from dashboard.services.db_queries import (
-    account_mode_clause,
-)
 from dashboard.services.runtime import resolve_server_attr as _srv_attr
 from dashboard.services.status_service import (
     build_bot_status,
     load_crypto_candles,
+    load_predictions,
+    load_trades,
     query_status_metrics as _query_status_metrics,  # noqa: F401 (compatibilidade testes)
 )
 
@@ -99,23 +96,12 @@ def get_predictions(
     limit: int = Query(default=15, ge=1, le=200),
 ):
     """Retorna as últimas previsões e seus status de validação."""
-    with sqlite_readonly_optional(_status_db_path()) as conn:
-        if conn is None or not table_exists(conn, "predictions"):
-            return []
-        try:
-            rows = conn.execute(
-                """
-                SELECT id, symbol, timeframe, predicted_at, model_version, prediction, prob_up, prob_down,
-                       entry_price, actual_close, actual_direction, is_correct
-                FROM predictions
-                WHERE symbol = ? AND timeframe = ?
-                ORDER BY id DESC LIMIT ?
-                """,
-                (symbol, timeframe, limit),
-            ).fetchall()
-            return [dict(r) for r in rows]
-        except sqlite3.OperationalError:
-            return []
+    return load_predictions(
+        db_path=_status_db_path(),
+        symbol=symbol,
+        timeframe=timeframe,
+        limit=limit,
+    )
 
 
 @router.get("/api/trades")
@@ -126,30 +112,13 @@ def get_trades(
     account: Optional[str] = Query(default=None, pattern=ACCOUNT_PATTERN),
 ):
     """Retorna histórico de operações executadas (filtrável por par, timeframe e conta demo/live)."""
-    with sqlite_readonly_optional(_status_db_path()) as conn:
-        if conn is None or not table_exists(conn, "simulated_trades"):
-            return []
-        try:
-            clauses = []
-            params: list[Any] = []
-            if symbol:
-                clauses.append("symbol = ?")
-                params.append(symbol)
-            if timeframe:
-                clauses.append("timeframe = ?")
-                params.append(timeframe)
-            mode_sql = account_mode_clause(account)
-            if mode_sql:
-                clauses.append(mode_sql)
-            where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-            params.append(limit)
-            rows = conn.execute(
-                f"SELECT * FROM simulated_trades {where_sql} ORDER BY id DESC LIMIT ?",
-                tuple(params),
-            ).fetchall()
-            return [dict(r) for r in rows]
-        except sqlite3.OperationalError:
-            return []
+    return load_trades(
+        db_path=_status_db_path(),
+        symbol=symbol,
+        timeframe=timeframe,
+        limit=limit,
+        account=account,
+    )
 
 
 @router.get("/api/logs")

@@ -2,7 +2,8 @@
  * Copiloto XTB (xStation 5) e Configuração de Alertas (Telegram & WhatsApp CallMeBot)
  */
 
-import { csrfHeaders, escapeHtml, formatPrice, showToast } from "./utils.js";
+import { apiGet, apiPost } from "./api.js";
+import { escapeHtml, formatPrice, showToast } from "./utils.js";
 
 let copilotSoundEnabled = true;
 let lastKnownCopilotSignalId = 0;
@@ -71,9 +72,7 @@ export function applyWhatsAppConfigToUI(wa) {
 
 export async function fetchWhatsAppConfigUI() {
   try {
-    const res = await fetch("/api/alerts/whatsapp");
-    if (!res.ok) return;
-    applyWhatsAppConfigToUI(await res.json());
+    applyWhatsAppConfigToUI(await apiGet("/api/alerts/whatsapp"));
   } catch (_) {
     // silencioso
   }
@@ -81,20 +80,11 @@ export async function fetchWhatsAppConfigUI() {
 
 export async function updateCopilotSignalStatus(signalId, status) {
   try {
-    const res = await fetch(`/api/xtb/copilot/signals/${signalId}/status`, {
-      method: "POST",
-      headers: csrfHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ status }),
-    });
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({}));
-      showToast(errData.detail || "Falha ao atualizar status do sinal.", "error");
-      return;
-    }
+    await apiPost(`/api/xtb/copilot/signals/${signalId}/status`, { status });
     showToast(status === "EXECUTED_XTB" ? "✅ Marcado como executado na XTB!" : "Sinal dispensado.", "info");
     await fetchXtbCopilotSignals();
   } catch (err) {
-    showToast(`Erro ao atualizar sinal: ${err}`, "error");
+    showToast(err?.payload?.detail || err?.message || `Erro ao atualizar sinal: ${err}`, "error");
   }
 }
 
@@ -165,9 +155,7 @@ export function renderXtbCopilotTable(signals) {
 
 export async function fetchXtbCopilotSignals() {
   try {
-    const res = await fetch("/api/xtb/copilot/signals?limit=25");
-    if (!res.ok) return;
-    const data = await res.json();
+    const data = await apiGet("/api/xtb/copilot/signals?limit=25");
 
     const statusEl = document.getElementById("copilotMarketStatus");
     const badgeEl = document.getElementById("copilotModeBadge");
@@ -218,12 +206,7 @@ export async function scanXtbCopilotNow() {
     btn.textContent = "⏳ Escaneando...";
   }
   try {
-    const res = await fetch("/api/xtb/copilot/scan", { method: "POST", headers: csrfHeaders() });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      showToast(data.detail || "Falha ao escanear mercados XTB.", "error");
-      return;
-    }
+    const data = await apiPost("/api/xtb/copilot/scan", null, 30000);
     const minSc = Number(data.min_score || 78);
     if (!data.market_open) {
       showToast(`⏸️ ${data.status_message}`, "info");
@@ -255,12 +238,7 @@ export async function scanStocksCopilotNow() {
     btn.textContent = "⏳ Escaneando Ações...";
   }
   try {
-    const res = await fetch("/api/stocks/copilot/scan", { method: "POST", headers: csrfHeaders() });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      showToast(data.detail || "Falha ao escanear Ações Exness.", "error");
-      return;
-    }
+    const data = await apiPost("/api/stocks/copilot/scan", null, 30000);
     const minSc = Number(data.min_score || 76);
     if (data.last_action && typeof data.last_action === "object") {
       playCopilotChime();
@@ -287,19 +265,14 @@ export async function scanStocksCopilotNow() {
 
 export async function sendTelegramReportUI(kind = "servidor") {
   try {
-    const res = await fetch("/api/alerts/telegram/send-report", {
-      method: "POST",
-      headers: csrfHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ kind }),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data.sent) {
+    const data = await apiPost("/api/alerts/telegram/send-report", { kind });
+    if (data.sent) {
       showToast(`📲 Relatório '${kind}' enviado para o seu Telegram!`, "success");
     } else {
       showToast(`⚠️ Falha ao enviar para o Telegram: ${data.error || data.detail || "verifique a configuração"}`, "warning");
     }
   } catch (err) {
-    showToast(`Erro ao enviar relatório Telegram: ${err}`, "error");
+    showToast(`⚠️ Falha ao enviar para o Telegram: ${err?.payload?.error || err?.payload?.detail || err?.message || err}`, "warning");
   }
 }
 
@@ -332,24 +305,15 @@ export async function saveTelegramConfigUI() {
     btn.textContent = "Testando...";
   }
   try {
-    const res = await fetch("/api/xtb/copilot/telegram", {
-      method: "POST",
-      headers: csrfHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({
-        bot_token: token,
-        chat_id: chatId,
-        public_site_url: publicSiteUrl,
-        assistant_enabled: true,
-        connectivity_alerts_enabled: true,
-        market_pulse_enabled: true,
-        send_test: true,
-      }),
+    const data = await apiPost("/api/xtb/copilot/telegram", {
+      bot_token: token,
+      chat_id: chatId,
+      public_site_url: publicSiteUrl,
+      assistant_enabled: true,
+      connectivity_alerts_enabled: true,
+      market_pulse_enabled: true,
+      send_test: true,
     });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast(data.detail || "Falha ao salvar Telegram.", "error");
-      return;
-    }
     if (data.test_result && data.test_result.sent) {
       showToast("✅ Telegram conectado! Mensagem de teste enviada.", "success");
     } else {
@@ -385,18 +349,13 @@ export async function saveWhatsAppConfigUI() {
     btn.textContent = "Testando...";
   }
   try {
-    const res = await fetch("/api/alerts/whatsapp", {
-      method: "POST",
-      headers: csrfHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ phone, apikey, enabled, daily_report_hour: dailyHour, send_test: enabled }),
+    const data = await apiPost("/api/alerts/whatsapp", {
+      phone,
+      apikey,
+      enabled,
+      daily_report_hour: dailyHour,
+      send_test: enabled,
     });
-    const data = await res.json();
-    if (!res.ok) {
-      const errMsg = data.detail || "Falha ao salvar configuração do WhatsApp.";
-      if (statusEl) statusEl.textContent = `❌ ${errMsg}`;
-      showToast(errMsg, "error");
-      return;
-    }
     const hourSel = document.getElementById("waDailyHourSelect");
     const enChk = document.getElementById("waEnabledCheck");
     if (hourSel) delete hourSel.dataset.userEdited;
@@ -429,12 +388,7 @@ export async function sendDailySummaryWhatsAppUI() {
     btn.textContent = "Enviando...";
   }
   try {
-    const res = await fetch("/api/alerts/whatsapp/daily-summary", { method: "POST", headers: csrfHeaders() });
-    const data = await res.json();
-    if (!res.ok) {
-      showToast(data.detail || "Falha ao enviar resumo diário.", "error");
-      return;
-    }
+    const data = await apiPost("/api/alerts/whatsapp/daily-summary");
     if (data.send_result && data.send_result.sent) {
       showToast("📊 Resumo do dia enviado com sucesso para o seu WhatsApp!", "success");
     } else {

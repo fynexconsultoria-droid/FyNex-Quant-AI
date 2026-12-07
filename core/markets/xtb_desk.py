@@ -10,18 +10,17 @@ from __future__ import annotations
 import sqlite3
 import sys
 import time
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, List, Optional
 
 import alerts
-from core.infra.sqlite import SCHEMA_REGISTRY, ensure_column, ensure_wal_mode, sqlite_connection
+from core.infra.sqlite import SQLiteStoreBase, ensure_column, ensure_wal_mode
 from core.infra.utils import finite_float, utc_now_str
 from core.logging_setup import logger
 from core.markets.catalog import MARKET_INSTRUMENTS
 from core.markets.yahoo_feed import FOREX_QUOTE_CACHE, fetch_any_quote
 
-DEFAULT_XTB_CAPITAL_USD = 26.32  # R$ 150,00 @ 5.70 (Banca Realista Micro-Caixa / Standard Cent)
+DEFAULT_XTB_CAPITAL_USD = 50.0  # US$ 50,00 (depósito mínimo Exness — Demo/Treino/Live)
 
 
 def _is_finite_pos(val: Any) -> bool:
@@ -36,22 +35,10 @@ def _resolve_fetch_any_quote():
     return fetch_any_quote
 
 
-class XTBDeskStore:
+class XTBDeskStore(SQLiteStoreBase):
     """Gerencia posições abertas e histórico de operações manuais estilo corretora XTB."""
 
-    def __init__(self, db_path: str):
-        self.db_path = db_path
-        SCHEMA_REGISTRY.ensure_initialized("xtb_desk", self.db_path, self._init_tables)
-
-    @contextmanager
-    def _connect(self, *, write_immediate: bool = False) -> Iterator[sqlite3.Connection]:
-        with sqlite_connection(
-            self.db_path,
-            timeout=15.0,
-            configure_pragmas=False,
-            write_immediate=write_immediate,
-        ) as conn:
-            yield conn
+    _schema_name = "xtb_desk"
 
     def _init_tables(self) -> None:
         ensure_wal_mode(self.db_path)

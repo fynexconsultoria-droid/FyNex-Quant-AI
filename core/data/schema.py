@@ -214,3 +214,161 @@ def init_trading_database_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_market_events_ts_sym
         ON market_events(event_ts_ms, symbol, impact);
     """)
+
+    # 9. Agregação horária/periódica de spread real (MT5)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS spread_ticks_agg (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            symbol TEXT NOT NULL,
+            timeframe TEXT NOT NULL,
+            timestamp INTEGER NOT NULL,
+            avg_spread REAL NOT NULL,
+            max_spread REAL NOT NULL,
+            min_spread REAL NOT NULL DEFAULT 0.0,
+            samples INTEGER NOT NULL DEFAULT 1,
+            recorded_at TEXT NOT NULL,
+            UNIQUE(symbol, timeframe, timestamp)
+        );
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_spread_agg_sym_tf_ts
+        ON spread_ticks_agg(symbol, timeframe, timestamp DESC);
+    """)
+
+    # 10. Histórico persistido de notícias e sentimento direcional
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS news_sentiment (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            published_at TEXT NOT NULL,
+            published_ts_ms INTEGER NOT NULL,
+            source TEXT NOT NULL,
+            title TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT 'macro',
+            symbol TEXT NOT NULL DEFAULT 'GLOBAL',
+            sentiment_score REAL NOT NULL DEFAULT 0.0,
+            sentiment_label TEXT NOT NULL DEFAULT 'neutral',
+            url TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE(source, title, published_ts_ms)
+        );
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_news_sent_sym_ts
+        ON news_sentiment(symbol, published_ts_ms DESC);
+    """)
+
+    # 11. Feature Store versionado (evita recalcular tudo e reduz pico de RAM)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS feature_store (
+            symbol TEXT NOT NULL,
+            timeframe TEXT NOT NULL,
+            timestamp INTEGER NOT NULL,
+            feature_version TEXT NOT NULL,
+            features_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (symbol, timeframe, timestamp, feature_version)
+        );
+    """)
+
+    # 12. Rótulos Triple Barrier versionados por perfil
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS labels (
+            symbol TEXT NOT NULL,
+            timeframe TEXT NOT NULL,
+            timestamp INTEGER NOT NULL,
+            profile_key TEXT NOT NULL,
+            label_version TEXT NOT NULL,
+            target INTEGER NOT NULL,
+            barrier_ret REAL NOT NULL DEFAULT 0.0,
+            barrier_bars INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (symbol, timeframe, timestamp, profile_key, label_version)
+        );
+    """)
+
+    # 13. Catálogo imutável de datasets de treino
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS datasets (
+            dataset_id TEXT PRIMARY KEY,
+            version TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            timeframe TEXT NOT NULL,
+            symbols_json TEXT NOT NULL,
+            start_ts_ms INTEGER NOT NULL DEFAULT 0,
+            end_ts_ms INTEGER NOT NULL DEFAULT 0,
+            row_count INTEGER NOT NULL DEFAULT 0,
+            feature_version TEXT NOT NULL DEFAULT 'v2',
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+    """)
+
+    # 14. Registro unificado de modelos (árvores, boosting, redes neurais, ensembles)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS model_registry (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            model_key TEXT NOT NULL,
+            symbol TEXT NOT NULL,
+            timeframe TEXT NOT NULL,
+            version INTEGER NOT NULL,
+            architecture TEXT NOT NULL,
+            dataset_id TEXT NOT NULL DEFAULT '',
+            artifact_path TEXT NOT NULL DEFAULT '',
+            artifact_sha256 TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'candidate',
+            roc_auc REAL NOT NULL DEFAULT 0.5,
+            log_loss REAL NOT NULL DEFAULT 0.6931,
+            brier_score REAL NOT NULL DEFAULT 0.25,
+            profit_factor REAL NOT NULL DEFAULT 0.0,
+            pf_ci_low REAL NOT NULL DEFAULT 0.0,
+            deflated_sharpe REAL NOT NULL DEFAULT 0.0,
+            buy_signals INTEGER NOT NULL DEFAULT 0,
+            metrics_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            UNIQUE(model_key, version)
+        );
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_model_registry_sym_tf_status
+        ON model_registry(symbol, timeframe, status, id DESC);
+    """)
+
+    # 15. Previsões em Modo Shadow (LightGBM Global v3 + Rede Neural SeqNet ONNX + Ensemble v5)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS shadow_predictions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            symbol TEXT NOT NULL,
+            timeframe TEXT NOT NULL,
+            candle_timestamp INTEGER NOT NULL,
+            recorded_at TEXT NOT NULL,
+            entry_price REAL NOT NULL,
+            champion_prob_up REAL NOT NULL DEFAULT 0.5,
+            prob_lgbm REAL,
+            prob_seqnet REAL,
+            prob_ensemble REAL NOT NULL,
+            q10 REAL,
+            q50 REAL,
+            q90 REAL,
+            vol_pred REAL,
+            regime TEXT NOT NULL DEFAULT 'normal',
+            risk_multiplier REAL NOT NULL DEFAULT 1.0,
+            would_enter INTEGER NOT NULL DEFAULT 0,
+            threshold_used REAL NOT NULL DEFAULT 0.55,
+            UNIQUE(symbol, timeframe, candle_timestamp)
+        );
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_shadow_pred_sym_tf_ts
+        ON shadow_predictions(symbol, timeframe, candle_timestamp DESC);
+    """)
+    for col_name, col_def in [
+        ("tp_pct", "REAL"),
+        ("sl_pct", "REAL"),
+        ("horizon_candles", "INTEGER"),
+        ("actual_close", "REAL"),
+        ("outcome", "TEXT"),
+        ("is_correct", "INTEGER"),
+        ("resolved_at", "TEXT"),
+    ]:
+        ensure_column(cursor, "shadow_predictions", col_name, col_def)

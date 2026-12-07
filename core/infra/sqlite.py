@@ -175,3 +175,29 @@ class SchemaRegistry:
 
 
 SCHEMA_REGISTRY = SchemaRegistry()
+
+
+class SQLiteStoreBase:
+    """Base leve para stores SQLite com inicialização via SchemaRegistry e conexão padronizada."""
+
+    _schema_name: str = ""
+    _connect_timeout: float = 15.0
+    _configure_pragmas: bool = False
+
+    def __init__(self, db_path: str) -> None:
+        self.db_path = db_path
+        if self._schema_name:
+            SCHEMA_REGISTRY.ensure_initialized(self._schema_name, self.db_path, self._init_tables)
+
+    @contextmanager
+    def _connect(self, write_immediate: bool = False) -> Iterator[sqlite3.Connection]:
+        with sqlite_connection(
+            self.db_path,
+            timeout=self._connect_timeout,
+            configure_pragmas=self._configure_pragmas,
+            write_immediate=write_immediate,
+        ) as conn:
+            yield conn
+
+    def _init_tables(self) -> None:  # pragma: no cover - implementado nas subclasses
+        raise NotImplementedError

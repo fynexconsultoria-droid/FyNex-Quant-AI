@@ -11,7 +11,7 @@
   background: rgba(240, 185, 11, 0.12);
   border: 1px solid rgba(240, 185, 11, 0.35);
   border-radius: var(--radius-md);
-  color: #F0B90B;
+  color: var(--accent-amber);
   font-family: var(--font-sans);
   font-weight: 600;
   font-size: 0.85rem;
@@ -22,7 +22,7 @@
 
 .btn-binance:hover {
   background: rgba(240, 185, 11, 0.22);
-  border-color: #F0B90B;
+  border-color: var(--accent-amber);
   box-shadow: 0 0 20px rgba(240, 185, 11, 0.3);
   transform: translateY(-1px);
 }
@@ -40,14 +40,14 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #f43f5e;
-  box-shadow: 0 0 8px #f43f5e;
+  background: var(--color-danger);
+  box-shadow: 0 0 8px var(--color-danger);
 }
 
 .binance-badge-dot.connected,
 .binance-badge-dot.live {
-  background: #10b981;
-  box-shadow: 0 0 8px #10b981;
+  background: var(--color-success);
+  box-shadow: 0 0 8px var(--color-success);
 }
 
 .binance-badge-dot.testnet {
@@ -72,11 +72,11 @@
 
 .binance-glow-icon {
   font-size: 1.1rem;
-  filter: drop-shadow(0 0 6px #F0B90B);
+  filter: drop-shadow(0 0 6px var(--accent-amber));
 }
 
 .binance-val {
-  color: #F0B90B;
+  color: var(--accent-amber);
   display: flex;
   align-items: baseline;
   gap: 0.35rem;
@@ -230,7 +230,7 @@
 .binance-status-banner.disconnected {
   background: rgba(244, 63, 94, 0.1);
   border: 1px solid rgba(244, 63, 94, 0.25);
-  color: #fda4af;
+  color: var(--color-danger-soft);
 }
 
 .binance-status-banner.connected {
@@ -242,7 +242,7 @@
 .binance-status-banner.testnet {
   background: rgba(245, 158, 11, 0.1);
   border: 1px solid rgba(245, 158, 11, 0.25);
-  color: #fde68a;
+  color: var(--color-amber-soft);
 }
 
 .banner-icon {
@@ -326,11 +326,11 @@
 .segment-btn.active {
   background: rgba(240, 185, 11, 0.15);
   border-color: rgba(240, 185, 11, 0.4);
-  color: #F0B90B;
+  color: var(--accent-amber);
 }
 
 .segment-btn.active .seg-title {
-  color: #F0B90B;
+  color: var(--accent-amber);
 }
 
 /* Modo de Operação Grid */
@@ -395,7 +395,7 @@
 
 .mode-option input:checked + .mode-card.live-mode {
   background: rgba(244, 63, 94, 0.1);
-  border-color: #f43f5e;
+  border-color: var(--color-danger);
   box-shadow: 0 0 15px rgba(244, 63, 94, 0.2);
 }
 
@@ -477,7 +477,7 @@
 .input-prefix-box input {
   background: transparent;
   border: none;
-  color: #10b981;
+  color: var(--color-success);
   font-family: var(--font-mono);
   font-weight: 700;
   font-size: 1rem;
@@ -512,7 +512,7 @@
 .quick-btn:hover {
   background: rgba(240, 185, 11, 0.15);
   border-color: rgba(240, 185, 11, 0.4);
-  color: #F0B90B;
+  color: var(--accent-amber);
 }
 
 /* Test Result Box */
@@ -537,11 +537,11 @@
   gap: 0.5rem;
   font-weight: 700;
   font-size: 0.875rem;
-  color: #10b981;
+  color: var(--color-success);
 }
 
 .test-result-box.error .test-result-title {
-  color: #f43f5e;
+  color: var(--color-danger);
 }
 
 .test-balances-grid {
@@ -588,13 +588,13 @@
 
 .notice-content h4 {
   font-size: 0.825rem;
-  color: #fde68a;
+  color: var(--color-amber-soft);
   margin-bottom: 0.2rem;
 }
 
 .notice-content p {
   font-size: 0.75rem;
-  color: #cbd5e1;
+  color: var(--color-slate-light);
   line-height: 1.4;
 }
 
@@ -602,7 +602,7 @@
   background: rgba(0, 0, 0, 0.3);
   padding: 0.1rem 0.35rem;
   border-radius: 4px;
-  color: #F0B90B;
+  color: var(--accent-amber);
   font-family: var(--font-mono);
 }
 
@@ -618,7 +618,7 @@
 }
 
 .btn-binance-primary {
-  background: #F0B90B;
+  background: var(--accent-amber);
   color: #000;
   font-weight: 700;
   border: none;

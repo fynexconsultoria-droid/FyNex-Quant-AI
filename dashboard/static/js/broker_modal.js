@@ -3,8 +3,9 @@
  * Integra com GET /api/broker/config, POST /api/broker/test e POST /api/broker/save.
  */
 
+import { apiGet, apiPost } from "./api.js";
 import { fetchBinanceBalanceAuto, fetchBinanceHealth } from "./terminal.js";
-import { csrfHeaders, escapeHtml, showToast } from "./utils.js";
+import { escapeHtml, showToast } from "./utils.js";
 
 let _isDemoSelected = true;
 
@@ -119,9 +120,7 @@ function renderTestResult(res) {
 
 export async function loadBrokerConfig() {
   try {
-    const res = await fetch("/api/broker/config");
-    if (!res.ok) return null;
-    const cfg = await res.json();
+    const cfg = await apiGet("/api/broker/config");
 
     const loginInp = document.getElementById("brokerLoginInput");
     const pwdInp = document.getElementById("brokerPasswordInput");
@@ -197,12 +196,7 @@ async function handleTestConnection() {
       server: p.server || null,
       terminal_path: p.terminal_path || null,
     };
-    const res = await fetch("/api/broker/test", {
-      method: "POST",
-      headers: csrfHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify(body),
-    });
-    const data = await res.json();
+    const data = await apiPost("/api/broker/test", body, 25000);
     renderTestResult(data);
     if (data.success && data.connected) {
       showToast("✅ Conexão com MetaTrader 5 validada!", "success");
@@ -210,7 +204,8 @@ async function handleTestConnection() {
       showToast(data.message || "Falha ao conectar no MT5.", "error");
     }
   } catch (err) {
-    showToast(`Erro ao testar conexão MT5: ${err}`, "error");
+    if (err?.payload) renderTestResult(err.payload);
+    showToast(err?.payload?.message || err?.message || `Erro ao testar conexão MT5: ${err}`, "error");
   } finally {
     if (btn) {
       btn.disabled = false;
@@ -227,17 +222,7 @@ async function handleSaveConfig() {
   }
   try {
     const payload = collectPayload();
-    const res = await fetch("/api/broker/save", {
-      method: "POST",
-      headers: csrfHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      const detail = data?.detail || "Não foi possível salvar as credenciais MT5.";
-      showToast(`Erro: ${detail}`, "error");
-      return;
-    }
+    const data = await apiPost("/api/broker/save", payload, 25000);
 
     if (data.test_result) {
       renderTestResult(data.test_result);

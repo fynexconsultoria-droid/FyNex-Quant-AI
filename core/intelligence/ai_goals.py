@@ -16,12 +16,10 @@ from __future__ import annotations
 
 import math
 import os
-import sqlite3
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-from core.infra.sqlite import SCHEMA_REGISTRY, ensure_wal_mode, sqlite_connection
+from core.infra.sqlite import SQLiteStoreBase, ensure_wal_mode, sqlite_connection
 from core.infra.utils import utc_now_str
 from core.logging_setup import DEFAULT_DB_PATH, DEFAULT_MODELS_DIR
 
@@ -190,23 +188,14 @@ def _rank_for_xp(xp: int) -> Tuple[int, str, int]:
     return level, title, xp_next
 
 
-class AIGoalsStore:
+class AIGoalsStore(SQLiteStoreBase):
     """Persistência e avaliação de metas progressivas, XP infinito e marcos da IA."""
 
-    def __init__(self, db_path: str = DEFAULT_DB_PATH, models_dir: str = DEFAULT_MODELS_DIR):
-        self.db_path = db_path
-        self.models_dir = models_dir
-        SCHEMA_REGISTRY.ensure_initialized("ai_goals", self.db_path, self._init_tables)
+    _schema_name = "ai_goals"
 
-    @contextmanager
-    def _connect(self, *, write_immediate: bool = False) -> Iterator[sqlite3.Connection]:
-        with sqlite_connection(
-            self.db_path,
-            timeout=15.0,
-            configure_pragmas=False,
-            write_immediate=write_immediate,
-        ) as conn:
-            yield conn
+    def __init__(self, db_path: str = DEFAULT_DB_PATH, models_dir: str = DEFAULT_MODELS_DIR):
+        self.models_dir = models_dir
+        super().__init__(db_path)
 
     def _init_tables(self) -> None:
         ensure_wal_mode(self.db_path)

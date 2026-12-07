@@ -8,13 +8,11 @@ no formato da xStation 5, reutilizando `core.notifications.telegram` e `core.inf
 from __future__ import annotations
 
 import logging
-import sqlite3
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, List, Optional
 
 from core.infra.env_store import scrub_secrets
-from core.infra.sqlite import SCHEMA_REGISTRY, ensure_wal_mode, sqlite_connection
+from core.infra.sqlite import SQLiteStoreBase, ensure_wal_mode
 from core.notifications.telegram import (
     DEFAULT_ENV_PATH as _DEFAULT_ENV_PATH,
     get_telegram_config,
@@ -93,22 +91,10 @@ def format_copilot_copy_text(sig: Dict[str, Any]) -> str:
     )
 
 
-class XTBCopilotStore:
+class XTBCopilotStore(SQLiteStoreBase):
     """Armazena e gerencia sinais do Copiloto XTB em SQLite (WAL)."""
 
-    def __init__(self, db_path: str):
-        self.db_path = db_path
-        SCHEMA_REGISTRY.ensure_initialized("xtb_copilot", self.db_path, self._init_tables)
-
-    @contextmanager
-    def _connect(self, *, write_immediate: bool = False) -> Iterator[sqlite3.Connection]:
-        with sqlite_connection(
-            self.db_path,
-            timeout=15.0,
-            configure_pragmas=False,
-            write_immediate=write_immediate,
-        ) as conn:
-            yield conn
+    _schema_name = "xtb_copilot"
 
     def _init_tables(self) -> None:
         ensure_wal_mode(self.db_path)

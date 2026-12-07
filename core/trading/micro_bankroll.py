@@ -16,14 +16,15 @@ import math
 from typing import Any, Dict, List, Optional, Tuple
 
 from core.database import TradingDatabase
+from core.infra.utils import to_float as _safe_float
 from core.logging_setup import DEFAULT_DB_PATH
 from core.markets.catalog import MARKET_INSTRUMENTS
 
-DEFAULT_MICRO_INITIAL_BRL = 150.0
+DEFAULT_MICRO_CAPITAL_USD = 50.0  # Depósito mínimo Exness ($50 USD)
 DEFAULT_MICRO_TARGET_MULT = 2.0
 DEFAULT_USD_BRL_RATE = 5.70
 DEFAULT_MICRO_ACCOUNT_TYPE = "cent"
-DEFAULT_MICRO_CAPITAL_USD = round(DEFAULT_MICRO_INITIAL_BRL / DEFAULT_USD_BRL_RATE, 2)
+DEFAULT_MICRO_INITIAL_BRL = round(DEFAULT_MICRO_CAPITAL_USD * DEFAULT_USD_BRL_RATE, 2)
 
 # Escada progressiva de 4 fases para dobrar o capital com sobrevivência máxima
 MICRO_STAGES: Tuple[Dict[str, Any], ...] = (
@@ -84,14 +85,6 @@ MICRO_STAGES: Tuple[Dict[str, Any], ...] = (
         "summary": "Blindagem de reta final: risco reduzido para 1,5% para cruzar os 2× sem tropeços.",
     },
 )
-
-
-def _safe_float(val: Any, default: float) -> float:
-    try:
-        f = float(val)
-        return f if math.isfinite(f) else default
-    except (TypeError, ValueError):
-        return default
 
 
 def _safe_bool(val: Any, default: bool) -> bool:

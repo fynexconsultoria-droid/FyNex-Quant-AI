@@ -64,3 +64,26 @@ def isolate_alerts_and_logs(monkeypatch, tmp_path):
                 h.close()
             except Exception:
                 pass
+
+
+@pytest.fixture
+def temp_db(tmp_path):
+    """Instancia um TradingDatabase SQLite isolado em diretório temporário."""
+    from core.database import TradingDatabase
+
+    db_path = str(tmp_path / "test_trading.db")
+    return TradingDatabase(db_path=db_path)
+
+
+@pytest.fixture
+def isolated_env_path(tmp_path):
+    """Retorna um caminho `.env` isolado para testes de configuração/broker."""
+    return str(tmp_path / ".env")
+
+
+@pytest.fixture
+def csrf_headers():
+    """Headers com o token CSRF válido do servidor FastAPI."""
+    from dashboard import security as dash_sec
+
+    return {"X-CSRF-Token": dash_sec.CSRF_TOKEN}

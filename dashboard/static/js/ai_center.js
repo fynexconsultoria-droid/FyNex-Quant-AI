@@ -3,8 +3,9 @@
  */
 
 import { fetchAccountsOverview } from "./accounts.js";
+import { apiGet, apiPost } from "./api.js";
 import { hooks, state } from "./state.js";
-import { csrfHeaders, escapeHtml, isActiveForex, setText, showToast } from "./utils.js";
+import { escapeHtml, setText, showToast } from "./utils.js";
 
 let aiTrainPollTimer = null;
 let autoTrainTargetEpochMs = 0;
@@ -105,9 +106,7 @@ export function renderAiTrainScheduleUI(sched, isRunning = false) {
 
 export async function fetchAiTrainSchedule() {
   try {
-    const res = await fetch("/api/ai/train/schedule");
-    if (!res.ok) return null;
-    const sched = await res.json();
+    const sched = await apiGet("/api/ai/train/schedule");
     renderAiTrainScheduleUI(sched, autoTrainRunningState);
     return sched;
   } catch (_) {
@@ -123,26 +122,17 @@ export async function saveAiTrainScheduleUI() {
   const symbol = state.activeSymbol || "BTC/USDT";
 
   try {
-    const res = await fetch("/api/ai/train/schedule", {
-      method: "POST",
-      headers: csrfHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({
-        enabled,
-        interval_minutes: intervalMinutes,
-        symbol,
-        timeframe,
-        candles,
-      }),
+    const data = await apiPost("/api/ai/train/schedule", {
+      enabled,
+      interval_minutes: intervalMinutes,
+      symbol,
+      timeframe,
+      candles,
     });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      showToast(data.detail || "Falha ao salvar agendamento de treino automático.", "error");
-      return;
-    }
     if (data.schedule) renderAiTrainScheduleUI(data.schedule, autoTrainRunningState);
     showToast(`⚡ ${data.message || "Agendamento de auto-treino atualizado!"}`, enabled ? "success" : "info");
   } catch (err) {
-    showToast(`Erro ao salvar agendamento de auto-treino: ${err}`, "error");
+    showToast(err?.payload?.detail || err?.message || `Erro ao salvar agendamento de auto-treino: ${err}`, "error");
   }
 }
 
@@ -166,28 +156,15 @@ export async function startAiTraining() {
       timeframe: trainTf,
       candles: String(candles),
     });
-    const res = await fetch(`/api/ai/train?${q.toString()}`, {
-      method: "POST",
-      headers: csrfHeaders(),
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const errMsg = data.detail || `Falha ao iniciar treinamento (HTTP ${res.status}).`;
-      if (stageEl) stageEl.textContent = `❌ ${errMsg}`;
-      showToast(errMsg, "error");
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = "🧠 Treinar IA Agora";
-      }
-      return;
-    }
+    const data = await apiPost(`/api/ai/train?${q.toString()}`);
     showToast(`🧠 ${data.message}`, "success");
     pollAiTrainStatus();
     if (aiTrainPollTimer) clearInterval(aiTrainPollTimer);
     aiTrainPollTimer = setInterval(pollAiTrainStatus, 2000);
   } catch (err) {
-    if (stageEl) stageEl.textContent = `❌ Erro ao iniciar treino: ${err}`;
-    showToast(`Erro ao iniciar treino: ${err}`, "error");
+    const errMsg = err?.payload?.detail || err?.message || `Erro ao iniciar treino: ${err}`;
+    if (stageEl) stageEl.textContent = `❌ ${errMsg}`;
+    showToast(errMsg, "error");
     if (btn) {
       btn.disabled = false;
       btn.textContent = "🧠 Treinar IA Agora";
@@ -197,9 +174,7 @@ export async function startAiTraining() {
 
 export async function pollAiTrainStatus() {
   try {
-    const res = await fetch("/api/ai/train/status");
-    if (!res.ok) return;
-    const st = await res.json();
+    const st = await apiGet("/api/ai/train/status");
 
     const stageEl = document.getElementById("aiTrainStage");
     const progEl = document.getElementById("aiTrainProgress");
@@ -261,9 +236,7 @@ export async function pollAiTrainStatus() {
 
 export async function fetchMacroIntelligence(forceRefresh = false) {
   try {
-    const res = await fetch(`/api/macro/live?refresh=${forceRefresh ? "true" : "false"}`);
-    if (!res.ok) return;
-    const m = await res.json();
+    const m = await apiGet(`/api/macro/live?refresh=${forceRefresh ? "true" : "false"}`);
 
     setText("macroRegimeBadge", `${m.badge || "⚖️"} ${m.regime || "MACRO NEUTRO"}`);
     setText("macroRegimeDesc", m.description || "Contexto macro atualizado.");
@@ -333,9 +306,7 @@ export async function fetchAiEvolution() {
       symbol: state.activeSymbol || "AAPL/USD",
       timeframe: state.activeTimeframe || "1h",
     });
-    const res = await fetch(`/api/ai/evolution?${q.toString()}`);
-    if (!res.ok) return;
-    const data = await res.json();
+    const data = await apiGet(`/api/ai/evolution?${q.toString()}`);
     const evo = data.evolution || {};
     const m = data.macro || {};
     const p = evo.pillars || {};
@@ -424,12 +395,8 @@ export async function fetchConnectivityHubPanel(force = false) {
           healBtn.disabled = true;
           healBtn.textContent = "⏳ Reconectando...";
           try {
-            const r = await fetch("/api/connectivity/heal", {
-              method: "POST",
-              headers: csrfHeaders(),
-            });
-            const data = await r.json().catch(() => ({}));
-            if (r.ok && data.hub) {
+            const data = await apiPost("/api/connectivity/heal", null, 30000);
+            if (data.hub) {
               showToast(`🔧 Auto-Healing concluído — Saúde Global: ${data.hub.health_score}%`, "success");
               await fetchConnectivityHubPanel(false);
             } else {
@@ -445,9 +412,7 @@ export async function fetchConnectivityHubPanel(force = false) {
       }
     }
 
-    const res = await fetch(`/api/connectivity/hub?force=${force ? "true" : "false"}`);
-    if (!res.ok) return;
-    const h = await res.json();
+    const h = await apiGet(`/api/connectivity/hub?force=${force ? "true" : "false"}`);
     const score = Number(h.health_score || 0);
     setText("connHubScoreBadge", `Saúde: ${score}% (${h.overall_ok ? "100% Estável" : `${(h.degraded_components || []).length} alerta(s)`})`);
     setText("connHubSubtitle", `Última sonda: ${h.checked_at || "--"} • Auto-heals: ${(h.stats && h.stats.auto_heals_total) || 0}`);
@@ -548,35 +513,25 @@ export async function fetchMicroBankrollPanel() {
           const mult = Number(document.getElementById("microTargetMultSelect")?.value || 2);
           const accType = document.getElementById("microAccountTypeSelect")?.value || "cent";
           const autoAdv = Boolean(document.getElementById("microAutoAdvanceCheck")?.checked ?? true);
-          const r = await fetch("/api/accounts/micro-bankroll", {
-            method: "POST",
-            headers: { "Content-Type": "application/json", ...csrfHeaders() },
-            body: JSON.stringify({
-              enabled: true,
-              initial_brl: brl,
-              target_multiplier: mult,
-              account_type: accType,
-              auto_advance_cycle: autoAdv,
-              lock_on_target: !autoAdv,
-            }),
+          await apiPost("/api/accounts/micro-bankroll", {
+            enabled: true,
+            initial_brl: brl,
+            target_multiplier: mult,
+            account_type: accType,
+            auto_advance_cycle: autoAdv,
+            lock_on_target: !autoAdv,
           });
-          if (r.ok) {
-            showToast(`Plano Micro-Caixa atualizado: R$ ${brl.toFixed(0)} → R$ ${(brl * mult).toFixed(0)} (${accType.toUpperCase()} • ${autoAdv ? "Rollover Infinito" : "Trava Manual"})`, "success");
-            await fetchMicroBankrollPanel();
-          } else {
-            showToast("Erro ao salvar plano Micro-Caixa.", "error");
-          }
-        } catch (_) {
-          showToast("Falha de comunicação ao salvar Micro-Caixa.", "error");
+          showToast(`Plano Micro-Caixa atualizado: R$ ${brl.toFixed(0)} → R$ ${(brl * mult).toFixed(0)} (${accType.toUpperCase()} • ${autoAdv ? "Rollover Infinito" : "Trava Manual"})`, "success");
+          await fetchMicroBankrollPanel();
+        } catch (err) {
+          showToast(err?.payload?.detail || "Falha de comunicação ao salvar Micro-Caixa.", "error");
         } finally {
           saveBtn.disabled = false;
         }
       });
     }
 
-    const res = await fetch("/api/accounts/micro-bankroll");
-    if (!res.ok) return;
-    const p = await res.json();
+    const p = await apiGet("/api/accounts/micro-bankroll");
     const st = p.stage || {};
     const cfg = p.config || {};
 
@@ -631,19 +586,15 @@ export async function fetchAiGoalsPanel() {
       btn.addEventListener("click", async () => {
         btn.disabled = true;
         try {
-          const r = await fetch("/api/ai/train/evolution-phase", {
-            method: "POST",
-            headers: csrfHeaders(),
-          });
-          const data = await r.json().catch(() => ({}));
-          if (r.ok && data.status === "started") {
+          const data = await apiPost("/api/ai/train/evolution-phase");
+          if (data.status === "started") {
             showToast(data.message || "Próxima fase de evolução iniciada!", "success");
             pollAiTrainStatus();
           } else {
             showToast(data.message || data.detail || "Não foi possível iniciar a fase.", "warning");
           }
-        } catch (_) {
-          showToast("Erro ao disparar fase de evolução.", "error");
+        } catch (err) {
+          showToast(err?.payload?.detail || err?.message || "Erro ao disparar fase de evolução.", "error");
         } finally {
           btn.disabled = false;
         }
@@ -662,23 +613,22 @@ export async function fetchAiGoalsPanel() {
           const code = "custom_" + title.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32);
           addGoalBtn.disabled = true;
           try {
-            const r = await fetch("/api/ai/goals/custom", {
-              method: "POST",
-              headers: { "Content-Type": "application/json", ...csrfHeaders() },
-              body: JSON.stringify({ code, title, target_value: targetVal, unit, step_mult: 1.5, xp_reward: 350 }),
+            await apiPost("/api/ai/goals/custom", {
+              code,
+              title,
+              target_value: targetVal,
+              unit,
+              step_mult: 1.5,
+              xp_reward: 350,
             });
-            if (r.ok) {
-              showToast(`Nova meta criada: ${title} (${targetVal} ${unit}) — sobe automaticamente ao bater!`, "success");
-              const tIn = document.getElementById("newGoalTitleInput");
-              const vIn = document.getElementById("newGoalTargetInput");
-              if (tIn) tIn.value = "";
-              if (vIn) vIn.value = "";
-              await fetchAiGoalsPanel();
-            } else {
-              showToast("Não foi possível criar a meta.", "error");
-            }
-          } catch (_) {
-            showToast("Erro ao salvar nova meta.", "error");
+            showToast(`Nova meta criada: ${title} (${targetVal} ${unit}) — sobe automaticamente ao bater!`, "success");
+            const tIn = document.getElementById("newGoalTitleInput");
+            const vIn = document.getElementById("newGoalTargetInput");
+            if (tIn) tIn.value = "";
+            if (vIn) vIn.value = "";
+            await fetchAiGoalsPanel();
+          } catch (err) {
+            showToast(err?.payload?.detail || "Erro ao salvar nova meta.", "error");
           } finally {
             addGoalBtn.disabled = false;
           }
@@ -686,9 +636,7 @@ export async function fetchAiGoalsPanel() {
       }
     }
 
-    const res = await fetch("/api/ai/goals");
-    if (!res.ok) return;
-    const data = await res.json();
+    const data = await apiGet("/api/ai/goals");
     const gs = data.goals_state || {};
     const post = data.posture || {};
     const reg = post.regime || {};
@@ -740,9 +688,7 @@ export async function fetchAiErrorLessons() {
     const sym = state.activeSymbol || "AAPL/USD";
     const tf = state.activeTimeframe || "4h";
     const q = new URLSearchParams({ symbol: sym, timeframe: tf, limit: "8" });
-    const res = await fetch(`/api/ai/error-lessons?${q.toString()}`);
-    if (!res.ok) return;
-    const rep = await res.json();
+    const rep = await apiGet(`/api/ai/error-lessons?${q.toString()}`);
 
     const countEl = document.getElementById("errLearnCountBadge");
     const rulesEl = document.getElementById("errLearnRulesBadge");

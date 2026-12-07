@@ -5,29 +5,21 @@ Persistência SQLite de Contexto Macro e Histórico de Aprendizado (FyNex Quant 
 
 from __future__ import annotations
 
-import sqlite3
-from contextlib import contextmanager
-from typing import Any, Dict, Iterator, List
+from typing import Any, Dict, List
 
-from core.infra.sqlite import SCHEMA_REGISTRY, ensure_wal_mode, sqlite_connection
+from core.infra.sqlite import SQLiteStoreBase, ensure_wal_mode
 from core.infra.utils import utc_now_str
 
 
-class MacroLearningStore:
+class MacroLearningStore(SQLiteStoreBase):
     """
     Salva continuamente no SQLite:
     - `macro_context_snapshots`: contexto macro + notícias de cada candle fechado
     - `learning_history`: cada ciclo de treinamento/retreino da IA para evolução contínua
     """
 
-    def __init__(self, db_path: str):
-        self.db_path = db_path
-        SCHEMA_REGISTRY.ensure_initialized("macro_learning", self.db_path, self._init_tables)
-
-    @contextmanager
-    def _connect(self, *, write_immediate: bool = False) -> Iterator[sqlite3.Connection]:
-        with sqlite_connection(self.db_path, timeout=15.0, write_immediate=write_immediate) as conn:
-            yield conn
+    _schema_name = "macro_learning"
+    _configure_pragmas = True
 
     def _init_tables(self) -> None:
         ensure_wal_mode(self.db_path, timeout=15.0)

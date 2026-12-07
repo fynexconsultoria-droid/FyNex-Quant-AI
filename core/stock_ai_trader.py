@@ -28,9 +28,10 @@ from ta.trend import EMAIndicator
 
 import alerts
 from core import forex_market, xtb_copilot
+from core._scanner_common import ScannerTraderMixin
 from core.database import TradingDatabase
 from core.forex_ai_trader import _us_eastern_dt
-from core.infra.utils import finite_float as _safe_float, parse_utc_str
+from core.infra.utils import finite_float as _safe_float
 from core.intelligence.intermarket import evaluate_intermarket_and_policy
 from core.logging_setup import DEFAULT_MODELS_DIR
 from core.ml import (
@@ -436,7 +437,7 @@ def evaluate_stock_opportunity(
     }
 
 
-class StockAITrader:
+class StockAITrader(ScannerTraderMixin):
     """
     Scanner e operador autônomo de Ações EUA (CFDs Exness) em modo híbrido Swing (1d) + Intraday (1h).
     Executa na mesa simulada (`XTBDeskStore`) e envia sinais no Copiloto (`XTBCopilotStore`).
@@ -480,61 +481,7 @@ class StockAITrader:
 
     def _get_symbol_ml_model(self, symbol: str, timeframe: str) -> Tuple[Optional[Any], Optional[List[str]]]:
         """Carrega (com cache + hot-reload por versão) o modelo ML treinado para a ação e timeframe."""
-        try:
-            meta = self.model_storage.load_metadata(symbol, timeframe)
-            if not meta:
-                return None, None
-            val = meta.get("validation") if isinstance(meta.get("validation"), dict) else None
-            if val:
-                buy_sig = int(val.get("buy_signals", 0) or 0)
-                sim_pnl = float(val.get("sim_pnl_pct", 0.0) or 0.0)
-                pf = float(val.get("profit_factor", 0.0) or 0.0)
-                if buy_sig >= 10 and sim_pnl < -5.0 and pf < 0.90:
-                    return None, None
-            disk_ver = int(meta.get("version", 0) or 0)
-            cache_key = (symbol, timeframe)
-            with self._ml_cache_lock:
-                cached = self._ml_cache.get(cache_key)
-                if cached and cached[0] == disk_ver:
-                    return cached[1], cached[2]
-            loaded = self.model_storage.load_latest_model(symbol, timeframe)
-            if not loaded:
-                return None, None
-            mdl, ver, _acc, fcols = loaded
-            if len(list(getattr(mdl, "classes_", []))) < 2:
-                return None, None
-            with self._ml_cache_lock:
-                self._ml_cache[cache_key] = (int(ver), mdl, list(fcols))
-            return mdl, list(fcols)
-        except Exception:
-            return None, None
-
-    def _is_symbol_in_sl_cooldown(self, symbol: str, recent_trades: List[Dict[str, Any]], now_dt: datetime) -> bool:
-        if self.sl_cooldown_hours <= 0:
-            return False
-        sym_u = symbol.upper()
-        for tr in recent_trades:
-            if str(tr.get("symbol", "")).upper() != sym_u:
-                continue
-            reason = str(tr.get("reason", "")).upper()
-            pnl = _safe_float(tr.get("pnl_usd"), 0.0) or 0.0
-            if "STOP" in reason or pnl < 0:
-                closed_dt = parse_utc_str(str(tr.get("closed_at") or ""))
-                if closed_dt is not None:
-                    elapsed_h = (now_dt - closed_dt).total_seconds() / 3600.0
-                    if elapsed_h < self.sl_cooldown_hours:
-                        return True
-            break
-        return False
-
-    def _candles_to_df(self, candles: List[Dict[str, Any]]) -> pd.DataFrame:
-        if not candles or len(candles) < 35:
-            return pd.DataFrame()
-        df = pd.DataFrame(candles)
-        if "time" in df.columns:
-            df = df.rename(columns={"time": "timestamp"})
-            df["timestamp"] = pd.to_datetime(df["timestamp"], unit="s")
-        return df
+        return self._load_cached_ml_model(symbol, timeframe, cache_key=(symbol, timeframe))
 
     def run_cycle(
         self,

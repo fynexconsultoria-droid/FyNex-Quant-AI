@@ -254,11 +254,16 @@ def test_c09_and_a09_promote_to_live_blocks_losing_model_and_preserves_zero_prec
 
 
 def test_c10_parar_ia_bat_imports_from_logging_setup():
+    import inspect
+    from core import process as proc_mod
+
     bat_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "parar_ia.bat")
     content = open(bat_path, "r", encoding="utf-8").read()
-    assert "from core.logging_setup import get_account_pid_path, get_account_stop_path" in content
+    assert "-m core.process stop" in content
     assert "from core.process import get_account_pid_path" not in content
     assert "if errorlevel 1" in content
+    src = inspect.getsource(proc_mod.stop_all_running_bots)
+    assert "from core.logging_setup import get_account_pid_path, get_account_stop_path" in src
 
 
 def test_a07_try_open_saves_decision_snapshot_without_name_error(tmp_path):

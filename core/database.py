@@ -13,6 +13,7 @@ from typing import Dict, Iterator
 
 from core.data.candles_repo import CandlesRepoMixin
 from core.data.events_repo import EventsRepoMixin
+from core.data.expansion_repo import ExpansionRepoMixin
 from core.data.predictions_repo import PredictionsRepoMixin
 from core.data.schema import init_trading_database_schema
 from core.data.state_repo import StateAndSettingsMixin
@@ -56,6 +57,7 @@ class TradingDatabase(
     StateAndSettingsMixin,
     CandlesRepoMixin,
     EventsRepoMixin,
+    ExpansionRepoMixin,
     PredictionsRepoMixin,
     TradesRepoMixin,
 ):

@@ -122,7 +122,7 @@
 
 .finance-roi-badge.pos {
   background: rgba(16, 185, 129, 0.18);
-  color: #34d399;
+  color: var(--color-success-light);
   border: 1px solid rgba(16, 185, 129, 0.35);
 }
 
@@ -134,7 +134,7 @@
 
 .finance-roi-badge.neutral {
   background: rgba(148, 163, 184, 0.14);
-  color: #cbd5e1;
+  color: var(--color-slate-light);
   border: 1px solid rgba(148, 163, 184, 0.25);
 }
 
@@ -176,7 +176,7 @@
 .finance-margin-bar-fill {
   height: 100%;
   border-radius: 999px;
-  background: linear-gradient(90deg, #10b981, #00f2fe);
+  background: linear-gradient(90deg, var(--color-success), #00f2fe);
   transition: width 0.35s ease;
 }
 
@@ -246,7 +246,7 @@
 
 .fin-split-win {
   height: 100%;
-  background: linear-gradient(90deg, #10b981, #34d399);
+  background: linear-gradient(90deg, var(--color-success), var(--color-success-light));
   transition: width 0.35s ease;
 }
 
@@ -506,11 +506,11 @@
 }
 
 .fin-asset-fill.pos {
-  background: linear-gradient(90deg, #059669, #34d399);
+  background: linear-gradient(90deg, #059669, var(--color-success-light));
 }
 
 .fin-asset-fill.neg {
-  background: linear-gradient(90deg, #e11d48, #fb7185);
+  background: linear-gradient(90deg, var(--color-danger-dark), #fb7185);
 }
 
 .fin-asset-pnl {
@@ -641,7 +641,7 @@
 
 .fin-source-tag.xtb {
   background: rgba(56, 189, 248, 0.15);
-  color: #38bdf8;
+  color: var(--color-sky);
   border: 1px solid rgba(56, 189, 248, 0.32);
 }
 
@@ -658,12 +658,12 @@
   padding: 0.14rem 0.46rem;
   border-radius: 6px;
   background: rgba(148, 163, 184, 0.14);
-  color: #cbd5e1;
+  color: var(--color-slate-light);
 }
 
 .fin-reason-tag.tp {
   background: rgba(16, 185, 129, 0.16);
-  color: #34d399;
+  color: var(--color-success-light);
 }
 
 .fin-reason-tag.sl {

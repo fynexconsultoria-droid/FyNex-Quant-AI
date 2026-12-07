@@ -5,14 +5,14 @@
 /* Temas Dinâmicos por Conta */
 body[data-account="demo"] {
   --account-primary: #00f2fe;
-  --account-secondary: #38bdf8;
+  --account-secondary: var(--color-sky);
   --account-bg-soft: rgba(0, 242, 254, 0.1);
   --account-border: rgba(0, 242, 254, 0.34);
   --account-glow: 0 0 22px rgba(0, 242, 254, 0.22);
 }
 
 body[data-account="live"] {
-  --account-primary: #10b981;
+  --account-primary: var(--color-success);
   --account-secondary: #f59e0b;
   --account-bg-soft: rgba(16, 185, 129, 0.12);
   --account-border: rgba(245, 158, 11, 0.45);
@@ -137,8 +137,8 @@ body[data-account="live"] .sidebar {
 }
 
 .acc-mini-dot.online.live {
-  background: #10b981;
-  box-shadow: 0 0 8px #10b981;
+  background: var(--color-success);
+  box-shadow: 0 0 8px var(--color-success);
 }
 
 .parallel-bots-strip {
@@ -204,13 +204,13 @@ body[data-account="live"] .account-context-banner {
 
 .acc-banner-pill.demo {
   background: rgba(0, 242, 254, 0.18);
-  color: #38bdf8;
+  color: var(--color-sky);
   border: 1px solid rgba(0, 242, 254, 0.45);
 }
 
 .acc-banner-pill.live {
   background: linear-gradient(135deg, rgba(16, 185, 129, 0.28), rgba(245, 158, 11, 0.22));
-  color: #fde68a;
+  color: var(--color-amber-soft);
   border: 1px solid rgba(245, 158, 11, 0.58);
 }
 
@@ -276,7 +276,7 @@ body[data-account="live"] .account-context-banner {
   font-weight: 800;
   background: rgba(244, 63, 94, 0.18);
   border: 1px solid rgba(244, 63, 94, 0.55);
-  color: #fda4af;
+  color: var(--color-danger-soft);
   cursor: pointer;
 }
 
@@ -310,7 +310,7 @@ body[data-account="live"] .account-context-banner {
   border-radius: 6px;
   border: 1px solid rgba(244, 63, 94, 0.45);
   background: rgba(244, 63, 94, 0.16);
-  color: #fda4af;
+  color: var(--color-danger-soft);
   font-size: 0.72rem;
   font-weight: 700;
   cursor: pointer;
@@ -321,7 +321,7 @@ body[data-account="live"] .account-context-banner {
 }
 
 .btn-acc-live {
-  background: linear-gradient(135deg, #10b981, #059669);
+  background: linear-gradient(135deg, var(--color-success), #059669);
   color: #ffffff;
   border: 1px solid rgba(16, 185, 129, 0.6);
   font-weight: 700;
@@ -447,7 +447,7 @@ body[data-account="live"] .account-context-banner {
 .gov-toggle-row input[type="checkbox"] {
   width: 16px;
   height: 16px;
-  accent-color: #10b981;
+  accent-color: var(--color-success);
   cursor: pointer;
 }
 
@@ -513,7 +513,7 @@ body[data-account="live"] .account-context-banner {
   border-radius: var(--radius-sm);
   background: rgba(245, 158, 11, 0.12);
   border: 1px solid rgba(245, 158, 11, 0.36);
-  color: #fde68a;
+  color: var(--color-amber-soft);
   font-size: 0.73rem;
   line-height: 1.35;
 }

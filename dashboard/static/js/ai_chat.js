@@ -2,8 +2,9 @@
  * Drawer Flutuante do Chat Quantitativo da IA (Evolução & Resultados 24h / 7d / 30d)
  */
 
+import { apiGet, apiPost } from "./api.js";
 import { state } from "./state.js";
-import { csrfHeaders, escapeHtml, fmtSignedUsd, isActiveForex } from "./utils.js";
+import { escapeHtml, fmtSignedUsd, isActiveForex } from "./utils.js";
 
 let aiChatInitialized = false;
 let aiChatDrawerOpen = false;
@@ -64,20 +65,16 @@ export async function sendAiChatMessage(presetText = null, silentUserBubble = fa
 
   try {
     const sym = isActiveForex() ? "BTC/USDT" : state.activeSymbol;
-    const res = await fetch("/api/ai/chat", {
-      method: "POST",
-      headers: csrfHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ message: text, symbol: sym, timeframe: state.activeTimeframe }),
+    const data = await apiPost("/api/ai/chat", {
+      message: text,
+      symbol: sym,
+      timeframe: state.activeTimeframe,
     });
-    const data = await res.json();
-    if (!res.ok) {
-      appendAiChatBubble("ai", `⚠️ ${data.detail || "Não foi possível consultar a IA agora."}`);
-      return;
-    }
     if (data.summary) renderAiPerformanceBoxes(data.summary);
     appendAiChatBubble("ai", data.reply || "Sem resposta.");
   } catch (err) {
-    appendAiChatBubble("ai", `⚠️ Erro ao falar com a IA: ${err}`);
+    const detail = err?.payload?.detail || err?.message || String(err);
+    appendAiChatBubble("ai", `⚠️ ${detail}`);
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -86,10 +83,10 @@ export async function sendAiChatMessage(presetText = null, silentUserBubble = fa
 export async function fetchAiPerformanceAndWelcome() {
   const sym = isActiveForex() ? "BTC/USDT" : state.activeSymbol;
   try {
-    const res = await fetch(
+    const data = await apiGet(
       `/api/ai/performance?symbol=${encodeURIComponent(sym)}&timeframe=${encodeURIComponent(state.activeTimeframe)}`
     );
-    if (res.ok) renderAiPerformanceBoxes(await res.json());
+    renderAiPerformanceBoxes(data);
   } catch (_) {
     // silencioso
   }

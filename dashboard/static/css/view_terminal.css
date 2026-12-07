@@ -195,7 +195,7 @@
 
 .pressure-buy {
   height: 100%;
-  background: linear-gradient(90deg, #059669, #10b981);
+  background: linear-gradient(90deg, #059669, var(--color-success));
   transition: width 0.4s ease;
 }
 
@@ -386,7 +386,7 @@
   padding: 0.12rem 0.45rem;
   border-radius: var(--radius-sm);
   background: rgba(16, 185, 129, 0.16);
-  color: #34d399;
+  color: var(--color-success-light);
   border: 1px solid rgba(16, 185, 129, 0.35);
 }
 
@@ -457,13 +457,13 @@
 
 .asset-category-pill.crypto {
   background: rgba(240, 185, 11, 0.15);
-  color: #F0B90B;
+  color: var(--accent-amber);
   border: 1px solid rgba(240, 185, 11, 0.3);
 }
 
 .asset-category-pill.forex {
   background: rgba(56, 189, 248, 0.15);
-  color: #38bdf8;
+  color: var(--color-sky);
   border: 1px solid rgba(56, 189, 248, 0.35);
 }
 
@@ -680,13 +680,13 @@
 }
 
 .xtb-btn.sell {
-  background: linear-gradient(145deg, #e11d48, #9f1239);
+  background: linear-gradient(145deg, var(--color-danger-dark), #9f1239);
   border-color: rgba(251, 113, 133, 0.45);
   box-shadow: 0 6px 18px rgba(225, 29, 72, 0.28);
 }
 
 .xtb-btn.buy {
-  background: linear-gradient(145deg, #10b981, #047857);
+  background: linear-gradient(145deg, var(--color-success), #047857);
   border-color: rgba(52, 211, 153, 0.45);
   box-shadow: 0 6px 18px rgba(16, 185, 129, 0.28);
 }
@@ -858,7 +858,7 @@
 .btn-close-pos {
   background: rgba(244, 63, 94, 0.16);
   border: 1px solid rgba(244, 63, 94, 0.4);
-  color: #fda4af;
+  color: var(--color-danger-soft);
   border-radius: 6px;
   padding: 0.25rem 0.55rem;
   font-size: 0.72rem;
@@ -867,7 +867,7 @@
 }
 
 .btn-close-pos:hover {
-  background: #e11d48;
+  background: var(--color-danger-dark);
   color: #fff;
 }
 

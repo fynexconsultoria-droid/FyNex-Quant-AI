@@ -8,10 +8,8 @@ de travas/penalidades adaptativas para o `entry_guard` e Dashboard.
 from __future__ import annotations
 
 import json
-import sqlite3
-from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Dict, List, Optional
 
 from core.error_learning.detectors import (
     CAUSE_CATALOG,
@@ -24,26 +22,15 @@ from core.error_learning.profile import (
     evaluate_setup_against_profile,
     format_error_learning_report,
 )
-from core.infra.sqlite import SCHEMA_REGISTRY, ensure_wal_mode, sqlite_connection, table_exists
+from core.infra.sqlite import SQLiteStoreBase, ensure_wal_mode, table_exists
 from core.infra.utils import utc_now_str
 
 
-class ErrorLearningStore:
+class ErrorLearningStore(SQLiteStoreBase):
     """Persistência SQLite e motor de consulta/aprendizado a partir de erros reais."""
 
-    def __init__(self, db_path: str):
-        self.db_path = db_path
-        SCHEMA_REGISTRY.ensure_initialized("error_learning", self.db_path, self._init_tables)
-
-    @contextmanager
-    def _connect(self, write_immediate: bool = False) -> Iterator[sqlite3.Connection]:
-        with sqlite_connection(
-            self.db_path,
-            timeout=15.0,
-            configure_pragmas=True,
-            write_immediate=write_immediate,
-        ) as conn:
-            yield conn
+    _schema_name = "error_learning"
+    _configure_pragmas = True
 
     def _init_tables(self) -> None:
         ensure_wal_mode(self.db_path)

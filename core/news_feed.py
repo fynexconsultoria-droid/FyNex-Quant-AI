@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import html
 import logging
+import os
 import re
 import urllib.parse
 import urllib.request
@@ -259,6 +260,30 @@ def fetch_live_news(
             updated_at_str = datetime.now(timezone.utc).strftime("%H:%M:%S UTC")
             _NEWS_CACHE.set("feed", (updated_at_str, deduped))
             all_items = deduped
+            # Persiste histórico de sentimento em news_sentiment (Fase 1 / Auditoria P1-4)
+            if not os.environ.get("PYTEST_CURRENT_TEST"):
+                try:
+                    from core.database import TradingDatabase
+
+                    db_news = TradingDatabase()
+                    batch = []
+                    for it in deduped[:60]:
+                        sent_label = str(it.get("sentiment") or "neutral").lower()
+                        sent_score = 1.0 if sent_label in ("bullish", "alta", "positive") else (-1.0 if sent_label in ("bearish", "baixa", "negative") else 0.0)
+                        batch.append({
+                            "published_at": str(it.get("published") or updated_at_str),
+                            "published_ts_ms": int(float(it.get("timestamp") or 0) * 1000),
+                            "source": str(it.get("source") or "rss"),
+                            "title": str(it.get("title") or ""),
+                            "category": str(it.get("category") or "macro"),
+                            "symbol": "GLOBAL",
+                            "sentiment_score": sent_score,
+                            "sentiment_label": sent_label,
+                            "url": str(it.get("link") or ""),
+                        })
+                    db_news.save_news_sentiment_batch(batch)
+                except Exception:
+                    pass
         else:
             all_items = cached_items
             updated_at_str = cached_updated_str or datetime.now(timezone.utc).strftime("%H:%M:%S UTC")
