@@ -115,36 +115,48 @@ class MicroBankrollManager:
     dimensionamento de risco e compatibilidade de ativos para Micro-Caixa (ex.: R$ 200 → R$ 400).
     """
 
-    def __init__(self, db_path: str = DEFAULT_DB_PATH):
+    def __init__(self, db_path: str = DEFAULT_DB_PATH, account: str = "live"):
         self.db_path = db_path
+        self.account = "demo" if str(account or "live").strip().lower() in ("demo", "paper", "testnet") else "live"
+        self._prefix = "micro_demo_" if self.account == "demo" else "micro_"
         self.db = TradingDatabase(db_path=db_path)
 
+    def _k(self, suffix: str) -> str:
+        return f"{self._prefix}{suffix}"
+
+    def has_persisted_config(self) -> bool:
+        try:
+            return self.db.get_account_setting(self._k("initial_brl"), "") != ""
+        except Exception:
+            return False
+
     def get_config(self) -> Dict[str, Any]:
-        enabled = _safe_bool(self.db.get_account_setting("micro_bankroll_enabled", "1"), True)
-        initial_brl = max(50.0, _safe_float(self.db.get_account_setting("micro_initial_brl", str(DEFAULT_MICRO_INITIAL_BRL)), DEFAULT_MICRO_INITIAL_BRL))
-        origin_brl = max(50.0, _safe_float(self.db.get_account_setting("micro_origin_brl", str(initial_brl)), initial_brl))
-        target_mult = max(1.2, min(10.0, _safe_float(self.db.get_account_setting("micro_target_mult", str(DEFAULT_MICRO_TARGET_MULT)), DEFAULT_MICRO_TARGET_MULT)))
-        saved_rate = _safe_float(self.db.get_account_setting("micro_usd_brl", str(DEFAULT_USD_BRL_RATE)), DEFAULT_USD_BRL_RATE)
+        enabled = _safe_bool(self.db.get_account_setting(self._k("bankroll_enabled"), "1"), True)
+        initial_brl = max(50.0, _safe_float(self.db.get_account_setting(self._k("initial_brl"), str(DEFAULT_MICRO_INITIAL_BRL)), DEFAULT_MICRO_INITIAL_BRL))
+        origin_brl = max(50.0, _safe_float(self.db.get_account_setting(self._k("origin_brl"), str(initial_brl)), initial_brl))
+        target_mult = max(1.2, min(10.0, _safe_float(self.db.get_account_setting(self._k("target_mult"), str(DEFAULT_MICRO_TARGET_MULT)), DEFAULT_MICRO_TARGET_MULT)))
+        saved_rate = _safe_float(self.db.get_account_setting(self._k("usd_brl"), str(DEFAULT_USD_BRL_RATE)), DEFAULT_USD_BRL_RATE)
         usd_brl = _live_usd_brl_rate(fallback=saved_rate)
-        acc_type = (self.db.get_account_setting("micro_account_type", DEFAULT_MICRO_ACCOUNT_TYPE) or DEFAULT_MICRO_ACCOUNT_TYPE).strip().lower()
+        acc_type = (self.db.get_account_setting(self._k("account_type"), DEFAULT_MICRO_ACCOUNT_TYPE) or DEFAULT_MICRO_ACCOUNT_TYPE).strip().lower()
         if acc_type not in ("standard", "cent"):
             acc_type = DEFAULT_MICRO_ACCOUNT_TYPE
-        auto_advance = _safe_bool(self.db.get_account_setting("micro_auto_advance_cycle", "1"), True)
-        lock_on_target = _safe_bool(self.db.get_account_setting("micro_lock_on_target", "0"), False)
-        max_single_risk_cap = max(2.0, min(10.0, _safe_float(self.db.get_account_setting("micro_max_single_risk_pct", "5.5"), 5.5)))
-        cycles_done = max(0, int(_safe_float(self.db.get_account_setting("micro_cycles_completed", "0"), 0)))
+        auto_advance = _safe_bool(self.db.get_account_setting(self._k("auto_advance_cycle"), "1"), True)
+        lock_on_target = _safe_bool(self.db.get_account_setting(self._k("lock_on_target"), "0"), False)
+        max_single_risk_cap = max(2.0, min(10.0, _safe_float(self.db.get_account_setting(self._k("max_single_risk_pct"), "5.5"), 5.5)))
+        cycles_done = max(0, int(_safe_float(self.db.get_account_setting(self._k("cycles_completed"), "0"), 0)))
         initial_usd = round(initial_brl / usd_brl, 2)
         target_brl = round(initial_brl * target_mult, 2)
         target_usd = round(initial_usd * target_mult, 2)
         high_water_usd = max(
             initial_usd,
-            _safe_float(self.db.get_account_setting("micro_high_water_usd", str(initial_usd)), initial_usd),
+            _safe_float(self.db.get_account_setting(self._k("high_water_usd"), str(initial_usd)), initial_usd),
         )
         ratchet_floor_usd = max(
             0.0,
-            _safe_float(self.db.get_account_setting("micro_ratchet_floor_usd", "0.0"), 0.0),
+            _safe_float(self.db.get_account_setting(self._k("ratchet_floor_usd"), "0.0"), 0.0),
         )
         return {
+            "account": self.account,
             "enabled": enabled,
             "origin_brl": round(origin_brl, 2),
             "initial_brl": round(initial_brl, 2),
@@ -187,20 +199,20 @@ class MicroBankrollManager:
         if lock_on_target is True and auto_advance_cycle is None:
             new_auto = False
 
-        self.db.set_account_setting("micro_bankroll_enabled", "1" if new_en else "0")
-        self.db.set_account_setting("micro_initial_brl", f"{new_brl:.2f}")
+        self.db.set_account_setting(self._k("bankroll_enabled"), "1" if new_en else "0")
+        self.db.set_account_setting(self._k("initial_brl"), f"{new_brl:.2f}")
         if initial_brl is not None and cfg["cycles_completed"] == 0:
-            self.db.set_account_setting("micro_origin_brl", f"{new_brl:.2f}")
-        self.db.set_account_setting("micro_target_mult", f"{new_mult:.2f}")
-        self.db.set_account_setting("micro_usd_brl", f"{new_rate:.4f}")
-        self.db.set_account_setting("micro_account_type", new_type)
-        self.db.set_account_setting("micro_lock_on_target", "1" if new_lock else "0")
-        self.db.set_account_setting("micro_auto_advance_cycle", "1" if new_auto else "0")
+            self.db.set_account_setting(self._k("origin_brl"), f"{new_brl:.2f}")
+        self.db.set_account_setting(self._k("target_mult"), f"{new_mult:.2f}")
+        self.db.set_account_setting(self._k("usd_brl"), f"{new_rate:.4f}")
+        self.db.set_account_setting(self._k("account_type"), new_type)
+        self.db.set_account_setting(self._k("lock_on_target"), "1" if new_lock else "0")
+        self.db.set_account_setting(self._k("auto_advance_cycle"), "1" if new_auto else "0")
         if reset_cycle:
-            self.db.set_account_setting("micro_origin_brl", f"{new_brl:.2f}")
-            self.db.set_account_setting("micro_cycles_completed", "0")
-            self.db.set_account_setting("micro_ratchet_floor_usd", "0.00")
-            self.db.set_account_setting("micro_high_water_usd", f"{round(new_brl / new_rate, 2):.2f}")
+            self.db.set_account_setting(self._k("origin_brl"), f"{new_brl:.2f}")
+            self.db.set_account_setting(self._k("cycles_completed"), "0")
+            self.db.set_account_setting(self._k("ratchet_floor_usd"), "0.00")
+            self.db.set_account_setting(self._k("high_water_usd"), f"{round(new_brl / new_rate, 2):.2f}")
         return self.get_config()
 
     def _advance_to_next_cycle(self, cfg: Dict[str, Any], eq_usd: float) -> Dict[str, Any]:
@@ -216,10 +228,10 @@ class MicroBankrollManager:
         new_target_brl = round(new_base_brl * mult, 2)
         new_ratchet_usd = max(float(cfg.get("ratchet_floor_usd", 0.0)), round(eq_usd * 0.90, 2))
 
-        self.db.set_account_setting("micro_cycles_completed", str(new_cycles))
-        self.db.set_account_setting("micro_initial_brl", f"{new_base_brl:.2f}")
-        self.db.set_account_setting("micro_ratchet_floor_usd", f"{new_ratchet_usd:.2f}")
-        self.db.set_account_setting("micro_high_water_usd", f"{eq_usd:.2f}")
+        self.db.set_account_setting(self._k("cycles_completed"), str(new_cycles))
+        self.db.set_account_setting(self._k("initial_brl"), f"{new_base_brl:.2f}")
+        self.db.set_account_setting(self._k("ratchet_floor_usd"), f"{new_ratchet_usd:.2f}")
+        self.db.set_account_setting(self._k("high_water_usd"), f"{eq_usd:.2f}")
 
         try:
             from core.intelligence.ai_goals import AIGoalsStore
@@ -354,7 +366,7 @@ class MicroBankrollManager:
         hwm_usd = max(cfg["high_water_usd"], eq_usd)
         if hwm_usd > cfg["high_water_usd"] + 0.01:
             try:
-                self.db.set_account_setting("micro_high_water_usd", f"{hwm_usd:.2f}")
+                self.db.set_account_setting(self._k("high_water_usd"), f"{hwm_usd:.2f}")
             except Exception:
                 pass
 

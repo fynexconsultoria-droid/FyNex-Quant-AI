@@ -209,22 +209,34 @@ def get_micro_bankroll_plan(
     account: str = Query(default="demo", pattern="^(demo|live)$"),
 ):
     """
-    Retorna plano completo de Micro-Caixa sempre sincronizado com o saldo real disponível
-    na Exness MT5 (tanto na Conta Demo quanto na Conta Real, convertendo USC Cent automaticamente).
+    Retorna plano completo de Micro-Caixa estritamente isolado por conta (`demo` ou `live`)
+    e sempre sincronizado com o saldo real disponível na Exness MT5 daquela conta.
     """
     from core.trading.broker_equity import fetch_exness_account_equity
     from core.trading.micro_bankroll import MicroBankrollManager
 
     db_path = get_db_path()
-    mbm = MicroBankrollManager(db_path=db_path)
+    mbm = MicroBankrollManager(db_path=db_path, account=account)
     snap = fetch_exness_account_equity(account=account, db_path=db_path)
     eq_usd = snap.get("equity_usd")
-    if snap.get("is_cent_account"):
+    # Na primeira leitura da Conta Demo com saldo real Exness, inicializa a base Demo sem disparar falso rollover
+    if account == "demo" and eq_usd is not None and float(eq_usd) > 0 and not mbm.has_persisted_config():
+        rate = mbm.get_config()["usd_brl_rate"]
+        mbm.update_config(
+            enabled=True,
+            initial_brl=round(float(eq_usd) * rate, 2),
+            target_multiplier=2.0,
+            account_type="cent" if snap.get("is_cent_account") else "standard",
+            auto_advance_cycle=True,
+            reset_cycle=True,
+        )
+    elif snap.get("is_cent_account"):
         cfg = mbm.get_config()
         if cfg.get("account_type") != "cent":
             mbm.update_config(account_type="cent")
 
     plan = mbm.get_plan_status(current_equity_usd=eq_usd)
+    plan["account"] = account
     plan["broker_sync"] = {
         "account": snap.get("account", account),
         "connected": bool(snap.get("connected")),
@@ -241,11 +253,14 @@ def get_micro_bankroll_plan(
 
 
 @router.post("/api/accounts/micro-bankroll", dependencies=[Depends(require_csrf)])
-def save_micro_bankroll_plan(payload: MicroBankrollConfigPayload):
-    """Atualiza parâmetros do Projeto Micro-Caixa (capital inicial R$, meta 2×, conta Standard vs Cent)."""
+def save_micro_bankroll_plan(
+    payload: MicroBankrollConfigPayload,
+    account: str = Query(default="live", pattern="^(demo|live)$"),
+):
+    """Atualiza parâmetros do Projeto Micro-Caixa isoladamente para a conta especificada (`demo` ou `live`)."""
     from core.trading.micro_bankroll import MicroBankrollManager
 
-    mbm = MicroBankrollManager(db_path=get_db_path())
+    mbm = MicroBankrollManager(db_path=get_db_path(), account=account)
     mbm.update_config(
         enabled=payload.enabled,
         initial_brl=payload.initial_brl,
@@ -258,5 +273,6 @@ def save_micro_bankroll_plan(payload: MicroBankrollConfigPayload):
     )
     return {
         "status": "updated",
+        "account": account,
         "plan": mbm.get_plan_status(),
     }

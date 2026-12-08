@@ -243,7 +243,7 @@ def compute_exness_dynamic_order_amount(
     try:
         from core.trading.micro_bankroll import MicroBankrollManager
 
-        mbm = MicroBankrollManager(db_path=db_path)
+        mbm = MicroBankrollManager(db_path=db_path, account=acc)
         mb_cfg = mbm.get_config()
         # Se a conta Exness conectada for Cent (USC), garante coerência automática
         if snap.get("is_cent_account") and mb_cfg.get("account_type") != "cent":

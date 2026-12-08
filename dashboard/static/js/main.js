@@ -430,6 +430,7 @@ hooks.onAccountChange = async () => {
     fetchStatus(),
     fetchAccountsOverview(),
     fetchLiveApprovals(),
+    fetchMicroBankrollPanel(),
     fetchTrades(),
     fetchLogs(),
     fetchFinanceOverview(false),

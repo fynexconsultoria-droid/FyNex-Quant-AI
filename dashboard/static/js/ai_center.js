@@ -513,7 +513,8 @@ export async function fetchMicroBankrollPanel() {
           const mult = Number(document.getElementById("microTargetMultSelect")?.value || 2);
           const accType = document.getElementById("microAccountTypeSelect")?.value || "cent";
           const autoAdv = Boolean(document.getElementById("microAutoAdvanceCheck")?.checked ?? true);
-          await apiPost("/api/accounts/micro-bankroll", {
+          const acc = state.activeAccount === "live" ? "live" : "demo";
+          await apiPost(`/api/accounts/micro-bankroll?account=${acc}`, {
             enabled: true,
             initial_brl: brl,
             target_multiplier: mult,
