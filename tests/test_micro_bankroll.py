@@ -14,21 +14,21 @@ def test_micro_bankroll_defaults_and_4_stage_progression(tmp_path):
     db_path = str(tmp_path / "micro.db")
     mbm = MicroBankrollManager(db_path=db_path)
 
-    # Padrão: US$ 50 (R$ 285) → US$ 100 (R$ 570 • 2×) em conta Standard Cent
+    # Padrão oficial: R$ 300 (US$ 52.63) → R$ 600 (US$ 105.26 • 2×) em conta Standard Cent
     p1 = mbm.get_plan_status()
-    assert p1["config"]["initial_usd"] == pytest.approx(50.0)
-    assert p1["config"]["initial_brl"] == pytest.approx(285.0)
+    assert p1["config"]["initial_usd"] == pytest.approx(52.63, abs=0.05)
+    assert p1["config"]["initial_brl"] == pytest.approx(300.0)
     assert p1["config"]["account_type"] == "cent"
-    assert p1["target_equity_brl"] == pytest.approx(570.0)
+    assert p1["target_equity_brl"] == pytest.approx(600.0)
     assert p1["stage"]["stage"] == 1
     assert p1["risk_per_trade_pct"] == pytest.approx(2.5)
     assert p1["stage"]["max_positions"] == 1
 
-    # Fase 2 (30% do caminho -> ~R$ 370): piso protegido sobe acima de R$ 285!
+    # Fase 2 (30% do caminho -> ~R$ 390): piso protegido sobe acima de R$ 300!
     eq_stage2 = p1["config"]["initial_usd"] * 1.30
     p2 = mbm.get_plan_status(current_equity_usd=eq_stage2)
     assert p2["stage"]["stage"] == 2
-    assert p2["protected_floor_brl"] > 285.0
+    assert p2["protected_floor_brl"] > 300.0
     assert p2["risk_per_trade_pct"] == pytest.approx(3.0)
 
     # Fase 4 (95% do caminho): risco cai para 1.5% (blindagem de reta final!)
@@ -37,18 +37,18 @@ def test_micro_bankroll_defaults_and_4_stage_progression(tmp_path):
     assert p4["stage"]["stage"] == 4
     assert p4["risk_per_trade_pct"] == pytest.approx(1.5)
 
-    # Meta 2× atingida (US$ 100+): com Auto-Rollover Infinito (padrão), avança para Ciclo #2 e blinda 90% do lucro!
+    # Meta 2× atingida (R$ 600+): com Auto-Rollover Infinito (padrão), avança para Ciclo #2 e blinda 90% do lucro!
     eq_doubled = p1["config"]["target_usd"] * 1.02
     p5 = mbm.get_plan_status(current_equity_usd=eq_doubled)
     assert p5["cycle_advanced_now"] is True
     assert p5["cycle_number"] == 2
     assert p5["cycles_completed"] == 1
-    assert p5["target_equity_brl"] >= 1140.0
-    assert p5["ratchet_floor_brl"] >= 510.0
+    assert p5["target_equity_brl"] >= 1200.0
+    assert p5["ratchet_floor_brl"] >= 540.0
     assert p5["locked_for_new_entries"] is False
 
     # Modo opcional manual (auto_advance_cycle=False + lock_on_target=True) continua travando se o usuário escolher sacar
-    mbm.update_config(initial_brl=285.0, target_multiplier=2.0, lock_on_target=True, auto_advance_cycle=False, reset_cycle=True)
+    mbm.update_config(initial_brl=300.0, target_multiplier=2.0, lock_on_target=True, auto_advance_cycle=False, reset_cycle=True)
     p_lock = mbm.get_plan_status(current_equity_usd=eq_doubled)
     assert p_lock["target_reached"] is True
     assert p_lock["locked_for_new_entries"] is True

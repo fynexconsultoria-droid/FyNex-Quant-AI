@@ -250,13 +250,19 @@ def compute_exness_dynamic_order_amount(
             mbm.update_config(account_type="cent")
             mb_cfg = mbm.get_config()
 
-        if mb_cfg.get("enabled") and eq_val <= max(150.0, float(mb_cfg.get("target_usd", 60.0)) * 1.5):
+        # Na Conta Demo, se o saldo de teste da corretora for maior que o capital-espelho configurado
+        # (ex.: R$ 300), limita a banca de trabalho ao capital configurado (mas nunca acima do saldo livre na Exness)
+        effective_micro_eq = min(eq_val, free_val)
+        if acc == "demo" and mb_cfg.get("enabled") and effective_micro_eq > float(mb_cfg.get("initial_usd", 52.63)):
+            effective_micro_eq = min(effective_micro_eq, max(float(mb_cfg["initial_usd"]), float(mb_cfg.get("high_water_usd", mb_cfg["initial_usd"]))))
+
+        if mb_cfg.get("enabled") and effective_micro_eq <= max(150.0, float(mb_cfg.get("target_usd", 105.0)) * 1.5):
             mb_res = mbm.compute_micro_order_sizing(
                 symbol=symbol,
                 entry_price=entry_price,
                 sl_pct=sl_pct,
                 tp_pct=tp_pct,
-                current_equity_usd=min(eq_val, free_val),
+                current_equity_usd=effective_micro_eq,
                 today_pnl_usd=today_pnl_usd,
                 consecutive_losses=consecutive_losses,
                 mt5_spec=mt5_spec,

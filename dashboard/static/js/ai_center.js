@@ -547,7 +547,7 @@ export async function fetchMicroBankrollPanel() {
     setText("microProgressBadge", `${Number(p.progress_pct || 0).toFixed(1)}% p/ ${Number(cfg.target_multiplier || 2).toFixed(1)}×`);
     setText(
       "microEquityVal",
-      `R$ ${Number(p.current_equity_brl || 150).toFixed(2)} → R$ ${Number(p.target_equity_brl || 300).toFixed(2)} ($${Number(p.current_equity_usd || 26).toFixed(2)}${bsync.free_margin_usd != null ? ` • Livre $${Number(bsync.free_margin_usd).toFixed(2)}` : ""})`
+      `R$ ${Number(p.current_equity_brl || 300).toFixed(2)} → R$ ${Number(p.target_equity_brl || 600).toFixed(2)} ($${Number(p.current_equity_usd || 52.63).toFixed(2)}${bsync.free_margin_usd != null ? ` • Livre $${Number(bsync.free_margin_usd).toFixed(2)}` : ""})`
     );
     setText(
       "microRiskTradeVal",
