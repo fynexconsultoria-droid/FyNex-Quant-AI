@@ -66,7 +66,7 @@ def get_live_readiness(
 def promote_model_to_live(payload: PromoteModelPayload):
     """Promove o modelo mais treinado (ou versão específica) da Conta Demo para Campeão da Conta Real."""
     sym = (payload.symbol or "BTC/USDT").strip().upper()
-    tf = (payload.timeframe or "1h").strip().lower()
+    tf = (payload.timeframe or "4h").strip().lower()
     if not _SYMBOL_RE.match(sym):
         raise HTTPException(status_code=400, detail=f"Símbolo inválido: '{sym}'.")
     if not _TF_RE.match(tf):

@@ -7,6 +7,7 @@ Gerencia posições abertas e histórico de operações manuais estilo XTB
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import sys
 import time
@@ -712,7 +713,7 @@ class XTBDeskStore(SQLiteStoreBase):
         quotes_map: Dict[str, Dict[str, Any]] = dict(live_prices or {})
         mt5_open_tickets: Optional[set[int]] = None
         has_mt5_pos = any(int(p.get("mt5_ticket") or 0) > 0 for p in pos_rows)
-        if not read_only and has_mt5_pos:
+        if not read_only and has_mt5_pos and not os.environ.get("PYTEST_CURRENT_TEST"):
             try:
                 from core import mt5 as mt5_broker
 

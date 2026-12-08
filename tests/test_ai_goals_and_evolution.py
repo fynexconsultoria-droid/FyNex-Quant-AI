@@ -52,8 +52,11 @@ def _make_strong_trend_df(n: int = 80, base: float = 5500.0) -> pd.DataFrame:
 
 
 def test_goals_auto_escalate_and_award_infinite_xp(tmp_path):
+    from core.trading.micro_bankroll import MicroBankrollManager
+
     db_path = str(tmp_path / "goals.db")
     TradingDatabase(db_path=db_path)
+    MicroBankrollManager(db_path=db_path).update_config(account_type="standard", initial_brl=15000.0)
     desk = XTBDeskStore(db_path=db_path)
 
     # Fecha 1 trade lucrativo hoje (+$40 > meta inicial diária $25)
@@ -190,6 +193,9 @@ def test_anti_stagnation_multi_step_escalation_custom_goal_and_expansion_push(tm
 
     # 3. Grande ganho no mesmo dia (+$70) escala múltiplos degraus imediatos ($25 -> $37.5 -> $56.25 -> $84.38)
     # e em tendência limpa ativa COMPOUND_MOMENTUM (não trava!)
+    from core.trading.micro_bankroll import MicroBankrollManager
+
+    MicroBankrollManager(db_path=db_path).update_config(account_type="standard", initial_brl=15000.0)
     big = desk.open_position(
         symbol="XAU/USD",
         side="BUY",

@@ -408,8 +408,8 @@ def test_live_order_approval_queue_notifications_and_admin_telegram(tmp_path, mo
             "ok": True,
             "chat_id": "99999",
             "updates": [
-                {"update_id": 100, "message": {"chat": {"id": "77777"}, "text": f"/rejeitar {p1['id']}"}},
-                {"update_id": 101, "message": {"chat": {"id": "99999"}, "text": f"/rejeitar {p1['id']}"}},
+                {"update_id": 100, "message": {"chat": {"id": "77777", "type": "private"}, "from": {"id": 77777}, "text": f"/rejeitar {p1['id']}"}},
+                {"update_id": 101, "message": {"chat": {"id": "99999", "type": "private"}, "from": {"id": 99999}, "text": f"/rejeitar {p1['id']}"}},
             ],
         },
     )
