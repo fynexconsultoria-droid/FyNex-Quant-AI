@@ -190,7 +190,19 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
     im_eval = evaluate_intermarket_and_policy(runner.symbol, runner.last_macro)
     im_conf_adj = float(im_eval.get("confidence_adj", 0.0) or 0.0)
     effective_macro_adj = max(macro_adj, im_conf_adj) if (macro_adj >= 0 and im_conf_adj >= 0) else (macro_adj + im_conf_adj) * 0.5
-    effective_confidence = min(0.88, max(0.55, runner.active_confidence + effective_macro_adj + learned["confidence_penalty"]))
+    # Respeita o limiar ótimo calibrado fora da amostra (OOF) do modelo campeão quando disponível
+    model_val = (getattr(runner, "model_metadata", None) or {}).get("validation") or {}
+    model_opt_th = model_val.get("optimal_threshold")
+    base_conf = float(runner.active_confidence)
+    if model_opt_th is not None:
+        try:
+            opt_f = float(model_opt_th)
+            if 0.38 <= opt_f <= 0.80:
+                base_conf = min(base_conf, opt_f) if runner.final_mode != "live" else max(0.50, min(base_conf, opt_f))
+        except (TypeError, ValueError):
+            pass
+    min_floor = 0.40 if runner.final_mode != "live" else 0.50
+    effective_confidence = min(0.88, max(min_floor, base_conf + effective_macro_adj + learned["confidence_penalty"]))
     if im_eval.get("drivers"):
         logger.info(
             f"   🌐 [INTERMERCADOS & POLÍTICA | {runner.symbol}] {im_eval['regime']} "
@@ -198,7 +210,8 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
             f"{', '.join(im_eval['drivers'][:3])}"
         )
 
-    if not runner.positions.in_position and pred == 1 and prob_up >= effective_confidence:
+    buy_signal_triggered = (prob_up >= effective_confidence) and (pred == 1 or effective_confidence < 0.50)
+    if not runner.positions.in_position and buy_signal_triggered:
         last_trade = None
         try:
             with runner.db._get_connection() as conn:

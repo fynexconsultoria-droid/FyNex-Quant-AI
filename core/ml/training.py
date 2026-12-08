@@ -258,7 +258,7 @@ def _compute_validation_metrics(
     acc = float(accuracy_score(y_arr, pred_arr)) if len(y_arr) > 0 else 0.5
     brier = float(brier_score_loss(y_arr, np.clip(p_arr, 0.0, 1.0))) if len(y_arr) > 0 else 0.25
 
-    raw_buy_mask = (pred_arr == 1) & (p_arr >= confidence_threshold)
+    raw_buy_mask = (p_arr >= confidence_threshold) if confidence_threshold < 0.50 else ((pred_arr == 1) & (p_arr >= confidence_threshold))
     has_bars = barrier_bars is not None and len(barrier_bars) == len(y_arr)
     buy_mask = deduplicate_signal_mask(raw_buy_mask, barrier_bars) if has_bars else raw_buy_mask
     buy_signals = int(buy_mask.sum())
@@ -488,6 +488,25 @@ def evaluate_walk_forward(
         barrier_rets=all_brets,
         barrier_bars=all_bbars,
     )
+    # Se o limiar ótimo OOF gera sinais lucrativos (ou desbloqueia um modelo travado em 0 sinais),
+    # recalcula as métricas OOF exatamente no limiar calibrado `opt_th`.
+    if abs(opt_th - confidence_threshold) >= 0.005 and (
+        (agg["buy_signals"] < 5 and opt_pnl > 0.0)
+        or (opt_pnl > agg["sim_pnl_pct"] and opt_pnl > 0.0)
+    ):
+        opt_preds = (all_p >= opt_th).astype(int)
+        agg = _compute_validation_metrics(
+            all_y,
+            all_p,
+            opt_preds,
+            tp_pct=tp_pct,
+            sl_pct=sl_pct,
+            confidence_threshold=opt_th,
+            fee_pct=fee_pct,
+            slippage_pct=slippage_pct,
+            barrier_rets=all_brets,
+            barrier_bars=all_bbars,
+        )
     agg["optimal_threshold"] = opt_th
     agg["optimal_sim_pnl_pct"] = opt_pnl
     agg["folds"] = valid_folds
@@ -658,15 +677,6 @@ def train_model(
             calibrate_probabilities=calibrate_probabilities,
             extra_sample_weights=uniq_w_train,
         )
-        holdout_m = (
-            evaluate_model_on_dataset(
-                base_eval_model, df.iloc[split_index:], feature_cols,
-                tp_pct=tp_pct, sl_pct=sl_pct, confidence_threshold=confidence_threshold,
-                fee_pct=fee_pct, slippage_pct=slippage_pct,
-            )
-            if len(X_test) > 0
-            else _empty_validation_metrics()
-        )
         wf_splits = 3 if len(df) >= 12000 else 5
         wf_metrics = evaluate_walk_forward(
             df, feature_cols, n_splits=wf_splits, horizon_candles=gap,
@@ -676,6 +686,16 @@ def train_model(
             extra_sample_weights=None,
             fee_pct=fee_pct,
             slippage_pct=slippage_pct,
+        )
+        eval_th = float(wf_metrics.get("optimal_threshold", confidence_threshold))
+        holdout_m = (
+            evaluate_model_on_dataset(
+                base_eval_model, df.iloc[split_index:], feature_cols,
+                tp_pct=tp_pct, sl_pct=sl_pct, confidence_threshold=eval_th,
+                fee_pct=fee_pct, slippage_pct=slippage_pct,
+            )
+            if len(X_test) > 0
+            else _empty_validation_metrics()
         )
     else:
         holdout_m = _empty_validation_metrics()

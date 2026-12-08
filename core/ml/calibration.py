@@ -251,7 +251,22 @@ def optimize_confidence_threshold(
     has_real_rets = barrier_rets is not None and len(barrier_rets) == len(y_arr)
     brets_arr = np.asarray(barrier_rets, dtype=float) if has_real_rets else None
     bbars_arr = np.asarray(barrier_bars, dtype=float) if (barrier_bars is not None and len(barrier_bars) == len(y_arr)) else None
-    grid = (0.50, 0.52, 0.54, 0.56, 0.58, 0.60, 0.62, 0.64, 0.66, 0.68, 0.70, 0.72, 0.75)
+
+    # Grade adaptativa: inclui limiares calibrados abaixo de 0.50 quando o modelo usa
+    # barreiras assimétricas (TP > SL) e calibração Platt em ativos de baixa taxa base
+    base_grid = [0.50, 0.52, 0.54, 0.56, 0.58, 0.60, 0.62, 0.64, 0.66, 0.68, 0.70, 0.72, 0.75]
+    be_prob = (net_loss / (net_win + net_loss)) if (net_win + net_loss) > 0 and net_win > 0 else 0.50
+    adaptive_floor = max(0.38, min(0.50, round(be_prob + 0.02, 2)))
+    low_grid = [round(v, 2) for v in (0.38, 0.40, 0.42, 0.44, 0.46, 0.48) if v >= adaptive_floor]
+    # Adiciona quantis superiores das probabilidades OOF para nunca ficar sem candidatos
+    valid_p = p_arr[np.isfinite(p_arr)]
+    quantile_ths = []
+    if len(valid_p) >= max(20, min_signals * 2):
+        for q in (0.80, 0.85, 0.90, 0.94):
+            qv = round(float(np.quantile(valid_p, q)), 2)
+            if adaptive_floor <= qv <= 0.78:
+                quantile_ths.append(qv)
+    grid = sorted(set(low_grid + base_grid + quantile_ths))
 
     best_th = float(default_threshold)
     best_score = (-1e9, -1e9)
@@ -281,6 +296,9 @@ def optimize_confidence_threshold(
             gross_win = max(0.0, hits * net_win)
             gross_loss = max(0.0, misses * net_loss)
         pf = min(4.0, gross_win / gross_loss) if gross_loss > 0 else (4.0 if gross_win > 0 else 0.0)
+        # Limiares abaixo de 0.50 só são aceitos se comprovarem expectativa positiva e PF >= 1.15 fora da amostra
+        if th < 0.50 and (pnl_pct <= 0.0 or pf < 1.15):
+            continue
         expectancy = pnl_pct / n_sig
         sharpe, max_dd = compute_equity_curve_stats(trade_rets)
         risk_adj_score = (expectancy * math.sqrt(n_sig) * max(0.25, min(2.5, pf))) + (0.25 * sharpe) - (0.20 * max_dd)
