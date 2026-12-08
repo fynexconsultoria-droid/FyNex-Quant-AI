@@ -239,4 +239,42 @@ export function initInstitutionalShell(opts = {}) {
       }
     }
   });
+
+  // 4. Sub-abas inteligentes no Cockpit de IA (organiza os 14 cards sem rolagem infinita)
+  const subtabBar = document.getElementById("aiSubtabsBar");
+  const viewAiEl = document.getElementById("view-ai");
+  if (subtabBar && viewAiEl) {
+    const applyAiSubtab = (tab) => {
+      const target = tab || "overview";
+      subtabBar.querySelectorAll(".ai-subtab[data-ai-tab]").forEach((btn) => {
+        const active = btn.dataset.aiTab === target;
+        btn.classList.toggle("active", active);
+        btn.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      viewAiEl.querySelectorAll("[data-ai-group]").forEach((card) => {
+        const show = target === "all" || card.dataset.aiGroup === target;
+        card.classList.toggle("ai-group-hidden", !show);
+      });
+      try {
+        window.localStorage.setItem("fynex_ai_subtab", target);
+      } catch (_) {
+        // storage bloqueado
+      }
+    };
+
+    let savedTab = "overview";
+    try {
+      const stored = window.localStorage.getItem("fynex_ai_subtab");
+      if (stored && ["overview", "evolution", "goals", "channels", "macro", "all"].includes(stored)) {
+        savedTab = stored;
+      }
+    } catch (_) {
+      // silencioso
+    }
+    applyAiSubtab(savedTab);
+
+    subtabBar.querySelectorAll(".ai-subtab[data-ai-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => applyAiSubtab(btn.dataset.aiTab));
+    });
+  }
 }

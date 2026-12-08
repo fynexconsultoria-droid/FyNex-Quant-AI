@@ -1,13 +1,21 @@
         <section class="view-section" id="view-ai">
           <div class="view-header">
             <div>
-              <h2>Robô Quantitativo & Inteligência Artificial v5</h2>
-              <p class="view-subtitle">Rede Neural ONNX, LightGBM Global v3, Modo Shadow ao vivo, Drift PSI/KS, governança Demo → Conta Real e banca base US$ 50</p>
+              <h2>Robô Quantitativo &amp; Inteligência Artificial</h2>
+              <p class="view-subtitle">Governança Demo ↔ Real, Rede Neural ONNX v5, Metas Infinitas, Micro-Caixa, Conexões 8 Elos e Inteligência Macro</p>
+            </div>
+            <div class="ai-subtabs-bar" id="aiSubtabsBar" role="tablist" aria-label="Seções do Cockpit de IA">
+              <button type="button" class="ai-subtab active" data-ai-tab="overview" role="tab" aria-selected="true">Visão Geral</button>
+              <button type="button" class="ai-subtab" data-ai-tab="evolution" role="tab" aria-selected="false">IA v5 &amp; Evolução</button>
+              <button type="button" class="ai-subtab" data-ai-tab="goals" role="tab" aria-selected="false">Metas &amp; Micro-Caixa</button>
+              <button type="button" class="ai-subtab" data-ai-tab="channels" role="tab" aria-selected="false">Conexões &amp; Canais</button>
+              <button type="button" class="ai-subtab" data-ai-tab="macro" role="tab" aria-selected="false">Macro &amp; Erros</button>
+              <button type="button" class="ai-subtab" data-ai-tab="all" role="tab" aria-selected="false">Tudo</button>
             </div>
           </div>
 
           <!-- Central IA v5: Rede Neural ONNX + LightGBM Global v3 + Modo Shadow + Drift -->
-          <div class="card ai-v5-card" id="aiV5Card">
+          <div class="card ai-v5-card" id="aiV5Card" data-ai-group="evolution">
             <div class="card-header">
               <div>
                 <h3>🧠 Central IA v5 — Rede Neural ONNX, LightGBM Global &amp; Modo Shadow</h3>
@@ -62,7 +70,7 @@
           </div>
 
           <!-- Ponte de Governança: Conta Demo (Treinamento IA) ↔ Conta Real (Dinheiro Real) -->
-          <div class="card account-governance-card" id="accountGovernanceCard">
+          <div class="card account-governance-card" id="accountGovernanceCard" data-ai-group="overview">
             <div class="card-header">
               <div>
                 <h3>🏛️ Divisão de Contas &amp; Auto-Evolução Sincronizada (Demo ↔ Conta Real)</h3>
@@ -218,7 +226,7 @@
           </div>
 
           <!-- Central de Aprovação de Ordens da Conta Real (Telegram / WhatsApp / Painel Admin) -->
-          <div class="card live-approvals-card" id="liveApprovalsCard">
+          <div class="card live-approvals-card" id="liveApprovalsCard" data-ai-group="overview">
             <div class="card-header">
               <div>
                 <h3>🔐 Aprovação de Ordens da Conta Real (Swing 4h–2d)</h3>
@@ -255,7 +263,7 @@
             </div>
           </div>
 
-          <section class="kpi-grid">
+          <section class="kpi-grid" data-ai-group="overview">
             <div class="card kpi-card">
               <div class="kpi-header">
                 <span class="kpi-title" id="kpiCapitalTitle">Patrimônio Simulado (Demo)</span>
@@ -307,7 +315,7 @@
             </div>
           </section>
 
-          <div class="card model-card">
+          <div class="card model-card" data-ai-group="evolution">
             <div class="card-header">
               <h3>Cérebro Quantitativo da IA</h3>
               <span class="badge model-ver" id="modelVerBadge">Versão v1</span>
@@ -333,7 +341,7 @@
           </div>
 
           <!-- Card de Evolução Contínua da IA & Radar Global (Petróleo, Minérios, Terras Raras, Guerras, Clima) -->
-          <div class="card evolution-card">
+          <div class="card evolution-card" data-ai-group="evolution">
             <div class="card-header">
               <div>
                 <h3>Evolução &amp; Adaptação Contínua da IA ao Cenário Global</h3>
@@ -404,7 +412,7 @@
           </div>
 
           <!-- Metas Infinitas, Anti-Estagnação, Regime & Currículo Evolutivo (5 Fases) -->
-          <div class="card" id="aiGoalsEvolutionCard">
+          <div class="card" id="aiGoalsEvolutionCard" data-ai-group="goals">
             <div class="card-header">
               <div>
                 <h3>🎯 Metas Infinitas, Anti-Estagnação &amp; Evolução Contínua (Sem Teto)</h3>
@@ -449,7 +457,7 @@
           </div>
 
           <!-- Gestão de Micro-Caixa — Escada Infinita de Dobra (R$ 200 → R$ 400 → R$ 800 → ...) -->
-          <div class="card" id="microBankrollCard">
+          <div class="card" id="microBankrollCard" data-ai-group="goals">
             <div class="card-header">
               <div>
                 <h3>💰 Gestão de Micro-Caixa — Escada Infinita de Dobra (R$ 200 → 2× → 4× → 8×)</h3>
@@ -510,7 +518,7 @@
           </div>
 
           <!-- Central Unificada de Conexões, Latência & Auto-Reconexão (8 Elos) -->
-          <div class="card" id="connectivityHubCard">
+          <div class="card" id="connectivityHubCard" data-ai-group="channels">
             <div class="card-header">
               <div>
                 <h3>🌐 Central de Conexões, Failover &amp; Auto-Reconexão (8 Elos)</h3>
@@ -526,7 +534,7 @@
           </div>
 
           <!-- Laboratório de Auto-Análise de Erros & Aprendizado Adaptativo -->
-          <div class="card" id="errorLearningCard">
+          <div class="card" id="errorLearningCard" data-ai-group="macro">
             <div class="card-header">
               <div>
                 <h3>🔬 Auto-Análise de Erros &amp; Aprendizado Adaptativo</h3>
@@ -557,7 +565,7 @@
           </div>
 
           <!-- Painel de Inteligência Macro, Bolsas de Valores Globais & Notícias para Decisão de Entrada -->
-          <div class="card">
+          <div class="card" id="macroIntelligenceCard" data-ai-group="macro">
             <div class="card-header">
               <div>
                 <h3>🏛️ Inteligência Macro, Bolsas Globais &amp; Notícias na Decisão de Entrada</h3>
@@ -638,7 +646,7 @@
           </div>
 
           <!-- Automação Multi-Ativos & Configuração de Canais (Telegram / WhatsApp para Aprovação Conta Real) -->
-          <div class="card copilot-card" id="xtbCopilotCard">
+          <div class="card copilot-card" id="xtbCopilotCard" data-ai-group="channels">
             <div class="card-header">
               <div>
                 <h3>🤖 Automação Multi-Ativos (4h–2d) &amp; Canais de Aprovação (Telegram / WhatsApp)</h3>
@@ -742,7 +750,7 @@
           </div>
 
           <!-- Centro de Treinamento da IA (Recolhido por padrão em 1 linha) -->
-          <details class="card collapsible-card" id="aiTrainCenterCard">
+          <details class="card collapsible-card" id="aiTrainCenterCard" data-ai-group="evolution">
             <summary class="collapsible-card-summary">
               <div class="collapsible-summary-left">
                 <span class="collapsible-title">Treinamento Avançado da IA (ML v2 • 4h–2d)</span>
@@ -813,7 +821,7 @@
             </div>
           </details>
 
-          <div class="two-col-grid">
+          <div class="two-col-grid" data-ai-group="overview">
             <div class="card predictions-card">
               <div class="card-header">
                 <h3>Últimas Previsões da IA</h3>

@@ -1934,6 +1934,241 @@ button:focus-visible {
   padding-top: 0.85rem;
 }
 
+/* --------------------------------------------------------------------------
+   12. Polish Visual v4 — Sub-abas IA, Banner Slim, KPIs Elevados & Transições
+   -------------------------------------------------------------------------- */
+
+/* Transição fluida ao alternar telas e abas */
+@keyframes viewFadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.view-section.active {
+  animation: viewFadeIn 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+/* Sub-abas Institucionais do Cockpit de IA */
+.ai-subtabs-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.24rem;
+  padding: 0.24rem;
+  border-radius: 9px;
+  background: #0c0e14;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ai-subtabs-bar::-webkit-scrollbar {
+  display: none;
+}
+
+.ai-subtab {
+  height: 30px;
+  padding: 0 0.72rem;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.ai-subtab:hover {
+  color: var(--text-main);
+  background: rgba(255, 255, 255, 0.045);
+}
+
+.ai-subtab.active {
+  background: rgba(0, 212, 170, 0.13);
+  border-color: rgba(0, 212, 170, 0.36);
+  color: var(--accent-mint);
+  box-shadow: inset 0 1px 0 rgba(0, 212, 170, 0.18);
+}
+
+body[data-account="live"] .ai-subtab.active {
+  background: rgba(234, 179, 8, 0.14);
+  border-color: rgba(234, 179, 8, 0.42);
+  color: #fde047;
+}
+
+.ai-group-hidden {
+  display: none !important;
+}
+
+/* Banner Global de Conta Ultra-Slim (libera altura vertical para o gráfico) */
+.account-context-banner {
+  padding: 0.44rem 0.9rem;
+  gap: 0.75rem;
+}
+
+.acc-banner-left {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+}
+
+.acc-banner-copy {
+  display: flex;
+  align-items: baseline;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+@media (min-width: 1180px) {
+  .acc-banner-desc {
+    display: none;
+  }
+}
+
+/* KPI Cards Refinados com Linha de Acento e Ícone Encapsulado */
+.kpi-card {
+  position: relative;
+  overflow: hidden;
+  transition: border-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.kpi-card::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, rgba(0, 212, 170, 0.45), rgba(59, 130, 246, 0.12), transparent);
+  opacity: 0.65;
+}
+
+body[data-account="live"] .kpi-card::after {
+  background: linear-gradient(90deg, rgba(234, 179, 8, 0.55), rgba(14, 203, 129, 0.18), transparent);
+}
+
+.kpi-card:hover {
+  transform: translateY(-1px);
+  border-color: rgba(255, 255, 255, 0.15);
+  box-shadow: 0 10px 26px -14px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.kpi-icon,
+.fin-kpi-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  font-size: 0.85rem;
+  flex-shrink: 0;
+}
+
+/* Progress Bars Mais Limpas com Brilho Suave */
+.kpi-progress-bar {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.065);
+  overflow: hidden;
+}
+
+.kpi-progress-fill,
+.evo-progress-fill,
+.fin-split-win {
+  transition: width 0.45s cubic-bezier(0.2, 0.8, 0.2, 1);
+  border-radius: 999px;
+}
+
+/* Central IA v5 Harmonizada no Tema Obsidian Carbon */
+.ai-v5-card {
+  background: linear-gradient(160deg, #11151d 0%, #0d1016 100%);
+  border-color: rgba(0, 212, 170, 0.2);
+}
+
+.ai-v5-kpi {
+  background: #0c0e14;
+  border: 1px solid rgba(255, 255, 255, 0.065);
+  border-radius: 9px;
+  padding: 0.72rem 0.85rem;
+}
+
+/* Watchlist & Boleta Mais Limpas e Táteis */
+.wl-item {
+  position: relative;
+  padding: 0.44rem 0.56rem;
+}
+
+.wl-item.active::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 6px;
+  bottom: 6px;
+  width: 2.5px;
+  border-radius: 0 3px 3px 0;
+  background: var(--accent-mint);
+}
+
+.wl-chg {
+  font-family: var(--font-mono);
+  font-size: 0.67rem;
+  font-weight: 700;
+  padding: 0.08rem 0.36rem;
+  border-radius: 4px;
+}
+
+.wl-chg.positive,
+.wl-chg.text-up {
+  background: rgba(14, 203, 129, 0.12);
+}
+
+.wl-chg.negative,
+.wl-chg.text-down {
+  background: rgba(246, 70, 93, 0.12);
+}
+
+.quick-lot-row {
+  gap: 0.28rem;
+}
+
+.quick-lot-btn {
+  background: #0c0e14;
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.quick-lot-btn:hover {
+  background: #181d28;
+  border-color: rgba(0, 212, 170, 0.35);
+  color: var(--text-main);
+}
+
+/* Empty States Elegantes */
+.empty-cell,
+.empty-state {
+  color: var(--text-dim);
+  font-size: var(--fs-sub);
+  padding: 1.1rem 0.85rem;
+  text-align: center;
+}
+
 @media (prefers-reduced-motion: reduce) {
 
   *,
