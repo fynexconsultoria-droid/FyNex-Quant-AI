@@ -741,70 +741,77 @@
             </div>
           </div>
 
-          <!-- Centro de Treinamento da IA (ML v2 Quant Stack) -->
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h3>Centro de Treinamento Profundo da IA v2 (Stacking Cronológico • 4h–2d)</h3>
-                <span class="ticket-sub" id="aiTrainStage">Reaproveita o SQLite histórico real (45 features causais), compara Logit v2, HistGB v2 e Chronological Stacking calibrado e promove o campeão</span>
-              </div>
-              <div class="card-header-actions inline-form-bar no-divider">
-                <select id="aiTrainTimeframe" class="btn btn-secondary" title="Timeframe Operacional Swing (somente 4h até 2d)">
-                  <option value="4h" selected>4h (Swing 4h–2d • Padrão)</option>
-                  <option value="1d">1d (Swing 1d–2d)</option>
-                </select>
-                <select id="aiTrainCandles" class="btn btn-secondary">
-                  <option value="1500">1.500 candles</option>
-                  <option value="3000" selected>3.000 candles</option>
-                  <option value="5000">5.000 candles</option>
-                </select>
-                <button type="button" class="btn btn-primary" id="btnStartAiTrain">🧠 Treinar IA Agora</button>
-              </div>
-            </div>
-            <div class="ai-autotrain-bar" id="aiAutoTrainBar">
-              <div class="ai-autotrain-left">
+          <!-- Centro de Treinamento da IA (Recolhido por padrão em 1 linha) -->
+          <details class="card collapsible-card" id="aiTrainCenterCard">
+            <summary class="collapsible-card-summary">
+              <div class="collapsible-summary-left">
+                <span class="collapsible-title">Treinamento Avançado da IA (ML v2 • 4h–2d)</span>
                 <span class="xtb-tag" id="aiAutoTrainStatusBadge">🟢 Auto-Treino 1h ATIVO</span>
                 <span class="ai-autotrain-countdown mono-val" id="aiAutoTrainCountdown">Próximo ciclo: calculando...</span>
-                <span class="dim" id="aiAutoTrainMeta">Sincroniza automaticamente na Demo e Conta Real</span>
               </div>
-              <div class="ai-autotrain-right">
-                <label class="ai-autotrain-toggle" for="chkAiAutoTrainEnabled" title="Treinar automaticamente em segundo plano e sincronizar o modelo campeão na Demo e Conta Real">
-                  <input type="checkbox" id="chkAiAutoTrainEnabled" checked>
-                  <span>⚡ Treinar sozinho a cada</span>
-                </label>
-                <select id="aiAutoTrainIntervalSelect" class="btn btn-secondary" style="height:30px;padding:0 0.5rem;font-size:0.76rem;" title="Intervalo do treinamento automático profundo">
-                  <option value="60" selected>1 hora</option>
-                  <option value="120">2 horas</option>
-                  <option value="240">4 horas</option>
-                  <option value="360">6 horas</option>
-                  <option value="720">12 horas</option>
-                  <option value="1440">24 horas</option>
-                </select>
+              <span class="collapsible-chevron" aria-hidden="true">▾</span>
+            </summary>
+            <div class="collapsible-card-body">
+              <div class="card-header">
+                <div>
+                  <span class="ticket-sub" id="aiTrainStage">Reaproveita o SQLite histórico real (45 features causais), compara Logit v2, HistGB v2 e Chronological Stacking calibrado e promove o campeão</span>
+                </div>
+                <div class="card-header-actions inline-form-bar no-divider">
+                  <select id="aiTrainTimeframe" class="btn btn-secondary" title="Timeframe Operacional Swing (somente 4h até 2d)">
+                    <option value="4h" selected>4h (Swing 4h–2d • Padrão)</option>
+                    <option value="1d">1d (Swing 1d–2d)</option>
+                  </select>
+                  <select id="aiTrainCandles" class="btn btn-secondary">
+                    <option value="1500">1.500 candles</option>
+                    <option value="3000" selected>3.000 candles</option>
+                    <option value="5000">5.000 candles</option>
+                  </select>
+                  <button type="button" class="btn btn-primary" id="btnStartAiTrain">🧠 Treinar IA Agora</button>
+                </div>
+              </div>
+              <div class="ai-autotrain-bar" id="aiAutoTrainBar">
+                <div class="ai-autotrain-left">
+                  <span class="dim" id="aiAutoTrainMeta">Sincroniza automaticamente na Demo e Conta Real</span>
+                </div>
+                <div class="ai-autotrain-right">
+                  <label class="ai-autotrain-toggle" for="chkAiAutoTrainEnabled" title="Treinar automaticamente em segundo plano e sincronizar o modelo campeão na Demo e Conta Real">
+                    <input type="checkbox" id="chkAiAutoTrainEnabled" checked>
+                    <span>⚡ Treinar sozinho a cada</span>
+                  </label>
+                  <select id="aiAutoTrainIntervalSelect" class="btn btn-secondary" style="height:30px;padding:0 0.5rem;font-size:0.76rem;" title="Intervalo do treinamento automático profundo">
+                    <option value="60" selected>1 hora</option>
+                    <option value="120">2 horas</option>
+                    <option value="240">4 horas</option>
+                    <option value="360">6 horas</option>
+                    <option value="720">12 horas</option>
+                    <option value="1440">24 horas</option>
+                  </select>
+                </div>
+              </div>
+              <div class="kpi-progress-bar" style="margin-bottom:0.85rem;">
+                <div class="kpi-progress-fill" id="aiTrainProgress" style="width: 0%;"></div>
+              </div>
+              <div class="table-scroll">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Arquitetura</th>
+                      <th>Status</th>
+                      <th>Prec. Compra</th>
+                      <th>Profit Factor</th>
+                      <th>ROC-AUC</th>
+                      <th>PnL Simulado</th>
+                      <th>Th Ótimo</th>
+                      <th>Sinais</th>
+                    </tr>
+                  </thead>
+                  <tbody id="aiTrainResultsBody">
+                    <tr><td colspan="8" class="empty-cell">Clique em "Treinar IA Agora" para comparar arquiteturas e promover o melhor modelo.</td></tr>
+                  </tbody>
+                </table>
               </div>
             </div>
-            <div class="kpi-progress-bar" style="margin-bottom:0.85rem;">
-              <div class="kpi-progress-fill" id="aiTrainProgress" style="width: 0%;"></div>
-            </div>
-            <div class="table-scroll">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Arquitetura</th>
-                    <th>Status</th>
-                    <th>Prec. Compra</th>
-                    <th>Profit Factor</th>
-                    <th>ROC-AUC</th>
-                    <th>PnL Simulado</th>
-                    <th>Th Ótimo</th>
-                    <th>Sinais</th>
-                  </tr>
-                </thead>
-                <tbody id="aiTrainResultsBody">
-                  <tr><td colspan="8" class="empty-cell">Clique em "Treinar IA Agora" para comparar arquiteturas e promover o melhor modelo.</td></tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
+          </details>
 
           <div class="two-col-grid">
             <div class="card predictions-card">
