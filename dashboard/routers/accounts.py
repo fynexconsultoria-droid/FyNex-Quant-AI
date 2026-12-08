@@ -205,22 +205,39 @@ def poll_telegram_approvals():
 
 
 @router.get("/api/accounts/micro-bankroll")
-def get_micro_bankroll_plan():
-    """Retorna plano completo de Micro-Caixa (R$ 200 -> R$ 400 • Meta 2×) com risco, fases e ativos compatíveis."""
-    from core import mt5 as mt5_broker
+def get_micro_bankroll_plan(
+    account: str = Query(default="demo", pattern="^(demo|live)$"),
+):
+    """
+    Retorna plano completo de Micro-Caixa sempre sincronizado com o saldo real disponível
+    na Exness MT5 (tanto na Conta Demo quanto na Conta Real, convertendo USC Cent automaticamente).
+    """
+    from core.trading.broker_equity import fetch_exness_account_equity
     from core.trading.micro_bankroll import MicroBankrollManager
 
-    mbm = MicroBankrollManager(db_path=get_db_path())
-    eq_usd = None
-    try:
-        cfg = mt5_broker.load_mt5_config()
-        if cfg.get("has_credentials") and not cfg.get("is_demo"):
-            acct = mt5_broker.get_mt5_account_summary()
-            if acct and acct.get("connected") and float(acct.get("equity") or 0.0) > 0:
-                eq_usd = float(acct["equity"])
-    except Exception:
-        pass
-    return mbm.get_plan_status(current_equity_usd=eq_usd)
+    db_path = get_db_path()
+    mbm = MicroBankrollManager(db_path=db_path)
+    snap = fetch_exness_account_equity(account=account, db_path=db_path)
+    eq_usd = snap.get("equity_usd")
+    if snap.get("is_cent_account"):
+        cfg = mbm.get_config()
+        if cfg.get("account_type") != "cent":
+            mbm.update_config(account_type="cent")
+
+    plan = mbm.get_plan_status(current_equity_usd=eq_usd)
+    plan["broker_sync"] = {
+        "account": snap.get("account", account),
+        "connected": bool(snap.get("connected")),
+        "live_synced": bool(snap.get("live_synced")),
+        "source": snap.get("source", "fallback_local"),
+        "currency": snap.get("currency", "USD"),
+        "is_cent_account": bool(snap.get("is_cent_account")),
+        "equity_usd": snap.get("equity_usd"),
+        "balance_usd": snap.get("balance_usd"),
+        "free_margin_usd": snap.get("free_margin_usd"),
+        "synced_at": snap.get("synced_at", ""),
+    }
+    return plan
 
 
 @router.post("/api/accounts/micro-bankroll", dependencies=[Depends(require_csrf)])

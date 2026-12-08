@@ -531,15 +531,22 @@ export async function fetchMicroBankrollPanel() {
       });
     }
 
-    const p = await apiGet("/api/accounts/micro-bankroll");
+    const acc = state.activeAccount === "live" ? "live" : "demo";
+    const p = await apiGet(`/api/accounts/micro-bankroll?account=${acc}`);
     const st = p.stage || {};
     const cfg = p.config || {};
+    const bsync = p.broker_sync || {};
 
-    setText("microStageBadge", `Ciclo #${p.cycle_number || 1} • ${st.name || "Fase 1"}`);
+    const syncTag = bsync.live_synced
+      ? ` • Exness ${String(bsync.account || acc).toUpperCase()} Ao Vivo`
+      : bsync.source === "exness_cached_db"
+      ? ` • Exness ${String(bsync.account || acc).toUpperCase()} (Último Saldo)`
+      : "";
+    setText("microStageBadge", `Ciclo #${p.cycle_number || 1} • ${st.name || "Fase 1"}${syncTag}`);
     setText("microProgressBadge", `${Number(p.progress_pct || 0).toFixed(1)}% p/ ${Number(cfg.target_multiplier || 2).toFixed(1)}×`);
     setText(
       "microEquityVal",
-      `R$ ${Number(p.current_equity_brl || 200).toFixed(2)} → R$ ${Number(p.target_equity_brl || 400).toFixed(2)} ($${Number(p.current_equity_usd || 35).toFixed(2)})`
+      `R$ ${Number(p.current_equity_brl || 150).toFixed(2)} → R$ ${Number(p.target_equity_brl || 300).toFixed(2)} ($${Number(p.current_equity_usd || 26).toFixed(2)}${bsync.free_margin_usd != null ? ` • Livre $${Number(bsync.free_margin_usd).toFixed(2)}` : ""})`
     );
     setText(
       "microRiskTradeVal",

@@ -209,6 +209,16 @@ def build_bot_status(
         "package_installed": mt5_broker.is_mt5_package_available(),
     }
 
+    from core.trading.broker_equity import fetch_exness_account_equity
+
+    acc_kind = "live" if (account or "demo").strip().lower() == "live" else "demo"
+    exness_eq = fetch_exness_account_equity(account=acc_kind, db_path=db_path)
+    sim_cap = (
+        float(exness_eq["equity_usd"])
+        if (acc_kind == "demo" and exness_eq.get("equity_usd") is not None and float(exness_eq["equity_usd"]) > 0)
+        else (1000.0 + paper_pnl_usd)
+    )
+
     return {
         "account": account or "demo",
         "bot_online": bot_running,
@@ -226,7 +236,8 @@ def build_bot_status(
         "rolling_accuracy": rolling_acc,
         "calibration": calib_status,
         "trade_stats": trade_stats,
-        "simulated_capital": 1000.0 + paper_pnl_usd,
+        "simulated_capital": round(sim_cap, 2),
+        "exness_equity": exness_eq,
         "open_position": open_position,
         "broker": broker_summary,
     }

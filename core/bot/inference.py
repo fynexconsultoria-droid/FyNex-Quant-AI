@@ -272,10 +272,40 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                     log_events=True,
                 )
             else:
+                # Sempre consulta o saldo disponível real na Exness Demo e dimensiona em cima dele
+                demo_amount = safe_amount
+                exness_note = ""
+                try:
+                    from core.trading.broker_equity import compute_exness_dynamic_order_amount
+
+                    eq_res = compute_exness_dynamic_order_amount(
+                        account="demo",
+                        symbol=runner.symbol,
+                        entry_price=current_price,
+                        sl_pct=dyn_sl,
+                        tp_pct=dyn_tp,
+                        fallback_amount_usdt=safe_amount,
+                        db_path=runner.db.db_path,
+                        today_pnl_usd=daily_pnl,
+                        consecutive_losses=consec_losses,
+                        max_trade_amount_usdt=(
+                            runner.positions.risk.max_trade_amount_usdt
+                            if (runner.positions and runner.positions.risk)
+                            else None
+                        ),
+                    )
+                    if not eq_res.get("allowed", True):
+                        logger.warning(f"   🛡️ [EXNESS DEMO BLOQUEOU COMPRA] {runner.symbol}: {eq_res.get('reason')}")
+                        return
+                    if eq_res.get("equity_usd") is not None:
+                        demo_amount = float(eq_res["amount_usdt"])
+                        exness_note = f" | {eq_res.get('note', '')}"
+                except Exception as eq_err:
+                    logger.debug(f"[EXNESS DEMO SIZING] Fallback para safe_amount: {eq_err}")
                 logger.info(
                     f"   🛡️ [ENTRADA APROVADA DEMO] IA ({prob_up:.1%} >= {effective_confidence:.1%}) | "
                     f"Alvo Dinâmico: TP {dyn_tp*100:.2f}% / SL {dyn_sl*100:.2f}% | "
-                    f"Caixa: ${safe_amount:.2f} ({size_mult*100:.0f}%){size_detail}"
+                    f"Caixa: ${demo_amount:.2f} ({size_mult*100:.0f}%){size_detail}{exness_note}"
                 )
                 runner.positions.try_open(
                     current_price,
@@ -283,7 +313,7 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                     prob_up,
                     tp_pct_override=dyn_tp,
                     sl_pct_override=dyn_sl,
-                    amount_usdt_override=safe_amount,
+                    amount_usdt_override=demo_amount,
                     entry_context={
                         "features": feat_dict,
                         "macro": dict(runner.last_macro) if runner.last_macro else None,
@@ -381,10 +411,40 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                     log_events=True,
                 )
             else:
+                # Sempre consulta o saldo disponível real na Exness Demo e dimensiona a venda em cima dele
+                demo_amount = safe_amount
+                exness_note = ""
+                try:
+                    from core.trading.broker_equity import compute_exness_dynamic_order_amount
+
+                    eq_res = compute_exness_dynamic_order_amount(
+                        account="demo",
+                        symbol=runner.symbol,
+                        entry_price=current_price,
+                        sl_pct=dyn_sl,
+                        tp_pct=dyn_tp,
+                        fallback_amount_usdt=safe_amount,
+                        db_path=runner.db.db_path,
+                        today_pnl_usd=daily_pnl,
+                        consecutive_losses=consec_losses,
+                        max_trade_amount_usdt=(
+                            runner.positions.risk.max_trade_amount_usdt
+                            if (runner.positions and runner.positions.risk)
+                            else None
+                        ),
+                    )
+                    if not eq_res.get("allowed", True):
+                        logger.warning(f"   🛡️ [EXNESS DEMO BLOQUEOU VENDA] {runner.symbol}: {eq_res.get('reason')}")
+                        return
+                    if eq_res.get("equity_usd") is not None:
+                        demo_amount = float(eq_res["amount_usdt"])
+                        exness_note = f" | {eq_res.get('note', '')}"
+                except Exception as eq_err:
+                    logger.debug(f"[EXNESS DEMO SIZING SELL] Fallback para safe_amount: {eq_err}")
                 logger.info(
                     f"   🛡️ [VENDA APROVADA DEMO] IA ({prob_down:.1%} >= {effective_confidence:.1%}) | "
                     f"Alvo Dinâmico: TP {dyn_tp*100:.2f}% / SL {dyn_sl*100:.2f}% | "
-                    f"Caixa: ${safe_amount:.2f} ({size_mult*100:.0f}%){size_detail}"
+                    f"Caixa: ${demo_amount:.2f} ({size_mult*100:.0f}%){size_detail}{exness_note}"
                 )
                 runner.positions.try_open(
                     current_price,
@@ -393,7 +453,7 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                     side="SELL",
                     tp_pct_override=dyn_tp,
                     sl_pct_override=dyn_sl,
-                    amount_usdt_override=safe_amount,
+                    amount_usdt_override=demo_amount,
                     entry_context={
                         "features": feat_dict,
                         "macro": dict(runner.last_macro) if runner.last_macro else None,

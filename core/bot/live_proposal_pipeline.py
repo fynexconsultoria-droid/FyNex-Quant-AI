@@ -57,8 +57,16 @@ def is_live_auto_execute_enabled(env_path: Optional[str] = None) -> bool:
 
 
 def fetch_live_free_usdt() -> Optional[float]:
-    """Consulta margem livre em USD na conta Exness MT5 (convertendo contas Cent USC / moedas locais)."""
+    """Consulta margem livre real em USD na conta Exness MT5 Live (convertendo Cent USC / moedas locais + cache persistente)."""
     try:
+        from core.trading.broker_equity import fetch_exness_account_equity
+
+        snap = fetch_exness_account_equity("live", ttl_seconds=10.0)
+        if snap.get("free_margin_usd") is not None:
+            return float(snap["free_margin_usd"])
+        if snap.get("equity_usd") is not None:
+            return float(snap["equity_usd"])
+        # Fallback direto para compatibilidade com mocks de testes que substituem `mt5_broker.get_mt5_account_summary`
         acct = mt5_broker.get_mt5_account_summary()
         if acct and acct.get("connected"):
             if acct.get("free_margin_usd") is not None:
