@@ -23,6 +23,8 @@ def _clamp(val: float, lo: float, hi: float) -> float:
 def evaluate_intermarket_and_policy(
     symbol: str,
     macro_snapshot: Optional[Dict[str, Any]],
+    *,
+    learned_weights: Optional[Dict[str, float]] = None,
 ) -> Dict[str, Any]:
     """
     Calcula a influência combinada de:
@@ -314,6 +316,24 @@ def evaluate_intermarket_and_policy(
                 drivers.append(f"Regulação Cripto/SEC ({'+' if reg_bias > 0 else '-'})")
         if war_m >= 3:
             pol_score -= 15.0
+
+    # Aplica pesos evoluídos pelo AdaptiveExperienceEngine (quando fornecidos)
+    if learned_weights and isinstance(learned_weights, dict):
+        im_mult = _clamp(
+            (
+                float(learned_weights.get("equities_global", 1.0))
+                + float(learned_weights.get("rates_us10y", 1.0))
+                + float(learned_weights.get("dollar_dxy", 1.0))
+                + float(learned_weights.get("volatility_vix", 1.0))
+                + float(learned_weights.get("news_commodities", 1.0))
+            )
+            / 5.0,
+            0.50,
+            1.60,
+        )
+        pol_mult = _clamp(float(learned_weights.get("policy_geopolitics", 1.0)), 0.50, 1.60)
+        im_score *= im_mult
+        pol_score *= pol_mult
 
     intermarket_score = round(_clamp(im_score, -100.0, 100.0), 1)
     policy_score = round(_clamp(pol_score, -100.0, 100.0), 1)

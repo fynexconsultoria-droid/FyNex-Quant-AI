@@ -244,3 +244,16 @@ def get_ai_v5_status(
         "ensemble_v5": ensemble_info,
         "drift_monitor": drift_info,
     }
+
+
+@router.get("/api/ai/adaptive-memory")
+def get_ai_adaptive_memory(limit: int = Query(default=15, ge=1, le=50)):
+    """Retorna evolução dos pesos globais (juros, bolsas, dólar, VIX, política, notícias) e lições de ganhos/perdas."""
+    from core.intelligence.adaptive_memory import AdaptiveExperienceEngine, classify_world_regime
+    from core.macro_intelligence import get_cached_macro_snapshot
+
+    engine = AdaptiveExperienceEngine(db_path=_db_path())
+    summary = engine.get_evolution_summary(limit_lessons=limit)
+    macro_snap = get_cached_macro_snapshot()
+    summary["current_world_regime"] = classify_world_regime(macro_snap)
+    return summary

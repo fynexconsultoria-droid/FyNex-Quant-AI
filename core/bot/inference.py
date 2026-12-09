@@ -201,8 +201,35 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                 base_conf = min(base_conf, opt_f) if runner.final_mode != "live" else max(0.50, min(base_conf, opt_f))
         except (TypeError, ValueError):
             pass
+    # Consulta memória adaptativa de ganhos/perdas + regime global atual
+    exp_edge = {
+        "world_regime": "NEUTRAL_ROTATION",
+        "confidence_adj": 0.0,
+        "size_multiplier": 1.0,
+        "learned_reasons": [],
+    }
+    try:
+        from core.intelligence.adaptive_memory import AdaptiveExperienceEngine
+
+        exp_edge = AdaptiveExperienceEngine(runner.db.db_path).evaluate_contextual_edge(
+            symbol=runner.symbol,
+            side="BUY" if pred == 1 else "SELL",
+            macro_snapshot=runner.last_macro,
+        )
+        if exp_edge.get("learned_reasons"):
+            logger.info(
+                f"   🧠 [MEMÓRIA ADAPTATIVA | {exp_edge['world_regime']}] "
+                f"{'; '.join(exp_edge['learned_reasons'])} "
+                f"(conf {exp_edge['confidence_adj']:+.1%}, mão {exp_edge['size_multiplier']:.2f}×)"
+            )
+    except Exception:
+        pass
+
     min_floor = 0.40 if runner.final_mode != "live" else 0.50
-    effective_confidence = min(0.88, max(min_floor, base_conf + effective_macro_adj + learned["confidence_penalty"]))
+    effective_confidence = min(
+        0.88,
+        max(min_floor, base_conf + effective_macro_adj + learned["confidence_penalty"] + float(exp_edge.get("confidence_adj") or 0.0)),
+    )
     if im_eval.get("drivers"):
         logger.info(
             f"   🌐 [INTERMERCADOS & POLÍTICA | {runner.symbol}] {im_eval['regime']} "
@@ -238,6 +265,11 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
             learned_guard_result=learned,
         )
         if safe_to_enter:
+            combined_learned_size = round(
+                max(0.45, min(1.25, float(learned["size_multiplier"]) * float(exp_edge.get("size_multiplier") or 1.0))),
+                3,
+            )
+            combined_learned_notes = list(learned["matched_lessons"]) + list(exp_edge.get("learned_reasons") or [])
             safe_amount, size_mult, size_notes = entry_guard.compute_safe_position_size(
                 base_amount_usdt=runner.positions.trade_amount_usdt,
                 features_row=feat_dict,
@@ -245,8 +277,8 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                 consecutive_losses=consec_losses,
                 daily_pnl_usd=daily_pnl,
                 max_daily_loss_usdt=max_daily_loss,
-                learned_size_multiplier=learned["size_multiplier"],
-                learned_notes=learned["matched_lessons"],
+                learned_size_multiplier=combined_learned_size,
+                learned_notes=combined_learned_notes,
             )
             size_detail = f" ({'; '.join(size_notes)})" if size_notes else ""
             if runner.account == "live" or runner.final_mode == "live":
@@ -385,6 +417,11 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
             learned_guard_result=learned,
         )
         if safe_short:
+            combined_learned_size = round(
+                max(0.45, min(1.25, float(learned["size_multiplier"]) * float(exp_edge.get("size_multiplier") or 1.0))),
+                3,
+            )
+            combined_learned_notes = list(learned["matched_lessons"]) + list(exp_edge.get("learned_reasons") or [])
             safe_amount, size_mult, size_notes = entry_guard.compute_safe_position_size(
                 base_amount_usdt=runner.positions.trade_amount_usdt,
                 features_row=feat_dict,
@@ -392,8 +429,8 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                 consecutive_losses=consec_losses,
                 daily_pnl_usd=daily_pnl,
                 max_daily_loss_usdt=max_daily_loss,
-                learned_size_multiplier=learned["size_multiplier"],
-                learned_notes=learned["matched_lessons"],
+                learned_size_multiplier=combined_learned_size,
+                learned_notes=combined_learned_notes,
             )
             size_detail = f" ({'; '.join(size_notes)})" if size_notes else ""
             if runner.account == "live" or runner.final_mode == "live":

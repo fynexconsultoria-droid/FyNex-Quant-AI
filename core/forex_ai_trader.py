@@ -559,6 +559,34 @@ class ForexAITrader(ScannerTraderMixin):
                     if opp is not None:
                         opportunities.append(opp)
 
+        # Aplica memória adaptativa de ganhos/perdas e regimes globais a cada oportunidade
+        try:
+            from core.intelligence.adaptive_memory import AdaptiveExperienceEngine
+
+            _exp_engine = AdaptiveExperienceEngine(self.db_path)
+            for opp in opportunities:
+                if opp.get("side") not in ("BUY", "SELL"):
+                    continue
+                edge = _exp_engine.evaluate_contextual_edge(
+                    symbol=opp["symbol"],
+                    side=opp["side"],
+                    macro_snapshot=macro_snapshot,
+                    category=opp.get("category"),
+                )
+                delta = float(edge.get("score_delta") or 0.0)
+                if abs(delta) >= 0.1:
+                    opp["score"] = round(max(0.0, min(100.0, float(opp.get("score", 0.0)) + delta)), 1)
+                    if "potential_score" in opp:
+                        opp["potential_score"] = round(
+                            max(0.0, min(115.0, float(opp.get("potential_score", opp["score"])) + delta)), 1
+                        )
+                opp["world_regime"] = edge.get("world_regime")
+                opp["adaptive_edge_delta"] = delta
+                if edge.get("learned_reasons"):
+                    opp["reason"] = f"{opp.get('reason', '')} | 🧠 {'; '.join(edge['learned_reasons'][:2])}".strip(" |")
+        except Exception as exp_err:
+            logger.debug(f"[FOREX IA MEMÓRIA] Ajuste adaptativo ignorado: {exp_err}")
+
         opportunities.sort(
             key=lambda x: (x.get("potential_score", x.get("score", 0.0)), x.get("score", 0.0)),
             reverse=True,

@@ -239,6 +239,35 @@ class PositionManager:
                 self._clear()
 
         auto_analysis_line = ""
+        # Aprendizado Experiencial Contínuo (aprende com CADA GANHO e CADA PERDA + cenário global)
+        if getattr(self.db, "db_path", None):
+            try:
+                from core.intelligence.adaptive_memory import AdaptiveExperienceEngine
+                from core.macro_intelligence import get_cached_macro_snapshot
+
+                macro_for_learn = get_cached_macro_snapshot()
+                try:
+                    _el_snap = error_learning.ErrorLearningStore(self.db.db_path).get_snapshot(
+                        self.symbol, self.timeframe, order_id=final_order_id
+                    )
+                    if isinstance((_el_snap or {}).get("parameters"), dict):
+                        _merged_macro = dict(macro_for_learn or {})
+                        for _mk, _mv in _el_snap["parameters"].items():
+                            if _mk not in _merged_macro and _mv is not None:
+                                _merged_macro[_mk] = _mv
+                        macro_for_learn = _merged_macro
+                except Exception:
+                    pass
+                AdaptiveExperienceEngine(self.db.db_path).record_trade_outcome(
+                    symbol=self.symbol,
+                    side=side_u,
+                    pnl_usd=float(pnl_usd),
+                    pnl_pct=float(pnl_pct),
+                    macro_snapshot=macro_for_learn,
+                    reason=reason,
+                )
+            except Exception:
+                pass
         if pnl_usd < 0 and getattr(self.db, "db_path", None):
             try:
                 el_store = error_learning.ErrorLearningStore(self.db.db_path)
