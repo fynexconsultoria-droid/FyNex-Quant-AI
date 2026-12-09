@@ -159,7 +159,7 @@ export async function fetchXtbCopilotSignals() {
 
     const statusEl = document.getElementById("copilotMarketStatus");
     const badgeEl = document.getElementById("copilotModeBadge");
-    if (statusEl) statusEl.textContent = `Binance: Cripto Automático • XTB: ${data.status_message || "Monitorando"}`;
+    if (statusEl) statusEl.textContent = `Exness MT5: Multi-Ativos • ${data.status_message || "Monitorando"}`;
     if (badgeEl) {
       badgeEl.textContent = data.market_open
         ? `🟢 XTB ABERTO • ${data.new_count || 0} novo(s)`

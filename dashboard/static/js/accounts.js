@@ -35,7 +35,7 @@ export function applyAccountTheme(account) {
 
   document.title =
     acc === "live"
-      ? "FyNex Quant AI — CONTA REAL (Dinheiro Real • Binance Spot)"
+      ? "FyNex Quant AI — CONTA REAL (Dinheiro Real • Exness MT5)"
       : "FyNex Quant AI — CONTA DEMO (Treinamento & Simulação IA)";
 
   const btnDemo = document.getElementById("btnSwitchDemo");
@@ -53,7 +53,7 @@ export function applyAccountTheme(account) {
       pill.textContent = "💎 CONTA REAL (LIVE)";
       pill.className = "acc-banner-pill live";
     }
-    if (title) title.textContent = "Ambiente de Operação Real — Binance Spot (Dinheiro Real)";
+    if (title) title.textContent = "Ambiente de Operação Real — Exness MT5 (Dinheiro Real)";
     if (desc) {
       desc.textContent =
         "Modo Sniper (só alto potencial ≥78 pts) em gráficos 1h+, pesquisa pré-ordem (Bolsas + Notícias), Demo treinando 24/7 e execução automática com notificação imediata de abertura.";
