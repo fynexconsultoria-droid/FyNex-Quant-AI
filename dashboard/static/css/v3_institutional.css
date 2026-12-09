@@ -205,18 +205,6 @@ body[data-account="live"] .brand-name .highlight {
   margin-top: 0.1rem;
 }
 
-.brand-version-chip {
-  font-family: var(--font-mono);
-  font-size: 0.62rem;
-  font-weight: 700;
-  padding: 0.14rem 0.4rem;
-  border-radius: 5px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: var(--text-muted);
-  flex-shrink: 0;
-}
-
 /* Account Switcher — Prime Brokerage Segmented Card */
 .account-switcher-card {
   margin: 0;
@@ -365,24 +353,6 @@ body[data-account="live"] .brand-name .highlight {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.nav-kbd {
-  font-family: var(--font-mono);
-  font-size: 0.61rem;
-  font-weight: 600;
-  color: var(--text-dim);
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.07);
-  border-radius: 4px;
-  padding: 0.05rem 0.32rem;
-  line-height: 1.3;
-  flex-shrink: 0;
-}
-
-.sidebar-nav .nav-item.active .nav-kbd {
-  border-color: rgba(255, 255, 255, 0.15);
-  color: var(--text-secondary);
 }
 
 .nav-pill {
@@ -571,31 +541,7 @@ body[data-account="demo"] .topbar {
   color: var(--text-dim);
 }
 
-/* Command Palette Trigger Button (Ctrl+K) */
-.cmd-trigger-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.48rem;
-  height: 32px;
-  padding: 0 0.65rem;
-  border-radius: 7px;
-  background: #11141c;
-  border: 1px solid var(--border-subtle);
-  color: var(--text-muted);
-  font-family: var(--font-sans);
-  font-size: 0.76rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
-  white-space: nowrap;
-}
-
-.cmd-trigger-btn:hover {
-  background: #171b26;
-  border-color: var(--border-strong);
-  color: var(--text-main);
-}
-
+/* Command Palette Shortcut Badge (usado no modal Ctrl+K) */
 .cmd-trigger-kbd {
   font-family: var(--font-mono);
   font-size: 0.64rem;
@@ -1369,10 +1315,6 @@ button:focus-visible {
   .copilot-tg-grid {
     grid-template-columns: minmax(0, 1fr) 150px minmax(0, 1fr) auto;
   }
-
-  .cmd-trigger-label {
-    display: none;
-  }
 }
 
 @media (max-width: 1180px) {
@@ -1426,10 +1368,6 @@ button:focus-visible {
 @media (max-width: 680px) {
   .topbar {
     padding: 0.45rem 0.65rem;
-  }
-
-  .cmd-trigger-btn {
-    display: none;
   }
 
   .dashboard-container {
