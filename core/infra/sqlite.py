@@ -13,7 +13,7 @@ import re
 import sqlite3
 import threading
 from contextlib import contextmanager
-from typing import Callable, Dict, Iterator, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, Optional, Tuple
 
 _SQL_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -49,12 +49,16 @@ def connect_sqlite(
     conn = sqlite3.connect(db_path, timeout=timeout, isolation_level=isolation_level)
     conn.row_factory = sqlite3.Row
     conn.execute(f"PRAGMA busy_timeout={int(timeout * 1000)};")
+    if configure_pragmas:
+        conn.execute("PRAGMA cache_size=-16000;")
+        conn.execute("PRAGMA temp_store=MEMORY;")
+        if db_path and db_path != ":memory:":
+            conn.execute("PRAGMA mmap_size=67108864;")
     if readonly:
         conn.execute("PRAGMA query_only=ON;")
     elif configure_pragmas:
         conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.execute("PRAGMA cache_size=-4000;")
-        conn.execute("PRAGMA temp_store=MEMORY;")
+        conn.execute("PRAGMA foreign_keys=ON;")
     return conn
 
 
@@ -107,6 +111,67 @@ def sqlite_readonly_optional(
         return
     with sqlite_connection(db_path, timeout=timeout, readonly=True) as conn:
         yield conn
+
+
+def maintain_sqlite_database(
+    db_path: str,
+    *,
+    vacuum: bool = False,
+    analyze: bool = True,
+    backup_path: Optional[str] = None,
+    timeout: float = 30.0,
+) -> Dict[str, Any]:
+    """
+    Executa manutenção segura do banco SQLite:
+    - Backup online atômico opcional (`conn.backup()`)
+    - Checkpoint WAL (`PRAGMA wal_checkpoint(TRUNCATE)`)
+    - Atualização de estatísticas (`ANALYZE` + `PRAGMA optimize`)
+    - Compactação opcional (`VACUUM`) para recuperar páginas livres
+    - Verificação completa de integridade (`PRAGMA integrity_check`)
+    """
+    if not db_path or not os.path.exists(db_path):
+        raise FileNotFoundError(f"Banco SQLite não encontrado: {db_path}")
+
+    size_before = os.path.getsize(db_path)
+    conn = sqlite3.connect(db_path, timeout=timeout, isolation_level=None)
+    try:
+        conn.execute(f"PRAGMA busy_timeout={int(timeout * 1000)};")
+        if backup_path:
+            parent = os.path.dirname(os.path.abspath(backup_path))
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            dst = sqlite3.connect(backup_path, timeout=timeout)
+            try:
+                conn.backup(dst)
+            finally:
+                dst.close()
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        if analyze:
+            conn.execute("ANALYZE;")
+        conn.execute("PRAGMA optimize;")
+        if vacuum:
+            conn.execute("VACUUM;")
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+        integrity_row = conn.execute("PRAGMA integrity_check;").fetchone()
+        integrity = str(integrity_row[0]) if integrity_row else "unknown"
+        freelist = int((conn.execute("PRAGMA freelist_count;").fetchone() or [0])[0] or 0)
+        page_count = int((conn.execute("PRAGMA page_count;").fetchone() or [0])[0] or 0)
+        jmode = str((conn.execute("PRAGMA journal_mode;").fetchone() or [""])[0]).lower()
+    finally:
+        conn.close()
+
+    size_after = os.path.getsize(db_path)
+    return {
+        "db_path": db_path,
+        "journal_mode": jmode,
+        "integrity": integrity,
+        "size_before_mb": round(size_before / (1024 * 1024), 2),
+        "size_after_mb": round(size_after / (1024 * 1024), 2),
+        "saved_mb": round((size_before - size_after) / (1024 * 1024), 2),
+        "page_count": page_count,
+        "freelist_count": freelist,
+        "backup_path": backup_path or "",
+    }
 
 
 def table_exists(conn: sqlite3.Connection, table_name: str) -> bool:

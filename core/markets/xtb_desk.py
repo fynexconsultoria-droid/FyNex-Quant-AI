@@ -86,7 +86,9 @@ class XTBDeskStore(SQLiteStoreBase):
             """)
             ensure_column(conn, "xtb_trades", "account", "TEXT NOT NULL DEFAULT 'demo'")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_xtb_positions_status_sym ON xtb_positions (status, symbol);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_xtb_positions_acc_status ON xtb_positions (account, status, symbol);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_xtb_trades_closed_at ON xtb_trades (closed_at DESC);")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_xtb_trades_acc_closed ON xtb_trades (account, closed_at DESC);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_xtb_trades_cat_closed ON xtb_trades (category, closed_at DESC);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_xtb_trades_sym_id ON xtb_trades (symbol, id DESC);")
 

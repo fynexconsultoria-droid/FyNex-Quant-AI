@@ -33,10 +33,10 @@ def init_trading_database_schema(conn: sqlite3.Connection) -> None:
         );
     """)
     ensure_column(cursor, "ohlcv_candles", "spread", "REAL NOT NULL DEFAULT 0.0")
-    cursor.execute("""
-        CREATE INDEX IF NOT EXISTS idx_ohlcv_sym_tf_ts
-        ON ohlcv_candles(symbol, timeframe, timestamp DESC);
-    """)
+    # UNIQUE(symbol, timeframe, timestamp) já provê índice B-tree nativo para buscas ASC e DESC;
+    # remove índices duplicados legados que duplicavam 240k+ linhas e lentificavam gravações.
+    cursor.execute("DROP INDEX IF EXISTS idx_candles_lookup;")
+    cursor.execute("DROP INDEX IF EXISTS idx_ohlcv_sym_tf_ts;")
 
     # 2. Previsões do modelo e feedback de acerto/erro
     cursor.execute("""
@@ -56,6 +56,11 @@ def init_trading_database_schema(conn: sqlite3.Connection) -> None:
             is_correct INTEGER,
             UNIQUE(symbol, timeframe, candle_timestamp)
         );
+    """)
+    cursor.execute("DROP INDEX IF EXISTS idx_pred_eval;")
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_pred_sym_tf_id
+        ON predictions(symbol, timeframe, id DESC);
     """)
     cursor.execute("""
         CREATE INDEX IF NOT EXISTS idx_pred_resolved
@@ -106,6 +111,8 @@ def init_trading_database_schema(conn: sqlite3.Connection) -> None:
     ]:
         ensure_column(cursor, "simulated_trades", col_name, col_def)
 
+    cursor.execute("DROP INDEX IF EXISTS idx_trades_mode;")
+    cursor.execute("DROP INDEX IF EXISTS idx_trades_sym_tf;")
     cursor.execute("""
         CREATE INDEX IF NOT EXISTS idx_trades_sym_tf_id
         ON simulated_trades(symbol, timeframe, id DESC);
@@ -113,6 +120,10 @@ def init_trading_database_schema(conn: sqlite3.Connection) -> None:
     cursor.execute("""
         CREATE INDEX IF NOT EXISTS idx_trades_mode_id
         ON simulated_trades(mode, id DESC);
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_trades_mode_exit
+        ON simulated_trades(mode, exit_time DESC);
     """)
     cursor.execute("""
         CREATE INDEX IF NOT EXISTS idx_trades_sym_tf_mode_id
@@ -361,6 +372,10 @@ def init_trading_database_schema(conn: sqlite3.Connection) -> None:
     cursor.execute("""
         CREATE INDEX IF NOT EXISTS idx_shadow_pred_sym_tf_ts
         ON shadow_predictions(symbol, timeframe, candle_timestamp DESC);
+    """)
+    cursor.execute("""
+        CREATE INDEX IF NOT EXISTS idx_shadow_pred_sym_tf_id
+        ON shadow_predictions(symbol, timeframe, id DESC);
     """)
     for col_name, col_def in [
         ("tp_pct", "REAL"),
