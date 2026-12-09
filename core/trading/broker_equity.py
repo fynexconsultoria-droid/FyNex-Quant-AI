@@ -33,11 +33,29 @@ def normalize_account_kind(account: Optional[str]) -> str:
 
 def _persist_exness_snapshot(db: TradingDatabase, acc: str, snap: Dict[str, Any]) -> None:
     try:
+        prev_login = str(db.get_account_setting(f"exness_{acc}_login", "") or "").strip()
+        new_login = str(snap.get("login") or "").strip()
         db.set_account_setting(f"exness_{acc}_equity_usd", f"{float(snap['equity_usd']):.4f}")
         db.set_account_setting(f"exness_{acc}_balance_usd", f"{float(snap['balance_usd']):.4f}")
         db.set_account_setting(f"exness_{acc}_free_margin_usd", f"{float(snap['free_margin_usd']):.4f}")
         db.set_account_setting(f"exness_{acc}_currency", str(snap.get("currency") or "USD"))
         db.set_account_setting(f"exness_{acc}_synced_at", str(snap.get("synced_at") or ""))
+        if new_login:
+            db.set_account_setting(f"exness_{acc}_login", new_login)
+        if new_login and prev_login and new_login != prev_login:
+            logger.info(
+                f"🔄 [EXNESS ACCOUNT SWITCH] Conta {acc.upper()} trocada no MT5: "
+                f"login {prev_login} → {new_login} (moeda={snap.get('currency', 'USD')}, "
+                f"saldo=${float(snap['balance_usd']):.2f}). Sincronizando Mini-Caixa..."
+            )
+            try:
+                from core.trading.micro_bankroll import MicroBankrollManager
+
+                mbm = MicroBankrollManager(db_path=db.db_path, account=acc)
+                detected_type = "cent" if snap.get("is_cent_account") else "standard"
+                mbm.update_config(account_type=detected_type)
+            except Exception:
+                pass
     except Exception:
         pass
 
@@ -93,6 +111,24 @@ def resolve_broker_account_type(
 
 def clear_exness_equity_cache() -> None:
     _EQUITY_CACHE.clear()
+
+
+def invalidate_exness_account_cache(
+    account: Optional[str] = None,
+    *,
+    db_path: str = DEFAULT_DB_PATH,
+) -> None:
+    """Limpa cache em memória e snapshot persistido no SQLite ao trocar de conta Exness."""
+    _EQUITY_CACHE.clear()
+    try:
+        db = TradingDatabase(db_path=db_path)
+        targets = (normalize_account_kind(account),) if account else ("demo", "live")
+        with db._get_connection() as conn:
+            for acc in targets:
+                conn.execute("DELETE FROM account_settings WHERE key LIKE ?", (f"exness_{acc}_%",))
+            conn.commit()
+    except Exception:
+        pass
 
 
 def fetch_exness_account_equity(

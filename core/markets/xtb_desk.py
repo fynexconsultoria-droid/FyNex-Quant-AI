@@ -698,16 +698,17 @@ class XTBDeskStore(SQLiteStoreBase):
                 del_cur = conn.execute("DELETE FROM xtb_positions WHERE id = ?", (pos["id"],))
                 if del_cur.rowcount != 1:
                     raise ValueError(f"Posição #{position_id} já foi fechada por outra operação.")
+                pos_acc = "live" if str(pos.get("account") or "demo").strip().lower() == "live" else "demo"
                 ins_cur = conn.execute(
                     """
                     INSERT INTO xtb_trades
-                        (symbol, category, side, lots, leverage, entry_price, exit_price, margin_usd, pnl_usd, pnl_pct, reason, opened_at, closed_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        (symbol, category, side, lots, leverage, entry_price, exit_price, margin_usd, pnl_usd, pnl_pct, reason, opened_at, closed_at, account)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         pos["symbol"], pos["category"], pos["side"], pos["lots"], pos["leverage"],
                         pos["entry_price"], exit_price, pos["margin_usd"], pnl_usd, pnl_pct,
-                        reason, pos["opened_at"], closed_at,
+                        reason, pos["opened_at"], closed_at, pos_acc,
                     ),
                 )
                 trade_id = ins_cur.lastrowid

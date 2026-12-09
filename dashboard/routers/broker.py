@@ -67,6 +67,14 @@ def save_broker_config(payload: BrokerConfigPayload):
             terminal_path=payload.terminal_path or "",
             symbol_suffix=payload.symbol_suffix or "",
         )
+        # Limpa imediatamente cache da conta antiga ao trocar credenciais na Exness
+        target_acc = "demo" if saved.get("is_demo", True) else "live"
+        try:
+            from core.trading.broker_equity import invalidate_exness_account_cache
+
+            invalidate_exness_account_cache(target_acc, db_path=_db_path())
+        except Exception:
+            pass
         test_res = mt5_broker.test_mt5_connection() if saved["has_credentials"] else {
             "success": False,
             "connected": False,
@@ -91,6 +99,18 @@ def save_broker_config(payload: BrokerConfigPayload):
                     "mas foi marcada como DEMO. Modo revertido para PAPER por segurança — corrija o ambiente."
                 ),
             )
+        # Sincroniza saldo real e moeda (USD Standard vs USC Cent) da nova conta imediatamente
+        if test_res.get("connected"):
+            try:
+                from core.trading.broker_equity import fetch_exness_account_equity
+                from core.trading.micro_bankroll import MicroBankrollManager
+
+                new_snap = fetch_exness_account_equity(target_acc, db_path=_db_path(), force_refresh=True)
+                if str(new_snap.get("source") or "fallback_local") != "fallback_local":
+                    det_type = "cent" if new_snap.get("is_cent_account") else "standard"
+                    MicroBankrollManager(db_path=_db_path(), account=target_acc).update_config(account_type=det_type)
+            except Exception:
+                pass
         running, _ = _check_is_bot_running()
         msg = "Configurações da Corretora MetaTrader 5 salvas com sucesso!"
         if running:
@@ -213,7 +233,16 @@ def open_broker_order(payload: BrokerOrderPayload):
                 else None
             )
             if margin_est is not None and margin_est > 0:
-                est_amount = max(est_amount, float(margin_est))
+                usd_fac = 1.0
+                try:
+                    acct_m = mt5_broker.get_mt5_account_summary() or {}
+                    if acct_m.get("connected") and acct_m.get("currency"):
+                        fac_m = mt5_broker.currency_to_usd_factor(str(acct_m["currency"]))
+                        if fac_m is not None and fac_m > 0:
+                            usd_fac = float(fac_m)
+                except Exception:
+                    usd_fac = 1.0
+                est_amount = max(est_amount, float(margin_est) * usd_fac)
             elif ref_px > 0:
                 from core.markets.catalog import MARKET_INSTRUMENTS
                 from core.markets.xtb_desk import XTBDeskStore

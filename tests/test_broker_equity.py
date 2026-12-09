@@ -412,3 +412,105 @@ def test_native_mt5_execute_guard_protects_live_and_demo_usd_and_allows_valid_ce
     assert res_demo_block["success"] is False
     assert "TRAVA MT5 DEMO" in res_demo_block["message"]
     assert fake_demo_usd.sent == []
+
+
+def test_cent_account_positions_and_close_deal_convert_usc_to_usd(tmp_path, monkeypatch):
+    """Em conta Standard Cent (USC), profit_usd / swap_usd / net_pnl_usd devem dividir por 100 (nunca 100x inflados)."""
+    from types import SimpleNamespace
+    from core.mt5 import client as mt5_client
+    from core.mt5 import orders as mt5_orders
+
+    class _FakeCentMT5:
+        ACCOUNT_TRADE_MODE_DEMO = 0
+        ACCOUNT_TRADE_MODE_REAL = 2
+        POSITION_TYPE_BUY = 0
+        DEAL_ENTRY_OUT = 1
+        DEAL_REASON_TP = 5
+
+        def initialize(self, *a, **k): return True
+        def login(self, *a, **k): return True
+        def terminal_info(self): return SimpleNamespace(connected=True)
+        def account_info(self):
+            return SimpleNamespace(
+                company="Exness", server="Exness-MT5Real", login=88888, name="Cent",
+                trade_mode=2, currency="USC", balance=5263.0, equity=5763.0,
+                margin_free=5100.0, margin=163.0, margin_level=3500.0, leverage=200, trade_allowed=True,
+            )
+        def positions_get(self, **k):
+            return [SimpleNamespace(
+                ticket=55501, symbol="EURUSDc", type=0, volume=0.5,
+                price_open=1.08, price_current=1.09, sl=1.07, tp=1.10,
+                profit=500.0, swap=-20.0, comment="CentTest",
+            )]
+        def history_deals_get(self, position=None, **k):
+            return [SimpleNamespace(
+                ticket=99901, entry=1, volume=0.5, price=1.09,
+                profit=500.0, swap=-20.0, commission=-10.0, fee=0.0, reason=5,
+            )]
+
+    monkeypatch.setattr(mt5_client, "_import_mt5", lambda: _FakeCentMT5())
+    summary = mt5_orders.get_mt5_account_summary()
+    assert summary["connected"] is True
+    assert summary["positions"][0]["profit_usd"] == 5.0
+    assert summary["positions"][0]["swap_usd"] == -0.2
+    assert summary["floating_pnl_usd"] == 4.8
+
+    open_list = mt5_orders.list_mt5_open_positions()
+    assert open_list[0]["profit_usd"] == 5.0
+
+    deal = mt5_orders.get_mt5_position_close_deal(55501)
+    assert deal is not None
+    assert deal["net_pnl_usd"] == 4.7  # (500 - 20 - 10) * 0.01 = $4.70
+
+
+def test_xtb_desk_close_position_preserves_live_account_and_switch_invalidates_cache(tmp_path, monkeypatch):
+    """Fechamento no XTBDeskStore preserva coluna `account='live'` e troca de login sincroniza moeda automaticamente."""
+    import sqlite3
+    from core.markets.xtb_desk import XTBDeskStore
+    from core.trading.micro_bankroll import MicroBankrollManager
+
+    db_path = str(tmp_path / "audit_switch.db")
+    TradingDatabase(db_path)
+    desk = XTBDeskStore(db_path=db_path)
+
+    pos = desk.open_position(
+        "EUR/USD", "BUY", lots=0.05, leverage=30,
+        quote_override={"price": 1.08, "bid": 1.08, "ask": 1.08},
+        route_mt5=False, account="live", account_type="cent",
+    )
+    desk.close_position(
+        pos["id"], reason="MANUAL",
+        quote_override={"price": 1.085, "bid": 1.085, "ask": 1.085},
+        sync_mt5=False,
+    )
+    conn = sqlite3.connect(db_path)
+    acc_saved = conn.execute("SELECT account FROM xtb_trades ORDER BY id DESC LIMIT 1").fetchone()[0]
+    conn.close()
+    assert acc_saved == "live"
+
+    # Simula troca de login no MT5: login 11111 (USD) -> login 22222 (USC Cent)
+    be.clear_exness_equity_cache()
+    mbm = MicroBankrollManager(db_path=db_path, account="demo")
+    mbm.update_config(account_type="standard")
+    monkeypatch.setattr(be.mt5_broker, "load_mt5_config", lambda: {"has_credentials": True, "is_demo": True, "server": "Exness-MT5Trial"})
+    monkeypatch.setattr(
+        be.mt5_broker, "get_mt5_account_summary",
+        lambda: {"connected": True, "account_type": "DEMO", "currency": "USD", "equity": 100.0, "balance": 100.0, "free_margin": 100.0, "login": 11111},
+    )
+    s1 = be.fetch_exness_account_equity("demo", db_path=db_path, force_refresh=True, allow_live_mt5_in_pytest=True)
+    assert s1["login"] == 11111
+    assert mbm.get_config()["account_type"] == "standard"
+
+    monkeypatch.setattr(
+        be.mt5_broker, "get_mt5_account_summary",
+        lambda: {"connected": True, "account_type": "DEMO", "currency": "USC", "equity": 5263.0, "balance": 5263.0, "free_margin": 5263.0, "login": 22222},
+    )
+    s2 = be.fetch_exness_account_equity("demo", db_path=db_path, force_refresh=True, allow_live_mt5_in_pytest=True)
+    assert s2["login"] == 22222
+    assert s2["is_cent_account"] is True
+    assert mbm.get_config()["account_type"] == "cent"
+
+    be.invalidate_exness_account_cache("demo", db_path=db_path)
+    monkeypatch.setattr(be.mt5_broker, "get_mt5_account_summary", lambda: {"connected": False})
+    s3 = be.fetch_exness_account_equity("demo", db_path=db_path, force_refresh=True, allow_live_mt5_in_pytest=True)
+    assert s3["source"] == "fallback_local"

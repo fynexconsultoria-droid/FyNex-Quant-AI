@@ -32,10 +32,27 @@ def _check_live_safety_guard(*args: Any, **kwargs: Any) -> Tuple[bool, str]:
     return _mt5_client._check_live_safety_guard(*args, **kwargs)
 
 
-def _format_mt5_positions(mt5: Any, raw: Any) -> List[Dict[str, Any]]:
+def _resolve_mt5_usd_factor(mt5: Any) -> float:
+    """Retorna fator de conversão da moeda da conta MT5 conectada para USD (USC => 0.01, USD => 1.0)."""
+    try:
+        info = mt5.account_info() if hasattr(mt5, "account_info") else None
+        if info is not None:
+            cur = str(getattr(info, "currency", "USD") or "USD").strip().upper()
+            fac = currency_to_usd_factor(cur)
+            if fac is not None and fac > 0:
+                return float(fac)
+    except Exception:
+        pass
+    return 1.0
+
+
+def _format_mt5_positions(mt5: Any, raw: Any, *, usd_factor: float = 1.0) -> List[Dict[str, Any]]:
     buy_type = getattr(mt5, "POSITION_TYPE_BUY", 0)
+    fac = float(usd_factor) if (usd_factor and usd_factor > 0) else 1.0
     positions: List[Dict[str, Any]] = []
     for p in (raw or []):
+        raw_profit = float(getattr(p, "profit", 0.0) or 0.0)
+        raw_swap = float(getattr(p, "swap", 0.0) or 0.0)
         positions.append({
             "ticket": int(getattr(p, "ticket", 0)),
             "symbol": str(getattr(p, "symbol", "")),
@@ -45,20 +62,22 @@ def _format_mt5_positions(mt5: Any, raw: Any) -> List[Dict[str, Any]]:
             "current_price": float(getattr(p, "price_current", 0.0)),
             "sl_price": float(getattr(p, "sl", 0.0)) or None,
             "tp_price": float(getattr(p, "tp", 0.0)) or None,
-            "profit_usd": round(float(getattr(p, "profit", 0.0)), 2),
-            "swap_usd": round(float(getattr(p, "swap", 0.0)), 2),
+            "profit_usd": round(raw_profit * fac, 2),
+            "swap_usd": round(raw_swap * fac, 2),
+            "profit_raw": round(raw_profit, 2),
             "comment": str(getattr(p, "comment", "")),
         })
     return positions
 
 
 def list_mt5_open_positions(symbol: Optional[str] = None, env_path: Optional[str] = None) -> List[Dict[str, Any]]:
-    """Lista posições abertas na conta MT5 conectada."""
+    """Lista posições abertas na conta MT5 conectada (PnL sempre convertido para USD real)."""
     cfg = load_mt5_config(env_path=env_path)
     with _MT5_LOCK:
         mt5, _ = connect_mt5(env_path=env_path)
         if mt5 is None:
             return []
+        usd_factor = _resolve_mt5_usd_factor(mt5)
         if symbol:
             mt5_sym = resolve_mt5_symbol(symbol, _available_symbol_names(mt5), suffix=cfg["symbol_suffix"])
             raw = mt5.positions_get(symbol=mt5_sym)
@@ -66,7 +85,7 @@ def list_mt5_open_positions(symbol: Optional[str] = None, env_path: Optional[str
             raw = mt5.positions_get()
         if raw is None:
             return []
-        return _format_mt5_positions(mt5, raw)
+        return _format_mt5_positions(mt5, raw, usd_factor=usd_factor)
 
 
 def get_mt5_position_close_deal(ticket: int, env_path: Optional[str] = None) -> Optional[Dict[str, Any]]:
@@ -122,11 +141,13 @@ def get_mt5_position_close_deal(ticket: int, env_path: Optional[str] = None) -> 
             reason_label = "MT5_STOP_OUT"
         else:
             reason_label = "MT5_NATIVE_EXIT"
+        usd_factor = _resolve_mt5_usd_factor(mt5)
         return {
             "ticket": int(ticket),
             "exit_price": exit_px,
             "volume": total_vol,
-            "net_pnl_usd": round(net_profit, 2),
+            "net_pnl_usd": round(net_profit * usd_factor, 2),
+            "net_pnl_raw": round(net_profit, 2),
             "reason": reason_label,
             "deal_id": str(getattr(last_d, "ticket", "")),
         }
@@ -180,16 +201,16 @@ def get_mt5_account_summary(env_path: Optional[str] = None) -> Dict[str, Any]:
                 }
         raw_pos = mt5.positions_get()
         positions_ok = raw_pos is not None
-        positions = _format_mt5_positions(mt5, raw_pos) if positions_ok else []
         acc_type = _account_type_label(mt5, getattr(info, "trade_mode", 0))
         cur_code = str(getattr(info, "currency", "USD") or "USD")
         usd_factor = currency_to_usd_factor(cur_code)
         eff_factor = usd_factor if usd_factor is not None else 1.0
+        positions = _format_mt5_positions(mt5, raw_pos, usd_factor=eff_factor) if positions_ok else []
         raw_balance = float(getattr(info, "balance", 0.0) or 0.0)
         raw_equity = float(getattr(info, "equity", 0.0) or 0.0)
         raw_free_margin = float(getattr(info, "margin_free", 0.0) or 0.0)
         raw_margin = float(getattr(info, "margin", 0.0) or 0.0)
-        raw_floating = sum(float(p["profit_usd"]) + float(p["swap_usd"]) for p in positions)
+        floating_usd = sum(float(p["profit_usd"]) + float(p["swap_usd"]) for p in positions)
         return {
             "success": True,
             "connected": True,
@@ -216,7 +237,7 @@ def get_mt5_account_summary(env_path: Optional[str] = None) -> Dict[str, Any]:
             "trade_allowed": bool(getattr(info, "trade_allowed", True)),
             "positions": positions,
             "open_positions_count": len(positions),
-            "floating_pnl_usd": round(raw_floating * eff_factor, 2),
+            "floating_pnl_usd": round(floating_usd, 2),
         }
 
 

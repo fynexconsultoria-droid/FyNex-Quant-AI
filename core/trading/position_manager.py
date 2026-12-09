@@ -99,13 +99,31 @@ class PositionManager:
         p = pos or self.position
         return bool(p is not None and str(p.order_id or "").startswith("MT5_"))
 
+    def _mt5_usd_factor(self) -> float:
+        """Retorna fator de conversão da conta MT5 vinculada (USC Cent => 0.01, USD Standard => 1.0)."""
+        try:
+            from core.trading.broker_equity import fetch_exness_account_equity
+
+            acc_kind = "live" if self.is_real else "demo"
+            db_p = getattr(self.db, "db_path", None)
+            snap = (
+                fetch_exness_account_equity(acc_kind, db_path=db_p)
+                if db_p
+                else fetch_exness_account_equity(acc_kind)
+            )
+            if str(snap.get("source") or "fallback_local") != "fallback_local" and snap.get("is_cent_account"):
+                return 0.01
+        except Exception:
+            pass
+        return 1.0
+
     def unrealized_pnl_usd(self, current_price: float) -> float:
         if not self.position or not (math.isfinite(float(current_price)) and float(current_price) > 0):
             return 0.0
         pos = self.position
         side_u = (getattr(pos, "side", "BUY") or "BUY").strip().upper()
         if self._is_mt5_position(pos):
-            cs = _contract_size_for(self.symbol)
+            cs = _contract_size_for(self.symbol) * self._mt5_usd_factor()
             return XTBDeskStore.calculate_pnl_usd(
                 self.symbol, side_u, pos.quantity, cs, pos.entry_price, current_price
             )
@@ -126,7 +144,7 @@ class PositionManager:
         assert pos is not None
         qty = quantity if quantity is not None else pos.quantity
         is_mt5 = self._is_mt5_position(pos)
-        cs = _contract_size_for(self.symbol) if is_mt5 else 1.0
+        cs = (_contract_size_for(self.symbol) * self._mt5_usd_factor()) if is_mt5 else 1.0
 
         side_u = (getattr(pos, "side", "BUY") or "BUY").strip().upper()
         if is_mt5:

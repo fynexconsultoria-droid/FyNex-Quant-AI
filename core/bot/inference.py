@@ -275,9 +275,16 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                 # Sempre consulta o saldo disponível real na Exness Demo e dimensiona em cima dele
                 demo_amount = safe_amount
                 exness_note = ""
+                demo_micro_meta = None
                 try:
+                    from core import mt5 as mt5_broker
                     from core.trading.broker_equity import compute_exness_dynamic_order_amount
 
+                    demo_mt5_spec = (
+                        mt5_broker.get_mt5_symbol_spec(runner.symbol)
+                        if hasattr(mt5_broker, "get_mt5_symbol_spec")
+                        else None
+                    )
                     eq_res = compute_exness_dynamic_order_amount(
                         account="demo",
                         symbol=runner.symbol,
@@ -293,6 +300,7 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                             if (runner.positions and runner.positions.risk)
                             else None
                         ),
+                        mt5_spec=demo_mt5_spec,
                     )
                     if not eq_res.get("allowed", True):
                         logger.warning(f"   🛡️ [EXNESS DEMO BLOQUEOU COMPRA] {runner.symbol}: {eq_res.get('reason')}")
@@ -300,8 +308,9 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                     if eq_res.get("equity_usd") is not None:
                         demo_amount = float(eq_res["amount_usdt"])
                         exness_note = f" | {eq_res.get('note', '')}"
+                        demo_micro_meta = eq_res.get("micro_plan_meta")
                 except Exception as eq_err:
-                    logger.debug(f"[EXNESS DEMO SIZING] Fallback para safe_amount: {eq_err}")
+                    logger.warning(f"[EXNESS DEMO SIZING] Falha ao dimensionar em {runner.symbol}: {eq_err}")
                 logger.info(
                     f"   🛡️ [ENTRADA APROVADA DEMO] IA ({prob_up:.1%} >= {effective_confidence:.1%}) | "
                     f"Alvo Dinâmico: TP {dyn_tp*100:.2f}% / SL {dyn_sl*100:.2f}% | "
@@ -319,6 +328,7 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                         "macro": dict(runner.last_macro) if runner.last_macro else None,
                         "candle_timestamp": closed_ts,
                         "prediction_id": pred_id,
+                        "micro_bankroll_plan": demo_micro_meta,
                     },
                 )
         else:
@@ -414,9 +424,16 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                 # Sempre consulta o saldo disponível real na Exness Demo e dimensiona a venda em cima dele
                 demo_amount = safe_amount
                 exness_note = ""
+                demo_micro_meta_sell = None
                 try:
+                    from core import mt5 as mt5_broker
                     from core.trading.broker_equity import compute_exness_dynamic_order_amount
 
+                    demo_mt5_spec_sell = (
+                        mt5_broker.get_mt5_symbol_spec(runner.symbol)
+                        if hasattr(mt5_broker, "get_mt5_symbol_spec")
+                        else None
+                    )
                     eq_res = compute_exness_dynamic_order_amount(
                         account="demo",
                         symbol=runner.symbol,
@@ -432,6 +449,7 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                             if (runner.positions and runner.positions.risk)
                             else None
                         ),
+                        mt5_spec=demo_mt5_spec_sell,
                     )
                     if not eq_res.get("allowed", True):
                         logger.warning(f"   🛡️ [EXNESS DEMO BLOQUEOU VENDA] {runner.symbol}: {eq_res.get('reason')}")
@@ -439,8 +457,9 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                     if eq_res.get("equity_usd") is not None:
                         demo_amount = float(eq_res["amount_usdt"])
                         exness_note = f" | {eq_res.get('note', '')}"
+                        demo_micro_meta_sell = eq_res.get("micro_plan_meta")
                 except Exception as eq_err:
-                    logger.debug(f"[EXNESS DEMO SIZING SELL] Fallback para safe_amount: {eq_err}")
+                    logger.warning(f"[EXNESS DEMO SIZING SELL] Falha ao dimensionar em {runner.symbol}: {eq_err}")
                 logger.info(
                     f"   🛡️ [VENDA APROVADA DEMO] IA ({prob_down:.1%} >= {effective_confidence:.1%}) | "
                     f"Alvo Dinâmico: TP {dyn_tp*100:.2f}% / SL {dyn_sl*100:.2f}% | "
@@ -460,6 +479,7 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                         "candle_timestamp": closed_ts,
                         "prediction_id": pred_id,
                         "side": "SELL",
+                        "micro_bankroll_plan": demo_micro_meta_sell,
                     },
                 )
         else:
