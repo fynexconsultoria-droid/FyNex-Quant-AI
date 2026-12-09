@@ -1,0 +1,218 @@
+"""
+Agendador Autopiloto 24/7 — Operação Sem Intervenção (FyNex Quant AI)
+=====================================================================
+Garante que o sistema possa rodar 7+ dias contínuos sem intervenção manual:
+1. A cada 4 horas:
+   - Sincroniza Funding Rate, Open Interest e Long/Short Ratio (Binance Futures)
+   - Captura spreads reais ao vivo da Exness MT5 (`spread_ticks_agg`)
+   - Avalia sinais contrafactuais pendentes (`ai_counterfactual_outcomes`)
+2. A cada 24 horas:
+   - Atualiza séries macro oficiais FRED (`10Y-2Y`, `FEDFUNDS`, `UNRATE`) e calendário `market_events`
+   - Executa backup online atômico do SQLite em `backups/` (rotação automática de 7 dias)
+     + `PRAGMA wal_checkpoint(TRUNCATE)` + `ANALYZE` + `PRAGMA optimize`
+3. A cada verificação (60s):
+   - Vigia se o botão "Algo Trading" do MetaTrader 5 está ativado (alerta imediato no Telegram se desligado!)
+   - Dispara o Resumo Diário consolidado às 21h (BRT) no Telegram automaticamente.
+"""
+
+from __future__ import annotations
+
+import os
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from core.database import TradingDatabase
+from core.infra.sqlite import maintain_sqlite_database
+from core.logging_setup import BASE_DIR, DEFAULT_DB_PATH, logger
+
+MICROSTRUCTURE_INTERVAL_SEC = 4 * 3600.0   # 4 horas
+MACRO_CALENDAR_INTERVAL_SEC = 24 * 3600.0  # 24 horas
+DB_BACKUP_INTERVAL_SEC = 24 * 3600.0       # 24 horas
+DEFAULT_BACKUP_RETENTION_DAYS = 7
+
+_AUTOPILOT_LOCK = threading.Lock()
+_LAST_ALGO_TRADING_STATE: Optional[bool] = None
+_LAST_ALGO_ALERT_TS: float = 0.0
+_ALGO_ALERT_REMIND_SEC = 4 * 3600.0
+
+
+def _read_ts(db: TradingDatabase, key: str) -> float:
+    try:
+        raw = db.get_account_setting(key, "0")
+        return float(raw or 0.0)
+    except Exception:
+        return 0.0
+
+
+def _write_ts(db: TradingDatabase, key: str, ts: float) -> None:
+    try:
+        db.set_account_setting(key, f"{float(ts):.0f}")
+    except Exception:
+        pass
+
+
+def rotate_daily_backups(backup_dir: str, keep: int = DEFAULT_BACKUP_RETENTION_DAYS) -> int:
+    """Mantém apenas os `keep` backups diários mais recentes em `backup_dir`."""
+    p = Path(backup_dir)
+    if not p.exists():
+        return 0
+    files = sorted(p.glob("trading_data_*.db"), key=lambda x: x.stat().st_mtime, reverse=True)
+    removed = 0
+    for old in files[max(1, int(keep)):]:
+        try:
+            old.unlink()
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def run_autopilot_tick(
+    *,
+    db_path: str = DEFAULT_DB_PATH,
+    backup_dir: Optional[str] = None,
+    now_ts: Optional[float] = None,
+    probe_network: bool = True,
+    notify_fn: Optional[Any] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Executa todas as rotinas autônomas vencidas (idempotente, isolado contra exceções).
+    Retorna lista de eventos executados para telemetria e testes.
+    """
+    global _LAST_ALGO_TRADING_STATE, _LAST_ALGO_ALERT_TS
+
+    now = float(now_ts) if now_ts is not None else time.time()
+    events: List[Dict[str, Any]] = []
+    db = TradingDatabase(db_path=db_path)
+
+    def _notify(msg: str) -> None:
+        if notify_fn is not None:
+            try:
+                notify_fn(msg)
+            except Exception:
+                pass
+            return
+        try:
+            from core.notifications.telegram import send_telegram_message
+
+            send_telegram_message(msg)
+        except Exception:
+            pass
+
+    # 1. Watchdog do botão "Algo Trading" no MetaTrader 5 (evita retcode=10027 silencioso por dias!)
+    try:
+        from core import mt5 as mt5_broker
+
+        acct = mt5_broker.get_mt5_account_summary()
+        if acct and acct.get("connected"):
+            algo_on = bool(acct.get("algo_trading_enabled", True))
+            with _AUTOPILOT_LOCK:
+                prev_algo = _LAST_ALGO_TRADING_STATE
+                last_alert = _LAST_ALGO_ALERT_TS
+                _LAST_ALGO_TRADING_STATE = algo_on
+
+            if not algo_on and (prev_algo is None or prev_algo is True or (now - last_alert) >= _ALGO_ALERT_REMIND_SEC):
+                with _AUTOPILOT_LOCK:
+                    _LAST_ALGO_ALERT_TS = now
+                _notify(
+                    "⚠️ ALGO TRADING DESATIVADO NO METATRADER 5!\n\n"
+                    f"• Conta conectada: Exness {acct.get('account_type', 'DEMO')} (login {acct.get('login')})\n"
+                    "• Problema: o botão 'Algo Trading' no topo do MT5 está vermelho (retcode 10027).\n"
+                    "• Ação: clique em 'Algo Trading' no MetaTrader 5 para liberar as operações da IA."
+                )
+                events.append({"task": "mt5_algo_trading_disabled", "login": acct.get("login")})
+            elif algo_on and prev_algo is False:
+                _notify(
+                    f"✅ ALGO TRADING REATIVADO NO METATRADER 5!\n"
+                    f"• Conta Exness {acct.get('account_type', 'DEMO')} (login {acct.get('login')}) pronta para operar."
+                )
+                events.append({"task": "mt5_algo_trading_recovered", "login": acct.get("login")})
+    except Exception as exc:
+        logger.debug(f"[AUTOPILOT] Aviso watchdog Algo Trading MT5: {exc}")
+
+    # 2. A cada 4 horas: Microestrutura (Funding, OI, L/S, Spreads reais Exness) + Contrafactual
+    last_ms = _read_ts(db, "autopilot_last_microstructure_ts")
+    if (now - last_ms) >= MICROSTRUCTURE_INTERVAL_SEC:
+        _write_ts(db, "autopilot_last_microstructure_ts", now)
+        try:
+            from core.intelligence.counterfactual import CounterfactualLearningStore
+            from core.intelligence.microstructure import MicrostructureStore
+
+            ms = MicrostructureStore(db_path=db_path)
+            of_res = ms.sync_crypto_orderflow() if probe_network else {}
+            sp_res = ms.sync_live_mt5_spreads()
+            cf_res = CounterfactualLearningStore(db_path=db_path).evaluate_pending_counterfactuals(
+                feed_adaptive_memory=True
+            )
+            events.append({
+                "task": "microstructure_4h_sync",
+                "orderflow_synced": len(of_res),
+                "spreads_captured": len(sp_res),
+                "counterfactual_resolved": int(cf_res.get("resolved", 0)),
+            })
+        except Exception as exc:
+            logger.debug(f"[AUTOPILOT] Falha no sync 4h de microestrutura: {exc}")
+
+    # 3. A cada 24 horas: Séries Macro (OHLCV + FRED) e Calendário Econômico de Alto Impacto
+    last_mac = _read_ts(db, "autopilot_last_macro_sync_ts")
+    if (now - last_mac) >= MACRO_CALENDAR_INTERVAL_SEC:
+        _write_ts(db, "autopilot_last_macro_sync_ts", now)
+        try:
+            from core.intelligence.macro_calendar import MacroCalendarStore
+
+            mc = MacroCalendarStore(db_path=db_path)
+            ohlcv_res = mc.sync_from_ohlcv_candles(limit_per_series=60)
+            fred_res = mc.sync_fred_public_series(max_rows=120) if probe_network else {}
+            ev_added = mc.seed_upcoming_macro_calendar(months_ahead=6)
+            events.append({
+                "task": "macro_calendar_24h_sync",
+                "ohlcv_series": len(ohlcv_res),
+                "fred_series": len(fred_res),
+                "events_added": ev_added,
+            })
+        except Exception as exc:
+            logger.debug(f"[AUTOPILOT] Falha no sync 24h de macro/calendário: {exc}")
+
+    # 4. A cada 24 horas: Backup online atômico do SQLite (rotação 7 dias) + WAL checkpoint + optimize
+    last_bak = _read_ts(db, "autopilot_last_db_backup_ts")
+    if (now - last_bak) >= DB_BACKUP_INTERVAL_SEC and os.path.exists(db_path):
+        _write_ts(db, "autopilot_last_db_backup_ts", now)
+        try:
+            bdir = backup_dir or os.path.join(BASE_DIR, "backups")
+            day_tag = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y%m%d")
+            bak_file = os.path.join(bdir, f"trading_data_{day_tag}.db")
+            maint = maintain_sqlite_database(db_path, vacuum=False, analyze=True, backup_path=bak_file)
+            pruned = rotate_daily_backups(bdir, keep=DEFAULT_BACKUP_RETENTION_DAYS)
+            events.append({
+                "task": "sqlite_daily_backup_and_maintenance",
+                "integrity": maint.get("integrity"),
+                "backup_path": bak_file,
+                "pruned_old_backups": pruned,
+            })
+            if maint.get("integrity") != "ok":
+                _notify(f"🚨 ALERTA DE INTEGRIDADE DO BANCO SQLITE: {maint.get('integrity')}")
+        except Exception as exc:
+            logger.warning(f"[AUTOPILOT] Falha no backup diário SQLite: {exc}")
+
+    # 5. Resumo Diário consolidado automático no Telegram às 21h (BRT)
+    try:
+        from core.notifications.daily_summary import maybe_send_scheduled_daily_summary
+
+        now_dt = datetime.fromtimestamp(now, tz=timezone.utc)
+        if maybe_send_scheduled_daily_summary(db_path=db_path, now_utc=now_dt):
+            events.append({"task": "daily_summary_21h_sent"})
+    except Exception as exc:
+        logger.debug(f"[AUTOPILOT] Aviso no resumo diário agendado: {exc}")
+
+    return events
+
+
+def reset_autopilot_runtime_state() -> None:
+    """Auxiliar para testes unitários limparem estado em memória."""
+    global _LAST_ALGO_TRADING_STATE, _LAST_ALGO_ALERT_TS
+    with _AUTOPILOT_LOCK:
+        _LAST_ALGO_TRADING_STATE = None
+        _LAST_ALGO_ALERT_TS = 0.0

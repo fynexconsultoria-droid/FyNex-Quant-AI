@@ -186,6 +186,7 @@ def get_mt5_account_summary(env_path: Optional[str] = None) -> Dict[str, Any]:
                 "positions": [],
                 "open_positions_count": 0,
             }
+        term_trade_allowed = True
         if hasattr(mt5, "terminal_info"):
             ti = mt5.terminal_info()
             if ti is None or not bool(getattr(ti, "connected", False)):
@@ -199,6 +200,8 @@ def get_mt5_account_summary(env_path: Optional[str] = None) -> Dict[str, Any]:
                     "positions": [],
                     "open_positions_count": 0,
                 }
+            if hasattr(ti, "trade_allowed"):
+                term_trade_allowed = bool(getattr(ti, "trade_allowed", True))
         raw_pos = mt5.positions_get()
         positions_ok = raw_pos is not None
         acc_type = _account_type_label(mt5, getattr(info, "trade_mode", 0))
@@ -235,6 +238,8 @@ def get_mt5_account_summary(env_path: Optional[str] = None) -> Dict[str, Any]:
             "margin_level": round(float(getattr(info, "margin_level", 0.0) or 0.0), 1),
             "leverage": int(getattr(info, "leverage", 0) or 0),
             "trade_allowed": bool(getattr(info, "trade_allowed", True)),
+            "terminal_trade_allowed": bool(term_trade_allowed),
+            "algo_trading_enabled": bool(term_trade_allowed and bool(getattr(info, "trade_allowed", True))),
             "positions": positions,
             "open_positions_count": len(positions),
             "floating_pnl_usd": round(floating_usd, 2),

@@ -16,6 +16,7 @@
 *.log.*
 logs/
 models/
+backups/
 backup_*/
 bot.pid
 bot.stop

@@ -1128,6 +1128,21 @@ def run_proactive_monitor_tick(
                 pulse_msg = build_market_pulse_report(db_path=db_path, models_dir=models_dir)
                 send_telegram_message(pulse_msg, reply_markup=MENU_INLINE_KEYBOARD)
                 events.append({"event": "market_pulse_sent"})
+        # 4. Autopiloto 7 Dias: sync 4h (microestrutura/spreads/contrafactual), sync 24h (FRED/eventos/backup SQLite),
+        #    watchdog "Algo Trading" MT5 e Resumo Diário 21h BRT
+        try:
+            from core.infra.autopilot_maintenance import run_autopilot_tick
+
+            ap_events = run_autopilot_tick(
+                db_path=db_path,
+                now_ts=now_m,
+                probe_network=probe_network,
+                notify_fn=lambda txt: send_telegram_message(txt, reply_markup=MENU_INLINE_KEYBOARD),
+            )
+            for ape in ap_events:
+                events.append({"event": f"autopilot:{ape.get('task')}", **ape})
+        except Exception as ap_err:
+            logger.debug("Aviso no Autopiloto 24/7: %s", ap_err)
     except Exception as exc:
         logger.debug("Aviso no monitor proativo Telegram: %s", exc)
 
