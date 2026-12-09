@@ -277,11 +277,14 @@ def compute_exness_dynamic_order_amount(
                 mbm.update_config(account_type=detected_type)
                 mb_cfg = mbm.get_config()
 
-        # Na Conta Demo, se o saldo de teste da corretora for maior que o capital-espelho configurado
-        # (ex.: R$ 300), limita a banca de trabalho ao capital configurado (mas nunca acima do saldo livre na Exness)
-        effective_micro_eq = min(eq_val, free_val)
-        if acc == "demo" and mb_cfg.get("enabled") and effective_micro_eq > float(mb_cfg.get("initial_usd", 52.63)):
-            effective_micro_eq = min(effective_micro_eq, max(float(mb_cfg["initial_usd"]), float(mb_cfg.get("high_water_usd", mb_cfg["initial_usd"]))))
+        # Banca de trabalho do Micro-Caixa: NUNCA acima do saldo livre real na Exness,
+        # e limitada à referência oficial configurada (ex.: R$ 300 -> US$ 52,63) quando o saldo
+        # de teste/depósito na corretora for maior que o ciclo ativo.
+        bal_val = float(snap.get("balance_usd") or eq_val)
+        effective_micro_eq = min(eq_val, free_val, bal_val)
+        cycle_cap_usd = max(float(mb_cfg.get("initial_usd", 52.63)), float(mb_cfg.get("high_water_usd", mb_cfg.get("initial_usd", 52.63))))
+        if mb_cfg.get("enabled") and effective_micro_eq > cycle_cap_usd:
+            effective_micro_eq = cycle_cap_usd
 
         if mb_cfg.get("enabled") and effective_micro_eq <= max(150.0, float(mb_cfg.get("target_usd", 105.0)) * 1.5):
             mb_res = mbm.compute_micro_order_sizing(
@@ -294,8 +297,9 @@ def compute_exness_dynamic_order_amount(
                 consecutive_losses=consecutive_losses,
                 mt5_spec=mt5_spec,
                 broker_currency=broker_currency if str(snap.get("source") or "fallback_local") != "fallback_local" else None,
-                free_margin_usd=free_val,
+                free_margin_usd=min(free_val, effective_micro_eq),
                 leverage=int(snap.get("leverage") or 0) or None,
+                realized_balance_usd=bal_val if int(snap.get("open_positions_count") or 0) == 0 else None,
             )
             if not mb_res.get("allowed", False):
                 return {

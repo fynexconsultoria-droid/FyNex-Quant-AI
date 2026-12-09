@@ -457,28 +457,46 @@ class XTBDeskStore(SQLiteStoreBase):
                         except Exception:
                             pass
                         broker_eq = float(exness_snap.get("equity_usd") or 0.0)
+                        broker_bal = float(exness_snap.get("balance_usd") or broker_eq)
                         broker_free = (
                             float(exness_snap["free_margin_usd"])
                             if exness_snap.get("free_margin_usd") is not None
                             else broker_eq
                         )
-                        if broker_eq > 0:
-                            if broker_free < 1.0 or real_est_margin > (broker_free * 0.60):
+                        # Respeita SEMPRE o menor valor entre o saldo real disponível na Exness e o teto do Micro-Caixa (ex.: R$ 300)
+                        working_cap_usd = min(broker_eq, broker_bal) if broker_bal > 0 else broker_eq
+                        try:
+                            from core.trading.micro_bankroll import MicroBankrollManager
+
+                            _mb_guard = MicroBankrollManager(db_path=self.db_path, account=acc_clean).get_config()
+                            if _mb_guard.get("enabled"):
+                                _cycle_cap = max(
+                                    float(_mb_guard["initial_usd"]),
+                                    float(_mb_guard.get("high_water_usd", _mb_guard["initial_usd"])),
+                                )
+                                if working_cap_usd > _cycle_cap:
+                                    working_cap_usd = _cycle_cap
+                        except Exception:
+                            pass
+
+                        if broker_eq > 0 and working_cap_usd > 0:
+                            usable_margin_base = min(broker_free, working_cap_usd)
+                            if broker_free < 1.0 or real_est_margin > (usable_margin_base * 0.40):
                                 raise ValueError(
                                     f"🛡️ [TRAVA EXNESS {acc_clean.upper()}] Ordem {side_u} {lots_f} em {sym} BLOQUEADA: "
                                     f"margem real estimada (${real_est_margin:.2f}, contrato={contract_size:g}, moeda={exness_snap.get('currency','USD')}) "
-                                    f"excede 60% da margem livre na corretora (${broker_free:.2f} | Equity ${broker_eq:.2f})."
+                                    f"excede 40% da base disponível (${usable_margin_base:.2f} | Livre Exness ${broker_free:.2f} | Ref ${working_cap_usd:.2f})."
                                 )
                             if sl_price is not None:
                                 real_sl_loss = abs(
                                     self.calculate_pnl_usd(sym, side_u, lots_f, contract_size, entry_price, sl_price)
                                 )
-                                real_sl_risk_pct = (real_sl_loss / broker_eq) * 100.0
-                                if real_sl_risk_pct > 8.0:
+                                real_sl_risk_pct = (real_sl_loss / working_cap_usd) * 100.0
+                                if real_sl_risk_pct > 6.0:
                                     raise ValueError(
                                         f"🛡️ [TRAVA EXNESS {acc_clean.upper()}] Ordem {side_u} {lots_f} em {sym} BLOQUEADA: "
-                                        f"risco real no Stop Loss (${real_sl_loss:.2f} = {real_sl_risk_pct:.1f}% da conta ${broker_eq:.2f}) "
-                                        f"excede o teto rígido de 8.0% (moeda={exness_snap.get('currency','USD')}, contrato={contract_size:g})."
+                                        f"risco real no Stop Loss (${real_sl_loss:.2f} = {real_sl_risk_pct:.1f}% da base ${working_cap_usd:.2f}) "
+                                        f"excede o teto rígido de 6.0% (moeda={exness_snap.get('currency','USD')}, contrato={contract_size:g})."
                                     )
                         margin_usd = real_est_margin
 

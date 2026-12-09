@@ -219,23 +219,22 @@ def get_micro_bankroll_plan(
     mbm = MicroBankrollManager(db_path=db_path, account=account)
     snap = fetch_exness_account_equity(account=account, db_path=db_path)
     eq_usd = snap.get("equity_usd")
-    # Na primeira leitura da Conta Demo com saldo real Exness, inicializa a base Demo sem disparar falso rollover
-    if account == "demo" and eq_usd is not None and float(eq_usd) > 0 and not mbm.has_persisted_config():
-        rate = mbm.get_config()["usd_brl_rate"]
-        mbm.update_config(
-            enabled=True,
-            initial_brl=round(float(eq_usd) * rate, 2),
-            target_multiplier=2.0,
-            account_type="cent" if snap.get("is_cent_account") else "standard",
-            auto_advance_cycle=True,
-            reset_cycle=True,
-        )
-    elif snap.get("is_cent_account"):
+    bal_usd = snap.get("balance_usd")
+    has_broker = str(snap.get("source") or "fallback_local") != "fallback_local"
+    if has_broker and snap.get("currency"):
         cfg = mbm.get_config()
-        if cfg.get("account_type") != "cent":
-            mbm.update_config(account_type="cent")
+        detected_type = "cent" if snap.get("is_cent_account") else "standard"
+        if cfg.get("account_type") != detected_type:
+            mbm.update_config(account_type=detected_type)
 
-    plan = mbm.get_plan_status(current_equity_usd=eq_usd)
+    # Usa sempre o saldo REALIZADO (`balance_usd`) para avaliar rollover de ciclo —
+    # nunca deixa lucro flutuante de posições abertas inflar a base de R$ 300!
+    open_pos_cnt = int(snap.get("open_positions_count") or 0)
+    plan = mbm.get_plan_status(
+        current_equity_usd=eq_usd,
+        realized_balance_usd=bal_usd,
+        allow_cycle_advance=(open_pos_cnt == 0 and bal_usd is not None),
+    )
     plan["account"] = account
     plan["broker_sync"] = {
         "account": snap.get("account", account),

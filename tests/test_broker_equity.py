@@ -45,7 +45,23 @@ def test_exness_demo_live_equity_and_isolation(tmp_path, monkeypatch):
     assert live_snap["live_synced"] is False
     assert live_snap["equity_usd"] is None
 
-    # Dimensionamento dinâmico em cima do saldo real Demo ($500 equity, $420 livre)
+    # Com Micro-Caixa ativo em R$ 300 (US$ 52.63) em conta Standard USD, BTC 0.01 ($10 de risco = 19%) é bloqueado
+    blocked_micro = be.compute_exness_dynamic_order_amount(
+        account="demo",
+        symbol="BTC/USDT",
+        entry_price=50000.0,
+        sl_pct=0.02,
+        tp_pct=0.04,
+        fallback_amount_usdt=10.0,
+        db_path=db_path,
+        equity_snapshot=demo_snap,
+    )
+    assert blocked_micro["allowed"] is False
+
+    # Sem Micro-Caixa (conta escalada $500 equity, $420 livre): dimensionamento dinâmico proporcional
+    from core.trading.micro_bankroll import MicroBankrollManager
+
+    MicroBankrollManager(db_path=db_path, account="demo").update_config(enabled=False)
     sizing = be.compute_exness_dynamic_order_amount(
         account="demo",
         symbol="BTC/USDT",
@@ -283,3 +299,23 @@ def test_bidirectional_account_type_sync_switches_cent_to_standard_on_usd(tmp_pa
         },
     )
     assert mbm.get_config()["account_type"] == "standard"
+
+
+def test_floating_profit_never_triggers_cycle_rollover_above_300_brl(tmp_path):
+    """Lucro flutuante em posição aberta nunca pode inflar a base de R$ 300 para R$ 714+."""
+    from core.trading.micro_bankroll import MicroBankrollManager
+
+    db_path = str(tmp_path / "eq_no_float_rollover.db")
+    TradingDatabase(db_path)
+    mbm = MicroBankrollManager(db_path=db_path, account="demo")
+    mbm.update_config(enabled=True, initial_brl=300.0, account_type="standard", auto_advance_cycle=True, reset_cycle=True)
+
+    # Equity flutuante $125 (> meta $105.26), mas saldo realizado ainda é $77.48 e há posição aberta
+    plan = mbm.get_plan_status(
+        current_equity_usd=125.0,
+        realized_balance_usd=77.48,
+        allow_cycle_advance=False,
+    )
+    assert plan["cycle_advanced_now"] is False
+    assert mbm.get_config()["initial_brl"] == 300.0
+    assert mbm.get_config()["cycles_completed"] == 0

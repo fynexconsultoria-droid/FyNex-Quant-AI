@@ -676,6 +676,7 @@ class ForexAITrader(ScannerTraderMixin):
                             eff_acc_type = str(mbm_cfg.get("account_type") or "standard")
 
                         broker_eq = float(exness_snap.get("equity_usd") or 0.0) if has_broker_snap else 0.0
+                        broker_bal = float(exness_snap.get("balance_usd") or broker_eq) if has_broker_snap else 0.0
                         broker_free = (
                             float(exness_snap["free_margin_usd"])
                             if (has_broker_snap and exness_snap.get("free_margin_usd") is not None)
@@ -688,12 +689,13 @@ class ForexAITrader(ScannerTraderMixin):
                             )
                         elif mbm_cfg.get("enabled"):
                             if has_broker_snap and broker_eq > 0:
-                                eq_now = max(1.0, min(broker_eq, broker_free))
-                                if eq_now > float(mbm_cfg["initial_usd"]):
-                                    eq_now = min(
-                                        eq_now,
-                                        max(float(mbm_cfg["initial_usd"]), float(mbm_cfg.get("high_water_usd", mbm_cfg["initial_usd"]))),
-                                    )
+                                eq_now = max(1.0, min(broker_eq, broker_free, broker_bal))
+                                cycle_cap = max(
+                                    float(mbm_cfg["initial_usd"]),
+                                    float(mbm_cfg.get("high_water_usd", mbm_cfg["initial_usd"])),
+                                )
+                                if eq_now > cycle_cap:
+                                    eq_now = cycle_cap
                             else:
                                 desk_snap = self.store.get_account_snapshot(read_only=True)
                                 eq_now = max(1.0, float(desk_snap.get("equity_usd") or mbm_cfg["initial_usd"]))
@@ -709,8 +711,13 @@ class ForexAITrader(ScannerTraderMixin):
                                 today_pnl_usd=today_pnl,
                                 mt5_spec=mt5_spec,
                                 broker_currency=broker_currency,
-                                free_margin_usd=broker_free if has_broker_snap else None,
+                                free_margin_usd=min(broker_free, eq_now) if has_broker_snap else eq_now,
                                 leverage=int(exness_snap.get("leverage") or 0) or eff_lev,
+                                realized_balance_usd=(
+                                    broker_bal
+                                    if (has_broker_snap and int(exness_snap.get("open_positions_count") or 0) == 0)
+                                    else None
+                                ),
                             )
                             if not sizing.get("bypass"):
                                 if sizing.get("allowed") and float(sizing.get("lots") or 0.0) > 0:
@@ -722,9 +729,14 @@ class ForexAITrader(ScannerTraderMixin):
                                 else:
                                     micro_blocked_reason = str(sizing.get("reason") or "Bloqueado pela gestão de risco do Micro-Caixa.")
                     except Exception as mbm_err:
-                        logger.debug(f"[FOREX IA MICRO] Fallback para lote padrão em {sym}: {mbm_err}")
+                        micro_blocked_reason = f"Falha ao validar risco/saldo na Exness para {sym}: {mbm_err}"
+                        logger.warning(f"🛡️ [FOREX IA FAIL-CLOSED] {micro_blocked_reason}")
 
-                    # Sempre registra sinal pronto no Copiloto XTB (notificação unificada feita abaixo via alerts.send_alert)
+                    if micro_blocked_reason:
+                        logger.info(f"🛡️ [FOREX IA MICRO] {sym} ignorado: {micro_blocked_reason}")
+                        continue
+
+                    # Registra sinal pronto no Copiloto XTB SOMENTE após aprovado pelo risco/banca real
                     try:
                         self.copilot.record_signal(
                             symbol=sym,
@@ -740,10 +752,6 @@ class ForexAITrader(ScannerTraderMixin):
                         )
                     except Exception as cop_err:
                         logger.debug(f"[COPILOTO XTB] Falha ao gravar sinal para {sym}: {cop_err}")
-
-                    if micro_blocked_reason:
-                        logger.info(f"🛡️ [FOREX IA MICRO] {sym} ignorado: {micro_blocked_reason}")
-                        continue
 
                     if open_forex_count < self.max_open_forex_positions and sym not in open_syms:
                         # A-14: Prefere cotação MT5 real quando roteando para Exness MT5 para SL/TP coerentes

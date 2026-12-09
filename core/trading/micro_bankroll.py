@@ -341,20 +341,27 @@ class MicroBankrollManager:
         current_equity_usd: Optional[float] = None,
         today_pnl_usd: float = 0.0,
         consecutive_losses: int = 0,
+        realized_balance_usd: Optional[float] = None,
+        allow_cycle_advance: bool = True,
     ) -> Dict[str, Any]:
-        """Retorna painel completo da Escada Infinita de Micro-Caixa (R$ 200 → R$ 400 → R$ 800 → ...)."""
+        """Retorna painel completo da Escada Infinita de Micro-Caixa (R$ 300 → R$ 600 → R$ 1.200 → ...)."""
         cfg = self.get_config()
         rate = cfg["usd_brl_rate"]
         using_initial = current_equity_usd is None or current_equity_usd <= 0
         eq_usd = cfg["initial_usd"] if using_initial else float(current_equity_usd)
 
-        # Auto-Rollover Infinito: ao atingir a meta do ciclo (ex.: R$ 400), avança automaticamente
-        # para o próximo ciclo (R$ 400 → R$ 800 → R$ 1.600...) sem estagnar, blindando 90% do lucro!
+        # Auto-Rollover Infinito: SÓ avança ciclo quando o SALDO REALIZADO (sem lucro flutuante de posições abertas)
+        # atingir a meta do ciclo (2×). Nunca infla a base `initial_brl` por lucro flutuante!
+        cycle_check_usd = (
+            float(realized_balance_usd)
+            if (realized_balance_usd is not None and float(realized_balance_usd) > 0)
+            else eq_usd
+        )
         cycle_advanced_now = False
-        if not using_initial and cfg["auto_advance_cycle"]:
+        if allow_cycle_advance and not using_initial and cfg["auto_advance_cycle"]:
             rollover_guard = 0
-            while eq_usd >= cfg["target_usd"] and rollover_guard < 5:
-                cfg = self._advance_to_next_cycle(cfg, eq_usd)
+            while cycle_check_usd >= cfg["target_usd"] and rollover_guard < 5:
+                cfg = self._advance_to_next_cycle(cfg, cycle_check_usd)
                 cycle_advanced_now = True
                 rollover_guard += 1
 
@@ -363,8 +370,9 @@ class MicroBankrollManager:
         target_usd = cfg["target_usd"]
         eq_brl = cfg["initial_brl"] if using_initial else round(eq_usd * rate, 2)
 
-        hwm_usd = max(cfg["high_water_usd"], eq_usd)
-        if hwm_usd > cfg["high_water_usd"] + 0.01:
+        hwm_ref_usd = cycle_check_usd if realized_balance_usd is not None else eq_usd
+        hwm_usd = max(cfg["high_water_usd"], hwm_ref_usd)
+        if allow_cycle_advance and hwm_usd > cfg["high_water_usd"] + 0.01:
             try:
                 self.db.set_account_setting(self._k("high_water_usd"), f"{hwm_usd:.2f}")
             except Exception:
@@ -524,19 +532,22 @@ class MicroBankrollManager:
         broker_currency: Optional[str] = None,
         free_margin_usd: Optional[float] = None,
         leverage: Optional[int] = None,
-        max_margin_utilization: float = 0.50,
+        max_margin_utilization: float = 0.35,
+        realized_balance_usd: Optional[float] = None,
     ) -> Dict[str, Any]:
         """
         Calcula o tamanho seguro da ordem para Micro-Caixa com validação rigorosa:
         1. Bloqueia se meta 2× já foi atingida (quando `lock_on_target=True`) ou stop diário atingido.
         2. Exige R:R mínimo da fase atual (ex.: 1.8:1 na Fase 1).
         3. Calcula lotes exatos pelo risco em USD até o SL e BLOQUEIA se o `volume_min`
-           exceder o teto de risco da banca de R$ 200.
+           exceder o teto de risco ou 35% da margem livre disponível na conta.
         """
         plan = self.get_plan_status(
             current_equity_usd=current_equity_usd,
             today_pnl_usd=today_pnl_usd,
             consecutive_losses=consecutive_losses,
+            realized_balance_usd=realized_balance_usd,
+            allow_cycle_advance=realized_balance_usd is not None,
         )
         cfg = plan["config"]
         st = plan["stage"]
