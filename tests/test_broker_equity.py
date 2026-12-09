@@ -319,3 +319,96 @@ def test_floating_profit_never_triggers_cycle_rollover_above_300_brl(tmp_path):
     assert plan["cycle_advanced_now"] is False
     assert mbm.get_config()["initial_brl"] == 300.0
     assert mbm.get_config()["cycles_completed"] == 0
+
+
+def test_native_mt5_execute_guard_protects_live_and_demo_usd_and_allows_valid_cent(tmp_path, monkeypatch):
+    """Última linha de defesa nativa em execute_mt5_market_order() protege Conta Real e Demo contra lotes grandes."""
+    from types import SimpleNamespace
+    import trading_bot
+    from core.mt5 import client as mt5_client
+    from core.mt5 import config as mt5_cfg
+    from core.trading.micro_bankroll import MicroBankrollManager
+
+    db_path = str(tmp_path / "mt5_native_guard.db")
+    TradingDatabase(db_path)
+    MicroBankrollManager(db_path=db_path, account="live").update_config(enabled=True, initial_brl=300.0, reset_cycle=True)
+    MicroBankrollManager(db_path=db_path, account="demo").update_config(enabled=True, initial_brl=300.0, reset_cycle=True)
+
+    class _FakeExnessMT5:
+        ACCOUNT_TRADE_MODE_DEMO = 0
+        ACCOUNT_TRADE_MODE_REAL = 2
+        ORDER_TYPE_BUY = 0
+        ORDER_TYPE_SELL = 1
+        TRADE_ACTION_DEAL = 1
+        ORDER_TIME_GTC = 0
+        ORDER_FILLING_IOC = 1
+        TRADE_RETCODE_DONE = 10009
+        SYMBOL_TRADE_MODE_FULL = 4
+
+        def __init__(self, *, trade_mode, currency, balance, margin_per_lot, sl_loss_per_lot):
+            self.trade_mode = trade_mode
+            self.currency = currency
+            self.balance = balance
+            self.margin_per_lot = margin_per_lot
+            self.sl_loss_per_lot = sl_loss_per_lot
+            self.sent = []
+
+        def initialize(self, *a, **k): return True
+        def login(self, *a, **k): return True
+        def terminal_info(self): return SimpleNamespace(connected=True)
+        def account_info(self):
+            return SimpleNamespace(
+                company="Exness", server="Exness-MT5", login=777, name="Test",
+                trade_mode=self.trade_mode, currency=self.currency,
+                balance=self.balance, equity=self.balance, margin_free=self.balance,
+                margin=0.0, leverage=100, trade_allowed=True,
+            )
+        def symbols_get(self): return [SimpleNamespace(name="US500m"), SimpleNamespace(name="EURUSDc")]
+        def symbol_select(self, s, e): return True
+        def symbol_info(self, s):
+            return SimpleNamespace(
+                trade_contract_size=1.0, volume_min=0.01, volume_max=50.0, volume_step=0.01,
+                digits=2, point=0.01, trade_stops_level=0, trade_mode=self.SYMBOL_TRADE_MODE_FULL, filling_mode=2,
+            )
+        def symbol_info_tick(self, s): return SimpleNamespace(bid=7288.0, ask=7288.5, last=7288.2)
+        def order_calc_margin(self, otype, sym, vol, px): return self.margin_per_lot * float(vol)
+        def order_calc_profit(self, otype, sym, vol, px, sl): return -abs(self.sl_loss_per_lot * float(vol))
+        def order_send(self, req):
+            self.sent.append(req)
+            return SimpleNamespace(retcode=self.TRADE_RETCODE_DONE, order=12345, deal=67890, price=req["price"], volume=req["volume"], comment="OK")
+
+    # 1. CONTA REAL (USD $52.63): sem SL => bloqueia; margem grande => bloqueia; risco SL > 6.5% => bloqueia
+    env_live = str(tmp_path / ".env.live")
+    mt5_cfg.save_mt5_config(login="77777", password="SecretPassword123", server="Exness-MT5Real", is_demo=False, trading_mode="live", env_path=env_live)
+    monkeypatch.setattr(trading_bot, "LIVE_TRADING_ENABLED", True)
+
+    fake_live_usd = _FakeExnessMT5(trade_mode=2, currency="USD", balance=52.63, margin_per_lot=72.88, sl_loss_per_lot=63.19)
+    monkeypatch.setattr(mt5_client, "_import_mt5", lambda: fake_live_usd)
+
+    res_no_sl = mt5_client.execute_mt5_market_order(symbol="US500/USD", side="SELL", volume_lots=0.01, sl_price=None, db_path=db_path, env_path=env_live)
+    assert res_no_sl["success"] is False
+    assert "Stop Loss obrigatório" in res_no_sl["message"]
+
+    res_big_margin = mt5_client.execute_mt5_market_order(symbol="US500/USD", side="SELL", volume_lots=1.0, sl_price=7350.0, db_path=db_path, env_path=env_live)
+    assert res_big_margin["success"] is False
+    assert "TRAVA MT5 LIVE" in res_big_margin["message"]
+    assert fake_live_usd.sent == []
+
+    # 2. CONTA REAL STANDARD CENT (USC 5263 = $52.63): ordem proporcional (margem 450 USC = $4.50, risco SL 130 USC = $1.30 = 2.47%) PASSA!
+    fake_live_cent = _FakeExnessMT5(trade_mode=2, currency="USC", balance=5263.0, margin_per_lot=4500.0, sl_loss_per_lot=1300.0)
+    monkeypatch.setattr(mt5_client, "_import_mt5", lambda: fake_live_cent)
+
+    res_cent_ok = mt5_client.execute_mt5_market_order(symbol="US500/USD", side="SELL", volume_lots=0.10, sl_price=7350.0, db_path=db_path, env_path=env_live)
+    assert res_cent_ok["success"] is True
+    assert len(fake_live_cent.sent) == 1
+
+    # 3. CONTA DEMO (USD $100.00): respeita referência R$ 300 ($52.63) e bloqueia risco SL $10 (19% > 6.5%)
+    env_demo = str(tmp_path / ".env.demo")
+    mt5_cfg.save_mt5_config(login="77777", password="SecretPassword123", server="Exness-MT5Trial", is_demo=True, trading_mode="demo", env_path=env_demo)
+    fake_demo_usd = _FakeExnessMT5(trade_mode=0, currency="USD", balance=100.0, margin_per_lot=100.0, sl_loss_per_lot=100.0)
+    monkeypatch.setattr(mt5_client, "_import_mt5", lambda: fake_demo_usd)
+
+    res_demo_block = mt5_client.execute_mt5_market_order(symbol="US500/USD", side="SELL", volume_lots=0.10, sl_price=7350.0, db_path=db_path, env_path=env_demo)
+    assert res_demo_block["success"] is False
+    assert "TRAVA MT5 DEMO" in res_demo_block["message"]
+    assert fake_demo_usd.sent == []

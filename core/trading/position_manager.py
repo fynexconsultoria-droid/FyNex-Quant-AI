@@ -507,6 +507,7 @@ class PositionManager:
                     sl_price=sl_target,
                     tp_price=tp_target,
                     comment=f"FyNex LIVE v{model_version}",
+                    db_path=getattr(self.db, "db_path", None),
                 )
             finally:
                 self._set_order_in_flight(False)
@@ -556,8 +557,15 @@ class PositionManager:
                 float(mt5_demo_cfg.get("default_lot", 0.01)),
                 sl_pct=eff_sl_pct,
                 side=side_u,
-                strict=False,
-            ) or float(mt5_demo_cfg.get("default_lot", 0.01))
+                strict=True,
+                approved_lots=approved_micro_lots,
+            )
+            if demo_lots is None or demo_lots <= 0:
+                logger.warning(
+                    f"   🛡️ [RISK] Ordem Demo bloqueada em {self.symbol}: alocação ${eff_amount_usdt:.2f} "
+                    "incompatível com o lote mínimo/risco da corretora."
+                )
+                return False
             mt5_res = mt5_broker.execute_mt5_market_order(
                 symbol=self.symbol,
                 side=side_u,
@@ -565,6 +573,7 @@ class PositionManager:
                 sl_price=sl_target,
                 tp_price=tp_target,
                 comment=f"FyNex DEMO v{model_version}",
+                db_path=getattr(self.db, "db_path", None),
             )
             if mt5_res.get("success") and str(mt5_res.get("order_id") or "").strip().isdigit():
                 entry_price = float(mt5_res.get("price") or ref_price)

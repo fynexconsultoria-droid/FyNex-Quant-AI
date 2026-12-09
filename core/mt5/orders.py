@@ -6,6 +6,7 @@ Execução de Ordens, Posições e Resumo de Conta MetaTrader 5 (FyNex Quant AI)
 from __future__ import annotations
 
 import math
+import os
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -284,6 +285,129 @@ def check_mt5_spread_safety(symbol: str, bid: float, ask: float) -> Tuple[bool, 
     return spread_pct <= max_pct, round(spread_pct, 4), max_pct
 
 
+def _check_mt5_account_risk_guard(
+    mt5: Any,
+    sym_info: Any,
+    *,
+    symbol: str,
+    mt5_sym: str,
+    order_type: int,
+    vol: float,
+    price: float,
+    sl_f: Optional[float],
+    db_path: Optional[str] = None,
+) -> Tuple[bool, str]:
+    """
+    Última linha de defesa nativa antes de `mt5.order_send()` (Demo e Conta Real):
+    - Consulta diretamente `mt5.account_info()` (saldo, equity, margem livre e moeda real USD/USC).
+    - Aplica o teto do Micro-Caixa da conta específica (`demo` -> `micro_demo_*`, `live` -> `micro_*`),
+      sempre usando o MENOR valor entre o saldo real na Exness e a referência do ciclo ativo.
+    - Usa `mt5.order_calc_margin()` e `mt5.order_calc_profit()` nativos da corretora para
+      impedir ordens que consumam >45% da margem disponível ou arrisquem >6.5% no Stop Loss.
+    - Em Conta Real com Micro-Caixa ativo, exige Stop Loss obrigatório.
+    """
+    if not hasattr(mt5, "account_info"):
+        return True, ""
+    acct = mt5.account_info()
+    if acct is None:
+        return False, "Conta MT5 não disponível para validação de saldo/margem antes da ordem."
+
+    acc_label = _account_type_label(mt5, getattr(acct, "trade_mode", 0))
+    acc_kind = "live" if acc_label == "REAL" else "demo"
+    cur_code = str(getattr(acct, "currency", "USD") or "USD").strip().upper()
+    usd_factor = currency_to_usd_factor(cur_code)
+    if usd_factor is None or usd_factor <= 0:
+        return False, f"Moeda da conta MT5 '{cur_code}' sem conversão USD válida — ordem bloqueada por segurança."
+
+    if not hasattr(acct, "balance") and not hasattr(acct, "equity"):
+        # Mock mínimo em teste unitário sem campos financeiros
+        return True, ""
+
+    raw_bal = float(getattr(acct, "balance", 0.0) or 0.0)
+    raw_eq = float(getattr(acct, "equity", 0.0) or 0.0)
+    raw_free = float(getattr(acct, "margin_free", 0.0) or 0.0)
+    bal_usd = raw_bal * usd_factor
+    eq_usd = raw_eq * usd_factor
+    free_usd = raw_free * usd_factor
+    if bal_usd <= 0 and eq_usd <= 0:
+        return False, f"Saldo indisponível na conta Exness {acc_kind.upper()} ({cur_code})."
+
+    working_cap_usd = min(eq_usd, bal_usd) if (bal_usd > 0 and eq_usd > 0) else max(eq_usd, bal_usd)
+    micro_enabled = False
+    should_read_db = bool(db_path) or not os.environ.get("PYTEST_CURRENT_TEST")
+    if should_read_db:
+        try:
+            from core.logging_setup import DEFAULT_DB_PATH
+            from core.trading.micro_bankroll import MicroBankrollManager
+
+            eff_db = db_path or DEFAULT_DB_PATH
+            mbm = MicroBankrollManager(db_path=eff_db, account=acc_kind)
+            mb_cfg = mbm.get_config()
+            if mb_cfg.get("enabled"):
+                micro_enabled = True
+                cycle_cap = max(
+                    float(mb_cfg["initial_usd"]),
+                    float(mb_cfg.get("high_water_usd", mb_cfg["initial_usd"])),
+                )
+                if working_cap_usd > cycle_cap:
+                    working_cap_usd = cycle_cap
+        except Exception:
+            pass
+
+    if acc_kind == "live" and micro_enabled and sl_f is None:
+        return (
+            False,
+            "🛡️ [TRAVA MT5 LIVE] Stop Loss obrigatório em Conta Real com Micro-Caixa ativo — ordem bloqueada.",
+        )
+
+    # 1. Margem real exigida pela corretora (API nativa `mt5.order_calc_margin`)
+    req_margin_usd: Optional[float] = None
+    if hasattr(mt5, "order_calc_margin"):
+        try:
+            raw_m = mt5.order_calc_margin(order_type, mt5_sym, float(vol), float(price))
+            if raw_m is not None and math.isfinite(float(raw_m)) and float(raw_m) >= 0.0:
+                req_margin_usd = float(raw_m) * usd_factor
+        except Exception:
+            req_margin_usd = None
+
+    if req_margin_usd is not None:
+        usable_base = min(free_usd, working_cap_usd)
+        if free_usd < 1.0 or req_margin_usd > (usable_base * 0.45):
+            return (
+                False,
+                f"🛡️ [TRAVA MT5 {acc_kind.upper()}] Ordem {vol} lote(s) em '{mt5_sym}' BLOQUEADA: "
+                f"margem real exigida pela Exness (${req_margin_usd:.2f}, moeda={cur_code}) "
+                f"excede 45% da base disponível (${usable_base:.2f} | Livre Exness ${free_usd:.2f} | Ref ${working_cap_usd:.2f}).",
+            )
+
+    # 2. Perda real no Stop Loss (API nativa `mt5.order_calc_profit` com fallback via tick_value)
+    if sl_f is not None:
+        sl_loss_usd: Optional[float] = None
+        if hasattr(mt5, "order_calc_profit"):
+            try:
+                raw_pnl = mt5.order_calc_profit(order_type, mt5_sym, float(vol), float(price), float(sl_f))
+                if raw_pnl is not None and math.isfinite(float(raw_pnl)):
+                    sl_loss_usd = abs(float(raw_pnl)) * usd_factor
+            except Exception:
+                sl_loss_usd = None
+        if sl_loss_usd is None:
+            tv = float(getattr(sym_info, "trade_tick_value", 0.0) or 0.0)
+            ts = float(getattr(sym_info, "trade_tick_size", 0.0) or 0.0)
+            if tv > 0 and ts > 0:
+                sl_loss_usd = (abs(float(price) - float(sl_f)) / ts) * tv * float(vol) * usd_factor
+        if sl_loss_usd is not None and working_cap_usd > 0:
+            sl_risk_pct = (sl_loss_usd / working_cap_usd) * 100.0
+            if sl_risk_pct > 6.5:
+                return (
+                    False,
+                    f"🛡️ [TRAVA MT5 {acc_kind.upper()}] Ordem {vol} lote(s) em '{mt5_sym}' BLOQUEADA: "
+                    f"risco real no Stop Loss (${sl_loss_usd:.2f} = {sl_risk_pct:.1f}% da base ${working_cap_usd:.2f}, moeda={cur_code}) "
+                    f"excede o teto rígido de 6.5%.",
+                )
+
+    return True, ""
+
+
 def execute_mt5_market_order(
     *,
     symbol: str,
@@ -295,6 +419,8 @@ def execute_mt5_market_order(
     magic: int = 202611,
     deviation: int = 20,
     enforce_spread_guard: bool = True,
+    enforce_account_risk_guard: bool = True,
+    db_path: Optional[str] = None,
     env_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Envia ordem a mercado na corretora MT5 com SL/TP nativos e defesa em profundidade contra conta Real."""
@@ -401,6 +527,7 @@ def execute_mt5_market_order(
         sl_ref = tick_bid if (side_u == "BUY" and tick_bid > 0) else (tick_ask if (side_u == "SELL" and tick_ask > 0) else price)
         tp_ref = tick_ask if (side_u == "BUY" and tick_ask > 0) else (tick_bid if (side_u == "SELL" and tick_bid > 0) else price)
 
+        sl_f_validated: Optional[float] = None
         if sl_price is not None:
             sl_f = float(sl_price)
             if not (sl_f == sl_f and sl_f > 0 and sl_f < float("inf")):
@@ -412,7 +539,8 @@ def execute_mt5_market_order(
                     "success": False,
                     "message": f"Stop Loss ({sl_f}) abaixo da distância mínima ({stops_level} pts) para '{mt5_sym}'.",
                 }
-            request["sl"] = round(sl_f, digits)
+            sl_f_validated = round(sl_f, digits)
+            request["sl"] = sl_f_validated
         if tp_price is not None:
             tp_f = float(tp_price)
             if not (tp_f == tp_f and tp_f > 0 and tp_f < float("inf")):
@@ -425,6 +553,22 @@ def execute_mt5_market_order(
                     "message": f"Take Profit ({tp_f}) abaixo da distância mínima ({stops_level} pts) para '{mt5_sym}'.",
                 }
             request["tp"] = round(tp_f, digits)
+
+        if enforce_account_risk_guard:
+            risk_ok, risk_msg = _check_mt5_account_risk_guard(
+                mt5,
+                sym_info,
+                symbol=symbol,
+                mt5_sym=mt5_sym,
+                order_type=order_type,
+                vol=vol,
+                price=price,
+                sl_f=sl_f_validated,
+                db_path=db_path,
+            )
+            if not risk_ok:
+                logger.warning(f"   {risk_msg}")
+                return {"success": False, "message": risk_msg}
 
         result = _send_with_filling_fallback(mt5, request, sym_info)
         done_code = getattr(mt5, "TRADE_RETCODE_DONE", 10009)

@@ -242,6 +242,7 @@ def open_broker_order(payload: BrokerOrderPayload):
         sl_price=payload.sl_price,
         tp_price=payload.tp_price,
         comment=payload.comment or "FyNex Quant AI",
+        db_path=_db_path(),
     )
     if not res.get("success"):
         raise HTTPException(status_code=400, detail=res.get("message", "Falha ao enviar ordem MT5."))

@@ -507,6 +507,7 @@ class XTBDeskStore(SQLiteStoreBase):
                         sl_price=sl_price,
                         tp_price=tp_price,
                         comment="FyNex Desk AI",
+                        db_path=self.db_path,
                     )
                     if mt5_res.get("success"):
                         raw_tid = str(mt5_res.get("order_id") or mt5_res.get("deal_id") or "0")

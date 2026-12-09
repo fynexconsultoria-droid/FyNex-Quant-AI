@@ -56,7 +56,19 @@ def compute_mt5_lots(
     vol_max = float((spec or {}).get("volume_max") or 50.0)
     vol_step = float((spec or {}).get("volume_step") or vol_min or 0.01)
 
-    notional_per_lot = XTBDeskStore.calculate_notional_usd(symbol, 1.0, current_price, cs)
+    # Converte nocional e margem para USD considerando conta Standard (USD => 1.0) vs Cent (USC => 0.01)
+    usd_factor = 1.0
+    try:
+        if hasattr(mt5_broker, "get_mt5_account_summary") and hasattr(mt5_broker, "currency_to_usd_factor"):
+            acct = mt5_broker.get_mt5_account_summary() or {}
+            if acct.get("connected") and acct.get("currency"):
+                fac = mt5_broker.currency_to_usd_factor(str(acct["currency"]))
+                if fac is not None and fac > 0:
+                    usd_factor = float(fac)
+    except Exception:
+        usd_factor = 1.0
+
+    notional_per_lot = XTBDeskStore.calculate_notional_usd(symbol, 1.0, current_price, cs) * usd_factor
     if notional_per_lot <= 0:
         if strict:
             return None
@@ -75,11 +87,13 @@ def compute_mt5_lots(
         if loss_per_lot > 0:
             raw_lots = min(raw_lots, max_risk_usd / loss_per_lot)
 
-    # 3) Limite pela margem real exigida pela corretora (`order_calc_margin`)
+    # 3) Limite pela margem real exigida pela corretora (`order_calc_margin`, convertida para USD)
     if hasattr(mt5_broker, "calc_mt5_margin"):
-        margin_1_lot = mt5_broker.calc_mt5_margin(symbol, side, 1.0, current_price)
-        if margin_1_lot is not None and margin_1_lot > 0:
-            raw_lots = min(raw_lots, eff_amount_usdt / margin_1_lot)
+        margin_1_lot_raw = mt5_broker.calc_mt5_margin(symbol, side, 1.0, current_price)
+        if margin_1_lot_raw is not None and margin_1_lot_raw > 0:
+            margin_1_lot_usd = float(margin_1_lot_raw) * usd_factor
+            if margin_1_lot_usd > 0:
+                raw_lots = min(raw_lots, eff_amount_usdt / margin_1_lot_usd)
 
     # Arredonda SEMPRE para baixo no `volume_step`
     stepped = math.floor((raw_lots + 1e-12) / vol_step) * vol_step
