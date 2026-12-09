@@ -134,9 +134,6 @@ def _register_cloud_hosts() -> None:
             pass
 
 
-_register_cloud_hosts()
-
-
 def _resolve_server_attr(name: str, default):
     srv = sys.modules.get("dashboard.server")
     if srv is not None and hasattr(srv, name):
@@ -193,6 +190,9 @@ def _parse_host_header(host: str) -> str:
         return (parsed.hostname or "").lower()
     except Exception:
         return ""
+
+
+_register_cloud_hosts()
 
 
 def _is_loopback_host(hostname: str) -> bool:
