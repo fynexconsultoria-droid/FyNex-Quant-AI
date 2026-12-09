@@ -795,8 +795,7 @@ class StockAITrader(ScannerTraderMixin):
                         else:
                             desk_snap = self.store.get_account_snapshot(read_only=True)
                             eq_now = max(1.0, float(desk_snap.get("equity_usd") or mbm_cfg["initial_usd"]))
-                        # pyrefly: ignore[unexpected-keyword]
-                        today_pnl = float(self.store.get_today_realized_pnl_usd(categories=("stocks",)))
+                        today_pnl = float(self.store.get_today_realized_pnl_usd(category="stocks"))
                         sizing = mbm.compute_micro_order_sizing(
                             symbol=sym,
                             entry_price=price,

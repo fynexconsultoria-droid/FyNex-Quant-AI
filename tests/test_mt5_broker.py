@@ -259,7 +259,8 @@ def test_mt5_routing_isolation_and_position_manager_auto_execution(monkeypatch, 
     )
 
     db = TradingDatabase(str(tmp_path / "pm_mt5.db"))
-    pm = PositionManager(
+    # Alocação abaixo do lote mínimo da corretora ($50 em BTC @ $60k = 0.00083 < 0.01) deve ser bloqueada (fail-closed)
+    pm_too_small = PositionManager(
         db,
         exchange=None,
         mode="paper",
@@ -268,6 +269,21 @@ def test_mt5_routing_isolation_and_position_manager_auto_execution(monkeypatch, 
         stop_loss_pct=0.01,
         take_profit_pct=0.02,
         trade_amount_usdt=50.0,
+        use_exchange_oco=False,
+    )
+    assert pm_too_small.try_open(60000.0, model_version=3, confidence=0.78) is False
+    assert len(fake.sent_requests) == 0
+
+    # Alocação compatível com o lote mínimo (0.01 BTC @ $60k ≈ $600) roteia e fecha normalmente na MT5 Demo
+    pm = PositionManager(
+        db,
+        exchange=None,
+        mode="paper",
+        symbol="BTC/USDT",
+        timeframe="1h",
+        stop_loss_pct=0.01,
+        take_profit_pct=0.02,
+        trade_amount_usdt=700.0,
         use_exchange_oco=False,
     )
     assert pm.try_open(60000.0, model_version=3, confidence=0.78) is True
