@@ -12,9 +12,13 @@ import logging
 import os
 import re
 import sys
+import threading
+import time
 import urllib.error
 import urllib.request
-from typing import Any, Dict, Optional, Tuple
+from collections import deque
+from datetime import datetime, timezone
+from typing import Any, Deque, Dict, Optional, Tuple
 
 from core.infra.env_store import mask_secret, read_env_file, scrub_secrets, update_env_keys
 from core.logging_setup import BASE_DIR
@@ -25,6 +29,96 @@ DEFAULT_ENV_PATH = os.path.join(BASE_DIR, ".env")
 TELEGRAM_TOKEN_RE = re.compile(r"^\d{6,15}:[A-Za-z0-9_-]{20,64}$")
 _TELEGRAM_URL_SAFE_TOKEN_RE = re.compile(r"^\d+:[A-Za-z0-9_-]+$")
 TELEGRAM_CHAT_ID_RE = re.compile(r"^-?\d{5,20}$")
+
+_TG_TELEMETRY_LOCK = threading.Lock()
+_TG_DELIVERY_STATS: Dict[str, Any] = {
+    "sent_ok": 0,
+    "sent_failed": 0,
+    "retries_used": 0,
+    "outbox_replayed": 0,
+    "last_ok_at": None,
+    "last_error": None,
+}
+_TG_OUTBOX: Deque[Dict[str, Any]] = deque(maxlen=40)
+
+
+def _record_tg_delivery(*, ok: bool, retries: int = 0, error: Optional[str] = None, replayed: bool = False) -> None:
+    with _TG_TELEMETRY_LOCK:
+        if retries > 0:
+            _TG_DELIVERY_STATS["retries_used"] = int(_TG_DELIVERY_STATS["retries_used"]) + int(retries)
+        if ok:
+            _TG_DELIVERY_STATS["sent_ok"] = int(_TG_DELIVERY_STATS["sent_ok"]) + 1
+            if replayed:
+                _TG_DELIVERY_STATS["outbox_replayed"] = int(_TG_DELIVERY_STATS["outbox_replayed"]) + 1
+            _TG_DELIVERY_STATS["last_ok_at"] = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+            _TG_DELIVERY_STATS["last_error"] = None
+        else:
+            _TG_DELIVERY_STATS["sent_failed"] = int(_TG_DELIVERY_STATS["sent_failed"]) + 1
+            if error:
+                _TG_DELIVERY_STATS["last_error"] = str(error)[:240]
+
+
+def enqueue_telegram_outbox(text: str, *, level: str = "INFO") -> bool:
+    """Enfileira alerta importante que falhou por queda momentânea de rede para reenvio automático."""
+    clean = str(text or "").strip()
+    if not clean:
+        return False
+    sig = clean[:120]
+    with _TG_TELEMETRY_LOCK:
+        for item in _TG_OUTBOX:
+            if item.get("sig") == sig:
+                return False
+        _TG_OUTBOX.append({
+            "sig": sig,
+            "text": clean,
+            "level": str(level or "INFO").upper(),
+            "queued_at": datetime.now(timezone.utc).strftime("%H:%M UTC"),
+        })
+        return True
+
+
+def flush_telegram_outbox(
+    *,
+    env_path: Optional[str] = None,
+    max_batch: int = 5,
+    timeout: float = 5.0,
+) -> int:
+    """Reenvia alertas pendentes na fila assim que a conexão com o Telegram volta."""
+    token, chat_id = load_telegram_credentials(env_path=env_path, prefer_environ=False)
+    if not token or not chat_id:
+        return 0
+    replayed = 0
+    for _ in range(max(1, int(max_batch))):
+        with _TG_TELEMETRY_LOCK:
+            if not _TG_OUTBOX:
+                break
+            item = _TG_OUTBOX[0]
+        body = f"⏱️ [REENVIO • {item['queued_at']}]\n{item['text']}"
+        ok = send_telegram_raw(body, token, chat_id, timeout=timeout, max_retries=1)
+        if ok:
+            with _TG_TELEMETRY_LOCK:
+                if _TG_OUTBOX and _TG_OUTBOX[0].get("sig") == item["sig"]:
+                    _TG_OUTBOX.popleft()
+                _TG_DELIVERY_STATS["outbox_replayed"] = int(_TG_DELIVERY_STATS["outbox_replayed"]) + 1
+            replayed += 1
+        else:
+            break
+    return replayed
+
+
+def get_telegram_delivery_health() -> Dict[str, Any]:
+    """Retorna telemetria de entregas, retries e fila de reenvio do Telegram."""
+    with _TG_TELEMETRY_LOCK:
+        st = dict(_TG_DELIVERY_STATS)
+        st["outbox_pending"] = len(_TG_OUTBOX)
+    total = int(st["sent_ok"]) + int(st["sent_failed"])
+    st["success_rate_pct"] = round((int(st["sent_ok"]) / total) * 100.0, 1) if total > 0 else 100.0
+    return st
+
+
+def clear_telegram_outbox() -> None:
+    with _TG_TELEMETRY_LOCK:
+        _TG_OUTBOX.clear()
 
 
 def _resolve_env_path(env_path: Optional[str] = None) -> str:
@@ -142,46 +236,90 @@ def save_telegram_config(
     return get_telegram_config(env_path=path)
 
 
+def _retry_sleep(attempt: int, retry_after: Optional[float] = None) -> None:
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return
+    delay = retry_after if (retry_after is not None and retry_after > 0) else (0.6 * (2 ** attempt))
+    time.sleep(min(3.5, max(0.15, float(delay))))
+
+
 def send_telegram_raw(
     full_text: str,
     token: str,
     chat_id: str,
-    timeout: float = 4.0,
+    timeout: float = 5.0,
+    *,
+    max_retries: int = 3,
 ) -> bool:
-    """Envia mensagem texto simples via Telegram Bot API; nunca propaga exceções."""
+    """Envia mensagem texto simples via Telegram Bot API com retry automático (429/5xx/rede); nunca propaga exceções."""
     if not token or not chat_id:
         return False
     token_clean = str(token).strip()
     if not _TELEGRAM_URL_SAFE_TOKEN_RE.match(token_clean):
         return False
     text = full_text if len(full_text) <= 4000 else (full_text[:3997] + "...")
-    try:
-        url = f"https://api.telegram.org/bot{token_clean}/sendMessage"
-        payload = json.dumps({
-            "chat_id": chat_id,
-            "text": text,
-            "disable_web_page_preview": True,
-        }).encode("utf-8")
+    url = f"https://api.telegram.org/bot{token_clean}/sendMessage"
+    payload = json.dumps({
+        "chat_id": chat_id,
+        "text": text,
+        "disable_web_page_preview": True,
+    }).encode("utf-8")
+
+    attempts = max(1, min(4, int(max_retries)))
+    last_err = ""
+    for attempt in range(attempts):
         req = urllib.request.Request(
             url,
             data=payload,
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with _urlopen()(req, timeout=timeout) as resp:
-            if not (200 <= resp.status < 300):
-                return False
-            raw = resp.read(65536)
-            if not raw:
-                return True
-            try:
-                body = json.loads(raw.decode("utf-8", errors="ignore"))
-                return bool(body.get("ok", True))
-            except Exception:
-                return True
-    except Exception as e:
-        logger.debug(f"Alerta Telegram não enviado: {scrub_secrets(e, (token,))}")
-        return False
+        try:
+            with _urlopen()(req, timeout=timeout) as resp:
+                if not (200 <= resp.status < 300):
+                    last_err = f"HTTP {resp.status}"
+                    if resp.status in (429, 500, 502, 503, 504) and attempt + 1 < attempts:
+                        _retry_sleep(attempt)
+                        continue
+                    _record_tg_delivery(ok=False, retries=attempt, error=last_err)
+                    return False
+                raw = resp.read(65536)
+                if not raw:
+                    _record_tg_delivery(ok=True, retries=attempt)
+                    return True
+                try:
+                    body = json.loads(raw.decode("utf-8", errors="ignore"))
+                    ok = bool(body.get("ok", True))
+                    _record_tg_delivery(ok=ok, retries=attempt, error=None if ok else str(body.get("description") or "Erro Telegram"))
+                    return ok
+                except Exception:
+                    _record_tg_delivery(ok=True, retries=attempt)
+                    return True
+        except urllib.error.HTTPError as e:
+            last_err = scrub_secrets(f"HTTP {e.code}: {e.reason}", (token,))
+            if e.code in (429, 500, 502, 503, 504) and attempt + 1 < attempts:
+                ra = None
+                try:
+                    ra_hdr = e.headers.get("Retry-After") if e.headers else None
+                    if ra_hdr:
+                        ra = float(ra_hdr)
+                except Exception:
+                    ra = None
+                _retry_sleep(attempt, retry_after=ra)
+                continue
+            logger.debug(f"Alerta Telegram recusado: {last_err}")
+            _record_tg_delivery(ok=False, retries=attempt, error=last_err)
+            return False
+        except Exception as e:
+            last_err = scrub_secrets(e, (token,))
+            if attempt + 1 < attempts:
+                _retry_sleep(attempt)
+                continue
+            logger.debug(f"Alerta Telegram não enviado após {attempts} tentativa(s): {last_err}")
+            _record_tg_delivery(ok=False, retries=attempt, error=last_err)
+            return False
+    _record_tg_delivery(ok=False, retries=max(0, attempts - 1), error=last_err)
+    return False
 
 
 def send_telegram_message(
@@ -190,8 +328,9 @@ def send_telegram_message(
     env_path: Optional[str] = None,
     *,
     reply_markup: Optional[Dict[str, Any]] = None,
+    max_retries: int = 3,
 ) -> Dict[str, Any]:
-    """Envia mensagem via Telegram (com suporte opcional a teclado inline) retornando `{"sent": bool, "error": str | None}`."""
+    """Envia mensagem via Telegram (com retry automático e suporte a teclado inline) retornando `{"sent": bool, "error": str | None}`."""
     token, chat_id = load_telegram_credentials(env_path=env_path, prefer_environ=False)
     if not token or not chat_id:
         return {"sent": False, "error": "Telegram não configurado (defina TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID)."}
@@ -211,25 +350,45 @@ def send_telegram_message(
     if reply_markup:
         body_obj["reply_markup"] = reply_markup
     payload = json.dumps(body_obj).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=payload,
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with _urlopen()(req, timeout=timeout) as resp:
-            raw_bytes = resp.read(65536)
-            body = json.loads(raw_bytes.decode("utf-8", errors="ignore") or "{}")
-            ok = bool(body.get("ok"))
-            return {
-                "sent": ok,
-                "error": None if ok else scrub_secrets(body.get("description") or "Erro Telegram", (token,)),
-            }
-    except urllib.error.HTTPError as e:
-        return {"sent": False, "error": scrub_secrets(f"HTTP {e.code}: {e.reason}", (token,))}
-    except Exception as e:
-        return {"sent": False, "error": scrub_secrets(e, (token,))}
+
+    attempts = max(1, min(4, int(max_retries)))
+    for attempt in range(attempts):
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with _urlopen()(req, timeout=timeout) as resp:
+                raw_bytes = resp.read(65536)
+                body = json.loads(raw_bytes.decode("utf-8", errors="ignore") or "{}")
+                ok = bool(body.get("ok"))
+                err = None if ok else scrub_secrets(body.get("description") or "Erro Telegram", (token,))
+                _record_tg_delivery(ok=ok, retries=attempt, error=err)
+                return {"sent": ok, "error": err}
+        except urllib.error.HTTPError as e:
+            err = scrub_secrets(f"HTTP {e.code}: {e.reason}", (token,))
+            if e.code in (429, 500, 502, 503, 504) and attempt + 1 < attempts:
+                ra = None
+                try:
+                    ra_hdr = e.headers.get("Retry-After") if e.headers else None
+                    if ra_hdr:
+                        ra = float(ra_hdr)
+                except Exception:
+                    ra = None
+                _retry_sleep(attempt, retry_after=ra)
+                continue
+            _record_tg_delivery(ok=False, retries=attempt, error=err)
+            return {"sent": False, "error": err}
+        except Exception as e:
+            err = scrub_secrets(e, (token,))
+            if attempt + 1 < attempts:
+                _retry_sleep(attempt)
+                continue
+            _record_tg_delivery(ok=False, retries=attempt, error=err)
+            return {"sent": False, "error": err}
+    return {"sent": False, "error": "Falha ao enviar mensagem ao Telegram"}
 
 
 def set_telegram_bot_commands(

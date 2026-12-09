@@ -762,6 +762,24 @@ class ForexAITrader(ScannerTraderMixin):
 
                     if micro_blocked_reason:
                         logger.info(f"🛡️ [FOREX IA MICRO] {sym} ignorado: {micro_blocked_reason}")
+                        try:
+                            from core.intelligence.counterfactual import CounterfactualLearningStore
+
+                            CounterfactualLearningStore(self.db_path).record_blocked_signal(
+                                symbol=sym,
+                                timeframe=tf_op,
+                                side=best["side"],
+                                candle_ts_ms=int(now_dt_utc.timestamp() * 1000),
+                                entry_price=ref_price,
+                                sl_price=sl_price,
+                                tp_price=tp_price,
+                                block_source="FOREX_MICRO_GUARD",
+                                block_reason=micro_blocked_reason,
+                                score_or_prob=float(best.get("score") or 0.0) / 100.0,
+                                macro_snapshot=macro_snapshot,
+                            )
+                        except Exception:
+                            pass
                         continue
 
                     # Registra sinal pronto no Copiloto XTB SOMENTE após aprovado pelo risco/banca real
@@ -862,6 +880,19 @@ class ForexAITrader(ScannerTraderMixin):
                             f"(Score {best['score']:.0f}/100 | TP {pos.get('tp_price', tp_price)} | SL {pos.get('sl_price', sl_price)}){mt5_tag}"
                         )
                         logger.info(f"💱🚀 [FOREX IA ENTRADA] {last_action} | Motivos: {best['reason']}")
+                        try:
+                            alerts.send_alert(
+                                (
+                                    f"🚀 NOVA ENTRADA [{sym} • {pos['side']}]\n"
+                                    f"Lotes: {pos['lots']} | Entrada: {pos['entry_price']} | Margem: ${float(pos.get('margin_usd') or 0.0):.2f}\n"
+                                    f"SL: {pos.get('sl_price', sl_price)} | TP: {pos.get('tp_price', tp_price)}{mt5_tag}\n"
+                                    f"Score IA: {best['score']:.0f}/100 | Cenário: {best.get('world_regime') or 'GLOBAL'}\n"
+                                    f"Motivo: {best['reason']}"
+                                ),
+                                level="TRADE_ENTRY",
+                            )
+                        except Exception:
+                            pass
                         break
                     else:
                         if last_action is None:

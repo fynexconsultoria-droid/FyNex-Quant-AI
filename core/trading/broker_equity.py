@@ -55,6 +55,21 @@ def _persist_exness_snapshot(db: TradingDatabase, acc: str, snap: Dict[str, Any]
                 detected_type = "cent" if snap.get("is_cent_account") else "standard"
                 mbm.update_config(account_type=detected_type)
             except Exception:
+                detected_type = "cent" if snap.get("is_cent_account") else "standard"
+            try:
+                import alerts
+
+                alerts.send_alert(
+                    (
+                        f"🔄 NOVA CONTA EXNESS {acc.upper()} DETECTADA NO MT5\n"
+                        f"Login: {prev_login} → {new_login}\n"
+                        f"Moeda: {snap.get('currency', 'USD')} ({detected_type.upper()})\n"
+                        f"Saldo Disponível: ${float(snap['balance_usd']):.2f} | Livre: ${float(snap['free_margin_usd']):.2f}\n"
+                        f"Mini-Caixa sincronizado automaticamente."
+                    ),
+                    level="ACCOUNT_SWITCH",
+                )
+            except Exception:
                 pass
     except Exception:
         pass

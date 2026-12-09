@@ -893,10 +893,11 @@ class StockAITrader(ScannerTraderMixin):
                         pass
                     try:
                         alerts.send_alert(
-                            f"📈 *Ações Exness IA — {opp['side']} {sym}*\n"
-                            f"Modo: {opp.get('horizon_mode')} | Score: {opp['score']:.0f}/100\n"
-                            f"Entrada: `${pos['entry_price']:.2f}` | SL: `${sl_price:.2f}` | TP: `${tp_price:.2f}`\n"
-                            f"Lote: `{lots}` (1:{lev}) | Motivo: {opp['reason']}"
+                            f"🏛️🚀 Ações Exness IA — {opp['side']} {sym}\n"
+                            f"Modo: {opp.get('horizon_mode')} | Score: {opp['score']:.0f}/100 | Cenário: {opp.get('world_regime') or 'GLOBAL'}\n"
+                            f"Entrada: ${pos['entry_price']:.2f} | SL: ${sl_price:.2f} | TP: ${tp_price:.2f}\n"
+                            f"Lote: {lots} | Margem: ${float(pos.get('margin_usd') or 0.0):.2f} | Motivo: {opp['reason']}",
+                            level="TRADE_ENTRY",
                         )
                     except Exception:
                         pass

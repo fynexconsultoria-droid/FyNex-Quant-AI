@@ -28,7 +28,9 @@ from core.database import TradingDatabase
 from core.infra.sqlite import sqlite_connection
 from core.logging_setup import DEFAULT_DB_PATH, DEFAULT_MODELS_DIR
 from core.notifications.telegram import (
+    flush_telegram_outbox,
     get_telegram_config,
+    get_telegram_delivery_health,
     send_telegram_message,
     set_telegram_bot_commands,
 )
@@ -39,9 +41,10 @@ TELEGRAM_BOT_COMMANDS: List[Dict[str, str]] = [
     {"command": "menu", "description": "Menu principal interativo da FyNex IA"},
     {"command": "controle", "description": "Controle remoto total (ligar/parar robo, Kill-Switch, treinar)"},
     {"command": "v5", "description": "IA v5: Rede Neural ONNX, LightGBM Global, Shadow e Drift"},
+    {"command": "aprendizado", "description": "Evolucao dos pesos globais (juros, bolsas, politica) e licoes"},
     {"command": "status", "description": "Status da IA, robos 4h/1d e modelos ativos"},
     {"command": "mercado", "description": "Panorama macro, bolsas, VIX, ouro e BTC"},
-    {"command": "microcaixa", "description": "Banca base US$ 50 (R$ 285) -> escada 2x -> 4x"},
+    {"command": "microcaixa", "description": "Banca base R$ 300 -> escada 2x -> 4x (Demo e Real)"},
     {"command": "operacoes", "description": "Posicoes abertas e resultado das ultimas operacoes"},
     {"command": "metas", "description": "Progresso das 8 metas infinitas, XP e anti-estagnacao"},
     {"command": "servidor", "description": "Central de conexoes (API, Site, MT5, Feeds, DB)"},
@@ -63,15 +66,15 @@ MENU_INLINE_KEYBOARD: Dict[str, Any] = {
             {"text": "🌍 Mercado 4h", "callback_data": "cmd:mercado"},
         ],
         [
-            {"text": "💰 Banca $50", "callback_data": "cmd:microcaixa"},
+            {"text": "🧠 Aprendizado IA", "callback_data": "cmd:aprendizado"},
+            {"text": "💰 Banca R$ 300", "callback_data": "cmd:microcaixa"},
+        ],
+        [
             {"text": "📈 Operações", "callback_data": "cmd:operacoes"},
-        ],
-        [
             {"text": "🎯 Metas & XP", "callback_data": "cmd:metas"},
-            {"text": "🌐 Conexões (8)", "callback_data": "cmd:servidor"},
         ],
         [
-            {"text": "🔧 Reconectar", "callback_data": "cmd:reconectar"},
+            {"text": "🌐 Conexões (8)", "callback_data": "cmd:servidor"},
             {"text": "📊 Resumo Hoje", "callback_data": "cmd:resumo"},
         ],
     ]
@@ -90,6 +93,7 @@ _MONITOR_STATE: Dict[str, Any] = {
     "last_mt5_connected": None,
     "last_yahoo_online": None,
     "last_regime": None,
+    "last_world_regime": None,
     "last_stagnation_alert_ts": 0.0,
     "last_pulse_ts": 0.0,
     "last_connectivity": None,
@@ -531,6 +535,41 @@ def build_pending_approvals_report(*, db_path: str = DEFAULT_DB_PATH) -> str:
     return "🔐 ORDENS PENDENTES (CONTA REAL)\n\n" + "\n".join(lines)
 
 
+def build_adaptive_learning_report(*, db_path: str = DEFAULT_DB_PATH) -> str:
+    """Relatório completo da Memória Adaptativa (ganhos, perdas, pesos globais e regime mundial)."""
+    from core.intelligence.adaptive_memory import AdaptiveExperienceEngine, classify_world_regime
+    from core.macro_intelligence import get_cached_macro_snapshot
+
+    eng = AdaptiveExperienceEngine(db_path=db_path)
+    summary = eng.get_evolution_summary(limit_lessons=5)
+    world_regime = classify_world_regime(get_cached_macro_snapshot())
+    tg_health = get_telegram_delivery_health()
+
+    lines = [
+        "🧠 APRENDIZADO CONTÍNUO — FYNEX IA",
+        "",
+        f"• Cenário Global Atual: {world_regime}",
+        f"• Episódios Aprendidos: {summary['total_episodes']} ({summary['wins']}G / {summary['losses']}P | WR {summary['win_rate_pct']:.1f}% | PnL ${summary['total_pnl_usd']:+.2f})",
+        f"• Canal Telegram: {tg_health['success_rate_pct']:.1f}% entregas | Fila reenvio: {tg_health['outbox_pending']}",
+    ]
+
+    w_cat = summary.get("weights_by_category") or {}
+    if w_cat:
+        lines.append("\n⚖️ Pesos Globais Evoluídos:")
+        for cat, items in list(w_cat.items())[:3]:
+            top_items = ", ".join(f"{it['driver']}={it['weight']:.2f}×" for it in items[:3])
+            lines.append(f"• {cat.upper()}: {top_items}")
+    else:
+        lines.append("\n⚖️ Pesos Globais: linha base 1.00× (evoluem automaticamente a cada operação fechada).")
+
+    lessons = summary.get("recent_lessons") or []
+    if lessons:
+        lines.append("\n📘 Últimas Lições Aprendidas:")
+        for les in lessons[:5]:
+            lines.append(f"• {les['lesson_summary']}")
+    return "\n".join(lines)
+
+
 def build_market_pulse_report(
     *,
     db_path: str = DEFAULT_DB_PATH,
@@ -554,13 +593,25 @@ def build_market_pulse_report(
     daily_goal = next((g for g in gs["goals"] if g["code"] == "daily_profit_usd"), None)
     daily_tgt = float(daily_goal["target_value"]) if daily_goal else 25.0
 
+    world_line = ""
+    try:
+        from core.intelligence.adaptive_memory import AdaptiveExperienceEngine, classify_world_regime
+        from core.macro_intelligence import get_cached_macro_snapshot
+
+        w_reg = classify_world_regime(get_cached_macro_snapshot())
+        ev_sum = AdaptiveExperienceEngine(db_path=db_path).get_evolution_summary(limit_lessons=1)
+        world_line = f"• Cenário Global: {w_reg} | Memória IA: {ev_sum['total_episodes']} episódios ({ev_sum['wins']}G/{ev_sum['losses']}P)\n"
+    except Exception:
+        world_line = ""
+
     return (
         f"📡 BOLETIM 4H — FYNEX QUANT AI\n\n"
         f"• Conectividade: API {api_ok} | Site {site_ok} | Robô Demo 4h {demo_ok}\n"
         f"• Regime 4h ({post['regime']['symbol']}): {post['regime']['label']} (ADX {post['regime']['adx_14']})\n"
+        f"{world_line}"
         f"• Postura IA: {post['label']}\n"
         f"• Evolução: Nível {gs['infinite_level']} ({gs['total_xp']:,} XP) | Lucro Hoje: ${daily_pnl:+.2f} / ${daily_tgt:.2f}\n\n"
-        f"Envie /menu para consultas rápidas."
+        f"Envie /aprendizado ou /menu para consultas rápidas."
     )
 
 
@@ -585,6 +636,8 @@ def dispatch_telegram_report(
         return build_menu_message(), MENU_INLINE_KEYBOARD
     if k in ("status", "ia", "bot", "robo"):
         return build_ai_status_report(db_path=db_path, models_dir=models_dir), MENU_INLINE_KEYBOARD
+    if k in ("aprendizado", "memoria", "licoes", "learning", "adaptive"):
+        return build_adaptive_learning_report(db_path=db_path), MENU_INLINE_KEYBOARD
     if k in ("mercado", "macro", "market"):
         return build_market_report(db_path=db_path), MENU_INLINE_KEYBOARD
     if k in ("metas", "meta", "goals", "xp", "evolucao"):
@@ -760,6 +813,14 @@ def run_proactive_monitor_tick(
 
     now_m = time.time() if now_ts is None else float(now_ts)
 
+    # 0. Drena automaticamente fila de reenvio de alertas caso a rede tenha oscilado antes
+    try:
+        replayed = flush_telegram_outbox(max_batch=5)
+        if replayed > 0:
+            events.append({"event": "outbox_replayed", "count": replayed})
+    except Exception:
+        pass
+
     # 1. Monitor de Conectividade (API + Site Público + Exness MT5 + Feeds) com Auto-Healing
     if prefs.get("connectivity_alerts_enabled"):
         from core.infra.connectivity_hub import record_connectivity_event, run_auto_heal
@@ -861,6 +922,32 @@ def run_proactive_monitor_tick(
             )
             send_telegram_message(msg, reply_markup=MENU_INLINE_KEYBOARD)
             events.append({"event": "regime_changed", "from": prev_regime, "to": cur_regime})
+
+        # 2b. Alerta imediato de mudança de Cenário Global (Juros, Política, Guerras, Tarifas, VIX, Bolsas)
+        try:
+            from core.intelligence.adaptive_memory import classify_world_regime
+            from core.macro_intelligence import get_cached_macro_snapshot
+
+            macro_now = get_cached_macro_snapshot()
+            cur_world = classify_world_regime(macro_now)
+            with _MONITOR_LOCK:
+                prev_world = _MONITOR_STATE.get("last_world_regime")
+                _MONITOR_STATE["last_world_regime"] = cur_world
+            if prev_world is not None and cur_world != prev_world:
+                m_dxy = float((macro_now or {}).get("dxy_change_pct") or 0.0)
+                m_10y = float((macro_now or {}).get("us10y_change_pct") or 0.0)
+                m_sp = float((macro_now or {}).get("sp500_change_pct") or 0.0)
+                m_vix = float((macro_now or {}).get("vix_price") or 0.0)
+                w_msg = (
+                    f"🌍 MUDANÇA NO CENÁRIO GLOBAL & POLÍTICA\n\n"
+                    f"• {prev_world} → {cur_world}\n"
+                    f"• S&P500: {m_sp:+.2f}% | DXY: {m_dxy:+.2f}% | US10Y: {m_10y:+.2f}% | VIX: {m_vix:.1f}\n"
+                    f"• A IA recalibrou automaticamente os pesos adaptativos para este regime."
+                )
+                send_telegram_message(w_msg, reply_markup=MENU_INLINE_KEYBOARD)
+                events.append({"event": "world_regime_changed", "from": prev_world, "to": cur_world})
+        except Exception:
+            pass
 
         # 3. Boletim periódico 4h (Mercado + IA + Conectividade)
         if prefs.get("market_pulse_enabled"):

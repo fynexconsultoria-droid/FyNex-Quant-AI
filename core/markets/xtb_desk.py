@@ -721,11 +721,12 @@ class XTBDeskStore(SQLiteStoreBase):
         icon = "✅" if pnl_usd > 0 else ("❌" if pnl_usd < 0 else "⚪")
         verdict = "DEU RESULTADO (LUCRO)" if pnl_usd > 0 else ("PREJUÍZO" if pnl_usd < 0 else "EMPATE")
         # Aprendizado Experiencial Contínuo (aprende com CADA GANHO e CADA PERDA + cenário global)
+        lesson_line = ""
         try:
             from core.intelligence.adaptive_memory import AdaptiveExperienceEngine
             from core.macro_intelligence import get_cached_macro_snapshot
 
-            AdaptiveExperienceEngine(self.db_path).record_trade_outcome(
+            _learn_res = AdaptiveExperienceEngine(self.db_path).record_trade_outcome(
                 symbol=pos["symbol"],
                 side=pos["side"],
                 pnl_usd=pnl_usd,
@@ -734,6 +735,8 @@ class XTBDeskStore(SQLiteStoreBase):
                 reason=reason,
                 category=pos.get("category"),
             )
+            if _learn_res and _learn_res.get("lesson_summary"):
+                lesson_line = f"\n🧠 Aprendizado IA: {_learn_res['lesson_summary']}"
         except Exception:
             pass
         if pnl_usd < 0:
@@ -774,7 +777,7 @@ class XTBDeskStore(SQLiteStoreBase):
             (
                 f"{icon} [{reason} • Forex/XTB] {pos['symbol']} ({pos['side']}) — {verdict}\n"
                 f"Entrada: {pos['entry_price']} | Saída: {exit_price}\n"
-                f"PnL: ${pnl_usd:+.2f} ({pnl_pct:+.2f}% sobre margem) | Lotes: {pos['lots']}"
+                f"PnL: ${pnl_usd:+.2f} ({pnl_pct:+.2f}% sobre margem) | Lotes: {pos['lots']}{lesson_line}"
             ),
             level="TRADE_EXIT",
         )

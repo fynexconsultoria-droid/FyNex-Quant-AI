@@ -365,6 +365,24 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                 )
         else:
             logger.info(f"   🛡️ [ENTRADA BLOQUEADA POR SEGURANÇA] {' | '.join(guard_reasons)}")
+            try:
+                from core.intelligence.counterfactual import CounterfactualLearningStore
+
+                CounterfactualLearningStore(runner.db.db_path).record_blocked_signal(
+                    symbol=runner.symbol,
+                    timeframe=runner.timeframe,
+                    side="BUY",
+                    candle_ts_ms=int(closed_ts),
+                    entry_price=current_price,
+                    sl_price=current_price * (1.0 - dyn_sl),
+                    tp_price=current_price * (1.0 + dyn_tp),
+                    block_source="ENTRY_GUARD",
+                    block_reason=" | ".join(guard_reasons),
+                    score_or_prob=prob_up,
+                    macro_snapshot=runner.last_macro,
+                )
+            except Exception:
+                pass
     elif not runner.positions.in_position and pred == 1 and prob_up < effective_confidence:
         logger.info(
             f"   ✋ [SINAL FILTRADO] Probabilidade de alta ({prob_up:.1%}) "
@@ -578,6 +596,23 @@ def process_closed_candle(runner: Any, closed_candle: pd.Series, current_price: 
         f"   {runner.calib['badge']} [AUTO-CALIBRAÇÃO] {runner.calib['mode']} -> "
         f"Filtro Ativo: {runner.active_confidence:.1%} ({runner.calib['description']})"
     )
+
+    # Resolve sinais contrafactuais pendentes (sinais bloqueados anteriormente) com velas reais fechadas
+    try:
+        from core.intelligence.counterfactual import CounterfactualLearningStore
+
+        cf_res = CounterfactualLearningStore(runner.db.db_path).evaluate_pending_counterfactuals(
+            symbol=runner.symbol,
+            timeframe=runner.timeframe,
+            feed_adaptive_memory=True,
+        )
+        if cf_res.get("resolved", 0) > 0:
+            logger.info(
+                f"   🧪 [CONTRAFACTUAL] {cf_res['resolved']} sinal(is) bloqueado(s) avaliado(s): "
+                f"{cf_res['saved_losses']} livramento(s) | {cf_res['missed_wins']} oportunidade(s) perdida(s)"
+            )
+    except Exception:
+        pass
 
     runner._maybe_trigger_retrain()
     runner._run_inference(closed_ts, closed_close, current_price)

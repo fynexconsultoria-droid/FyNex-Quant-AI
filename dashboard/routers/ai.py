@@ -256,4 +256,12 @@ def get_ai_adaptive_memory(limit: int = Query(default=15, ge=1, le=50)):
     summary = engine.get_evolution_summary(limit_lessons=limit)
     macro_snap = get_cached_macro_snapshot()
     summary["current_world_regime"] = classify_world_regime(macro_snap)
+    try:
+        from core.intelligence.counterfactual import CounterfactualLearningStore
+        from core.intelligence.macro_calendar import MacroCalendarStore
+
+        summary["counterfactual"] = CounterfactualLearningStore(db_path=_db_path()).get_summary(limit_recent=10)
+        summary["macro_database"] = MacroCalendarStore(db_path=_db_path()).get_status()
+    except Exception:
+        pass
     return summary

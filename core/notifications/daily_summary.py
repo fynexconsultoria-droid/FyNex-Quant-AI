@@ -17,7 +17,11 @@ from zoneinfo import ZoneInfo
 
 from core.infra.sqlite import SCHEMA_REGISTRY, sqlite_connection, sqlite_readonly_optional
 from core.logging_setup import DEFAULT_DB_PATH
-from core.notifications.telegram import load_telegram_credentials, send_telegram_raw
+from core.notifications.telegram import (
+    enqueue_telegram_outbox,
+    load_telegram_credentials,
+    send_telegram_raw,
+)
 from core.notifications.whatsapp import (
     load_whatsapp_credentials,
     normalize_whatsapp_phone,
@@ -39,7 +43,23 @@ _LEVEL_LABELS = {
     "TRADE_FAIL": "FALHA NA OPERAÇÃO",
     "DAILY_SUMMARY": "RESUMO DO DIA",
     "RISK_LIMIT": "LIMITE DE RISCO",
+    "RISK_GUARD": "TRAVA DE PROTEÇÃO",
+    "WORLD_REGIME": "CENÁRIO GLOBAL & POLÍTICA",
+    "AI_LEARNING": "APRENDIZADO DA IA",
+    "ACCOUNT_SWITCH": "TROCA DE CONTA EXNESS",
     "CRITICAL": "ALERTA CRÍTICO",
+}
+
+_OUTBOX_PRIORITY_LEVELS = {
+    "LIVE_APPROVAL",
+    "LIVE_EXECUTED",
+    "TRADE_ENTRY",
+    "TRADE_EXIT",
+    "RISK_LIMIT",
+    "RISK_GUARD",
+    "WORLD_REGIME",
+    "ACCOUNT_SWITCH",
+    "CRITICAL",
 }
 
 
@@ -119,6 +139,8 @@ def send_alert(
     full_text = f"[FyNex IA • {header_label}]\n{message}"
 
     tg_ok = send_telegram_raw(full_text, token, chat_id, timeout=timeout) if tg_ready else False
+    if tg_ready and not tg_ok and level_u in _OUTBOX_PRIORITY_LEVELS:
+        enqueue_telegram_outbox(full_text, level=level_u)
     wa_ok = False
     if wa_ready:
         wa_res = send_whatsapp_message(
