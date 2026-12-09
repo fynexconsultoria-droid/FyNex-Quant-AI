@@ -259,9 +259,11 @@ def get_ai_adaptive_memory(limit: int = Query(default=15, ge=1, le=50)):
     try:
         from core.intelligence.counterfactual import CounterfactualLearningStore
         from core.intelligence.macro_calendar import MacroCalendarStore
+        from core.intelligence.microstructure import MicrostructureStore
 
         summary["counterfactual"] = CounterfactualLearningStore(db_path=_db_path()).get_summary(limit_recent=10)
         summary["macro_database"] = MacroCalendarStore(db_path=_db_path()).get_status()
+        summary["microstructure"] = MicrostructureStore(db_path=_db_path()).get_status()
     except Exception:
         pass
     return summary

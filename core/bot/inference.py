@@ -225,6 +225,24 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
     except Exception:
         pass
 
+    # Microestrutura (Funding Rate extremo, crowding Long/Short e spread anômalo)
+    try:
+        from core.intelligence.microstructure import MicrostructureStore
+
+        ms_eval = MicrostructureStore(runner.db.db_path).evaluate_microstructure_risk(
+            symbol=runner.symbol,
+            side="BUY" if pred == 1 else "SELL",
+        )
+        if ms_eval.get("warnings"):
+            exp_edge["confidence_adj"] = float(exp_edge.get("confidence_adj") or 0.0) + float(ms_eval["confidence_adj"])
+            exp_edge["size_multiplier"] = round(
+                float(exp_edge.get("size_multiplier") or 1.0) * float(ms_eval["size_multiplier"]), 3
+            )
+            exp_edge["learned_reasons"] = list(exp_edge.get("learned_reasons") or []) + list(ms_eval["warnings"])
+            logger.info(f"   📊 [MICROESTRUTURA | {runner.symbol}] {'; '.join(ms_eval['warnings'])}")
+    except Exception:
+        pass
+
     min_floor = 0.40 if runner.final_mode != "live" else 0.50
     effective_confidence = min(
         0.88,

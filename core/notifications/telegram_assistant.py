@@ -432,6 +432,15 @@ def build_market_report(*, db_path: str = DEFAULT_DB_PATH) -> str:
         if ups:
             ev0 = ups[0]
             extra_lines.append(f"• Próximo Evento Alto Impacto: {ev0['title']} ({ev0['event_time_utc'][:16]} UTC)")
+        from core.intelligence.microstructure import MicrostructureStore
+
+        ms_st = MicrostructureStore(db_path=db_path).get_status()
+        btc_of = (ms_st.get("orderflow") or {}).get("BTC/USDT")
+        if btc_of:
+            extra_lines.append(
+                f"• Fluxo BTC Futuros: Funding {btc_of['funding_rate_pct']:+.4f}% | "
+                f"L/S Ratio {btc_of['long_short_ratio']:.2f} | Spreads DB: {ms_st['spread_agg_symbols']} ativos"
+            )
     except Exception:
         pass
     extra_block = ("\n" + "\n".join(extra_lines)) if extra_lines else ""
