@@ -484,22 +484,32 @@ class XTBDeskStore(SQLiteStoreBase):
                         if broker_eq > 0 and working_cap_usd > 0:
                             usable_margin_base = min(broker_free, working_cap_usd)
                             if broker_free < 1.0 or real_est_margin > (usable_margin_base * 0.40):
-                                raise ValueError(
+                                block_msg = (
                                     f"🛡️ [TRAVA EXNESS {acc_clean.upper()}] Ordem {side_u} {lots_f} em {sym} BLOQUEADA: "
                                     f"margem real estimada (${real_est_margin:.2f}, contrato={contract_size:g}, moeda={exness_snap.get('currency','USD')}) "
                                     f"excede 40% da base disponível (${usable_margin_base:.2f} | Livre Exness ${broker_free:.2f} | Ref ${working_cap_usd:.2f})."
                                 )
+                                try:
+                                    alerts.send_alert(block_msg, level="RISK_GUARD")
+                                except Exception:
+                                    pass
+                                raise ValueError(block_msg)
                             if sl_price is not None:
                                 real_sl_loss = abs(
                                     self.calculate_pnl_usd(sym, side_u, lots_f, contract_size, entry_price, sl_price)
                                 )
                                 real_sl_risk_pct = (real_sl_loss / working_cap_usd) * 100.0
                                 if real_sl_risk_pct > 6.0:
-                                    raise ValueError(
+                                    block_msg_sl = (
                                         f"🛡️ [TRAVA EXNESS {acc_clean.upper()}] Ordem {side_u} {lots_f} em {sym} BLOQUEADA: "
                                         f"risco real no Stop Loss (${real_sl_loss:.2f} = {real_sl_risk_pct:.1f}% da base ${working_cap_usd:.2f}) "
                                         f"excede o teto rígido de 6.0% (moeda={exness_snap.get('currency','USD')}, contrato={contract_size:g})."
                                     )
+                                    try:
+                                        alerts.send_alert(block_msg_sl, level="RISK_GUARD")
+                                    except Exception:
+                                        pass
+                                    raise ValueError(block_msg_sl)
                         margin_usd = real_est_margin
 
                     mt5_res = mt5_broker.execute_mt5_market_order(

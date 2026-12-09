@@ -129,3 +129,68 @@ def test_macro_calendar_series_and_high_impact_events_seed(tmp_path):
     assert st["total_series"] >= 2
     assert st["yield_curve_inverted"] is True
     assert st["market_events_total"] == added1
+
+
+def test_telegram_sqlite_persistent_outbox_eventos_and_proactive_event_alert(tmp_path, monkeypatch):
+    """Fila de reenvio persistida em SQLite sobrevive a reinício; /eventos e aviso <= 60min funcionam."""
+    from datetime import datetime, timezone
+
+    db_path = str(tmp_path / "tg_sqlite_outbox.db")
+    TradingDatabase(db_path)
+
+    # 1. Enfileira no SQLite, limpa fila RAM (simula reinício do PC!) e reenvia com sucesso
+    tg_mod.clear_telegram_outbox(db_path=db_path)
+    assert tg_mod.enqueue_telegram_outbox("Ordem importante persistida", level="TRADE_ENTRY", db_path=db_path) is True
+    # Duplicata deve ser ignorada
+    assert tg_mod.enqueue_telegram_outbox("Ordem importante persistida", level="TRADE_ENTRY", db_path=db_path) is False
+    tg_mod._TG_OUTBOX.clear()  # simula reinício do processo
+    assert tg_mod.get_telegram_delivery_health(db_path=db_path)["outbox_pending"] == 1
+
+    sent_texts = []
+    monkeypatch.setattr(tg_mod, "load_telegram_credentials", lambda **k: ("12345678:AABBCCDDEEFFGGHHIIJJKKLL", "999999"))
+    monkeypatch.setattr(tg_mod, "send_telegram_raw", lambda txt, *a, **k: (sent_texts.append(txt), True)[1])
+    replayed = tg_mod.flush_telegram_outbox(db_path=db_path, max_batch=5)
+    assert replayed == 1
+    assert len(sent_texts) == 1
+    assert "REENVIO" in sent_texts[0]
+    assert tg_mod.get_telegram_delivery_health(db_path=db_path)["outbox_pending"] == 0
+
+    # 2. Relatórios /eventos, /microcaixa (Demo + Real) e /aprendizado (com contrafactual)
+    mc = MacroCalendarStore(db_path=db_path)
+    mc.seed_upcoming_macro_calendar(months_ahead=2)
+    ev_msg, _ = tg_asst.dispatch_telegram_report("eventos", db_path=db_path, probe_network=False)
+    assert "CALENDÁRIO ECONÔMICO" in ev_msg
+    assert "Próximos Eventos de Alto Impacto" in ev_msg
+
+    mb_msg, _ = tg_asst.dispatch_telegram_report("microcaixa", db_path=db_path, probe_network=False)
+    assert "CONTA DEMO" in mb_msg
+    assert "CONTA REAL" in mb_msg
+
+    ap_msg, _ = tg_asst.dispatch_telegram_report("aprendizado", db_path=db_path, probe_network=False)
+    assert "Contrafactual" in ap_msg
+
+    # 3. Aviso proativo de evento de alto impacto nos próximos 30 min (dispara 1 vez e deduplica na 2ª)
+    now_ts = 1_796_800_000.0
+    soon_ms = int((now_ts + 1800) * 1000)
+    soon_iso = datetime.fromtimestamp(now_ts + 1800, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    with TradingDatabase(db_path)._get_connection() as conn:
+        conn.execute(
+            "INSERT INTO market_events (event_time_utc, event_ts_ms, symbol, category, title, impact, source, created_at) "
+            "VALUES (?, ?, 'GLOBAL', 'monetary_policy', 'FOMC Teste Iminente', 'HIGH', 'test', ?)",
+            (soon_iso, soon_ms, soon_iso),
+        )
+        conn.commit()
+
+    pushed_alerts = []
+    monkeypatch.setattr(tg_asst, "get_telegram_assistant_preferences", lambda db_path=db_path: {
+        "configured": True, "assistant_enabled": True, "connectivity_alerts_enabled": False, "market_pulse_enabled": False,
+    })
+    monkeypatch.setattr(tg_asst, "send_telegram_message", lambda txt, **k: (pushed_alerts.append(txt), {"sent": True})[1])
+    with tg_asst._MONITOR_LOCK:
+        tg_asst._MONITOR_STATE["alerted_event_keys"] = []
+
+    evs1 = tg_asst.run_proactive_monitor_tick(db_path=db_path, probe_network=False, now_ts=now_ts)
+    evs2 = tg_asst.run_proactive_monitor_tick(db_path=db_path, probe_network=False, now_ts=now_ts + 60)
+    assert any(e.get("event") == "high_impact_event_soon" for e in evs1)
+    assert not any(e.get("event") == "high_impact_event_soon" for e in evs2)
+    assert any("FOMC Teste Iminente" in t for t in pushed_alerts)

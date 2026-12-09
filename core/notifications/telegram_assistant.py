@@ -43,7 +43,8 @@ TELEGRAM_BOT_COMMANDS: List[Dict[str, str]] = [
     {"command": "v5", "description": "IA v5: Rede Neural ONNX, LightGBM Global, Shadow e Drift"},
     {"command": "aprendizado", "description": "Evolucao dos pesos globais (juros, bolsas, politica) e licoes"},
     {"command": "status", "description": "Status da IA, robos 4h/1d e modelos ativos"},
-    {"command": "mercado", "description": "Panorama macro, bolsas, VIX, ouro e BTC"},
+    {"command": "mercado", "description": "Panorama macro, bolsas, VIX, curva 10Y-2Y e politica"},
+    {"command": "eventos", "description": "Calendario economico (FOMC, CPI, Payroll, COPOM)"},
     {"command": "microcaixa", "description": "Banca base R$ 300 -> escada 2x -> 4x (Demo e Real)"},
     {"command": "operacoes", "description": "Posicoes abertas e resultado das ultimas operacoes"},
     {"command": "metas", "description": "Progresso das 8 metas infinitas, XP e anti-estagnacao"},
@@ -71,10 +72,14 @@ MENU_INLINE_KEYBOARD: Dict[str, Any] = {
         ],
         [
             {"text": "📈 Operações", "callback_data": "cmd:operacoes"},
-            {"text": "🎯 Metas & XP", "callback_data": "cmd:metas"},
+            {"text": "📅 Eventos Macro", "callback_data": "cmd:eventos"},
         ],
         [
+            {"text": "🎯 Metas & XP", "callback_data": "cmd:metas"},
             {"text": "🌐 Conexões (8)", "callback_data": "cmd:servidor"},
+        ],
+        [
+            {"text": "🔧 Reconectar", "callback_data": "cmd:reconectar"},
             {"text": "📊 Resumo Hoje", "callback_data": "cmd:resumo"},
         ],
     ]
@@ -94,6 +99,7 @@ _MONITOR_STATE: Dict[str, Any] = {
     "last_yahoo_online": None,
     "last_regime": None,
     "last_world_regime": None,
+    "alerted_event_keys": [],
     "last_stagnation_alert_ts": 0.0,
     "last_pulse_ts": 0.0,
     "last_connectivity": None,
@@ -411,6 +417,25 @@ def build_market_report(*, db_path: str = DEFAULT_DB_PATH) -> str:
             f"• Feed macro externo temporariamente indisponível — usando dados locais do SQLite."
         )
 
+    extra_lines: List[str] = []
+    try:
+        from core.intelligence.adaptive_memory import classify_world_regime
+        from core.intelligence.macro_calendar import MacroCalendarStore
+
+        extra_lines.append(f"• Cenário Global IA: {classify_world_regime(m)}")
+        mc_st = MacroCalendarStore(db_path=db_path).get_status()
+        yc = mc_st.get("yield_curve_10y_2y")
+        if yc is not None:
+            yc_tag = "⚠️ INVERTIDA (alerta recessão)" if mc_st.get("yield_curve_inverted") else "🟢 Normal"
+            extra_lines.append(f"• Curva de Juros EUA (10Y−2Y): {float(yc):+.2f}% ({yc_tag})")
+        ups = mc_st.get("upcoming_high_impact_events") or []
+        if ups:
+            ev0 = ups[0]
+            extra_lines.append(f"• Próximo Evento Alto Impacto: {ev0['title']} ({ev0['event_time_utc'][:16]} UTC)")
+    except Exception:
+        pass
+    extra_block = ("\n" + "\n".join(extra_lines)) if extra_lines else ""
+
     return (
         f"🌍 PANORAMA DE MERCADO & MACRO (Swing 4h–2d)\n\n"
         f"• Regime Técnico 4h ({regime['symbol']}): {regime['label']} (ADX {regime['adx_14']})\n"
@@ -419,6 +444,7 @@ def build_market_report(*, db_path: str = DEFAULT_DB_PATH) -> str:
         f"• Dólar (DXY): {float(m.get('dxy_change_pct', 0)):+.2f}% | Juros EUA 10Y: {float(m.get('us10y_yield', 0)):.2f}%\n"
         f"• VIX: {float(m.get('vix_value', 0)):.1f} ({float(m.get('vix_change_pct', 0)):+.1f}%) | Fear & Greed: {m.get('fear_greed_value', '--')}\n"
         f"• Notícias & Fed: {float(m.get('news_sentiment_score', 0)):+.2f} | Ajuste filtro IA: {float(m.get('confidence_adjustment', 0)):+.0%}"
+        f"{extra_block}"
     )
 
 
@@ -450,21 +476,64 @@ def build_goals_report(
 
 
 def build_micro_bankroll_report(*, db_path: str = DEFAULT_DB_PATH) -> str:
+    from core.trading.broker_equity import fetch_exness_account_equity
     from core.trading.micro_bankroll import MicroBankrollManager
 
-    p = MicroBankrollManager(db_path=db_path).get_plan_status()
-    st = p["stage"]
-    cfg = p["config"]
-    ladder = " → ".join(f"R$ {x['to_brl']:.0f}" for x in p.get("milestones_ladder", [])[:4])
+    blocks: List[str] = ["💰 MICRO-CAIXA — EXNESS DEMO & CONTA REAL (R$ 300 → R$ 600)"]
+    for acc_key, title in (("demo", "🧪 CONTA DEMO (Treino)"), ("live", "💎 CONTA REAL (Live)")):
+        snap = fetch_exness_account_equity(acc_key, db_path=db_path)
+        eq_usd = snap.get("equity_usd")
+        bal_usd = snap.get("balance_usd")
+        free_usd = snap.get("free_margin_usd")
+        p = MicroBankrollManager(db_path=db_path, account=acc_key).get_plan_status(
+            current_equity_usd=eq_usd,
+            realized_balance_usd=bal_usd,
+            allow_cycle_advance=False,
+        )
+        st = p["stage"]
+        cfg = p["config"]
+        ladder = " → ".join(f"R$ {x['to_brl']:.0f}" for x in p.get("milestones_ladder", [])[:3])
+        if eq_usd is not None:
+            exness_line = (
+                f"Exness ({snap.get('currency', 'USD')}): Saldo ${float(bal_usd or eq_usd):.2f} | "
+                f"Equity ${float(eq_usd):.2f} | Livre ${float(free_usd or 0.0):.2f}"
+            )
+        else:
+            exness_line = "Exness: aguardando conexão da conta"
+        blocks.append(
+            f"\n{title} — Ciclo #{p['cycle_number']} ({cfg['account_type'].upper()})\n"
+            f"• {exness_line}\n"
+            f"• Base → Alvo: R$ {cfg['initial_brl']:.2f} → R$ {p['target_equity_brl']:.2f} ({p['progress_pct']:.1f}%)\n"
+            f"• Fase: {st['name']} | Degraus: {ladder}\n"
+            f"• Risco/Trade: {p['risk_per_trade_pct']:.1f}% (R$ {p['risk_per_trade_brl']:.2f}) | Stop Diário: R$ {p['daily_loss_limit_brl']:.2f}"
+        )
+    return "\n".join(blocks)
+
+
+def build_events_report(*, db_path: str = DEFAULT_DB_PATH) -> str:
+    """Calendário econômico real de alto impacto (FOMC, CPI, Payroll, PCE, COPOM) + Curva de Juros."""
+    from core.intelligence.macro_calendar import MacroCalendarStore
+
+    st = MacroCalendarStore(db_path=db_path).get_status()
+    yc = st.get("yield_curve_10y_2y")
+    yc_line = (
+        f"• Curva de Juros EUA (10Y − 2Y): {float(yc):+.2f}% "
+        f"({'⚠️ INVERTIDA' if st.get('yield_curve_inverted') else '🟢 Normal'})"
+        if yc is not None
+        else "• Curva de Juros EUA (10Y − 2Y): aguardando sincronização"
+    )
+    ups = st.get("upcoming_high_impact_events") or []
+    ev_lines = [
+        f"• {e['event_time_utc'][:16]} UTC — {e['title']} [{e['symbol']}]"
+        for e in ups[:8]
+    ]
+    ev_block = "\n".join(ev_lines) if ev_lines else "• Nenhum evento futuro cadastrado."
     return (
-        f"💰 MICRO-CAIXA — ESCADA INFINITA (Ciclo #{p['cycle_number']} • {cfg['target_multiplier']:.1f}×)\n\n"
-        f"• Capital → Alvo: R$ {p['current_equity_brl']:.2f} → R$ {p['target_equity_brl']:.2f} ({p['progress_pct']:.1f}%)\n"
-        f"• Próximos Degraus: {ladder}\n"
-        f"• Auto-Rollover: {'♾️ ATIVO' if cfg.get('auto_advance_cycle', True) else '🔒 Manual'}\n"
-        f"• Fase: {st['name']}\n"
-        f"• Risco/Trade: {p['risk_per_trade_pct']:.1f}% (R$ {p['risk_per_trade_brl']:.2f}) | Stop Diário: R$ {p['daily_loss_limit_brl']:.2f}\n"
-        f"• Piso Blindado (Ratchet): R$ {p['protected_floor_brl']:.2f}\n"
-        f"• Conta: {cfg['account_type'].upper()} ({len(p['compatible_symbols'])} ativos liberados)"
+        f"📅 CALENDÁRIO ECONÔMICO & MACRO — FYNEX IA\n\n"
+        f"{yc_line}\n"
+        f"• Séries Macro no DB: {st['total_series']} ({st['total_observations']:,} observações)\n"
+        f"• Trava pré-notícia: pausa entradas 2h antes de eventos HIGH\n\n"
+        f"🔔 Próximos Eventos de Alto Impacto:\n{ev_block}"
     )
 
 
@@ -474,17 +543,37 @@ def build_trades_report(*, db_path: str = DEFAULT_DB_PATH) -> str:
     pnl_total = 0.0
     wins = 0
     total = 0
+    mt5_header = ""
+    try:
+        if not os.environ.get("PYTEST_CURRENT_TEST"):
+            from core import mt5 as mt5_broker
+
+            acct = mt5_broker.get_mt5_account_summary()
+            if acct.get("connected"):
+                mt5_header = (
+                    f"🏦 Exness {acct.get('account_type', 'DEMO')} ({acct.get('currency', 'USD')}): "
+                    f"Saldo ${float(acct.get('balance_usd') or 0.0):.2f} | "
+                    f"Equity ${float(acct.get('equity_usd') or 0.0):.2f} | "
+                    f"Flutuante ${float(acct.get('floating_pnl_usd') or 0.0):+.2f}\n"
+                )
+                for p in (acct.get("positions") or [])[:6]:
+                    open_lines.append(
+                        f"• [MT5 #{p['ticket']}] {p['symbol']} {p['side']} ({p['lots']}L) @ {float(p['entry_price']):,.4f} "
+                        f"| PnL ${float(p['profit_usd']):+.2f}"
+                    )
+    except Exception:
+        pass
     try:
         if os.path.exists(db_path):
             with sqlite_connection(db_path, timeout=8.0, configure_pragmas=False) as conn:
                 tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-                if "xtb_positions" in tables:
+                if "xtb_positions" in tables and not open_lines:
                     pos_rows = conn.execute(
-                        "SELECT symbol, side, entry_price, sl_price, tp_price, lots FROM xtb_positions ORDER BY id DESC LIMIT 6"
+                        "SELECT symbol, side, entry_price, sl_price, tp_price, lots, account FROM xtb_positions WHERE COALESCE(status,'OPEN')='OPEN' ORDER BY id DESC LIMIT 6"
                     ).fetchall()
                     for r in pos_rows:
                         open_lines.append(
-                            f"• {r['symbol']} {r['side']} ({r['lots']}L) @ {float(r['entry_price']):,.4f} "
+                            f"• [{str(r['account'] or 'demo').upper()}] {r['symbol']} {r['side']} ({r['lots']}L) @ {float(r['entry_price']):,.4f} "
                             f"| TP {float(r['tp_price'] or 0):,.4f} / SL {float(r['sl_price'] or 0):,.4f}"
                         )
                 if "xtb_trades" in tables:
@@ -499,9 +588,17 @@ def build_trades_report(*, db_path: str = DEFAULT_DB_PATH) -> str:
                         "SELECT COUNT(*) AS n, SUM(CASE WHEN pnl_usd > 0 THEN 1 ELSE 0 END) AS w, COALESCE(SUM(pnl_usd), 0.0) AS s FROM xtb_trades"
                     ).fetchone()
                     if agg:
-                        total = int(agg["n"] or 0)
-                        wins = int(agg["w"] or 0)
-                        pnl_total = float(agg["s"] or 0.0)
+                        total += int(agg["n"] or 0)
+                        wins += int(agg["w"] or 0)
+                        pnl_total += float(agg["s"] or 0.0)
+                if "simulated_trades" in tables:
+                    agg_c = conn.execute(
+                        "SELECT COUNT(*) AS n, SUM(CASE WHEN pnl_usd > 0 THEN 1 ELSE 0 END) AS w, COALESCE(SUM(pnl_usd), 0.0) AS s FROM simulated_trades"
+                    ).fetchone()
+                    if agg_c:
+                        total += int(agg_c["n"] or 0)
+                        wins += int(agg_c["w"] or 0)
+                        pnl_total += float(agg_c["s"] or 0.0)
     except Exception:
         pass
 
@@ -510,7 +607,8 @@ def build_trades_report(*, db_path: str = DEFAULT_DB_PATH) -> str:
     rec_block = "\n".join(recent_lines) if recent_lines else "• Nenhuma operação fechada registrada."
     return (
         f"📈 OPERAÇÕES & RESULTADOS (Swing 4h–2d)\n\n"
-        f"Resumo Mesa Multi-Ativos: {total} trades | {wins}V ({wr:.1f}%) | PnL: ${pnl_total:+.2f}\n\n"
+        f"{mt5_header}"
+        f"Resumo Consolidado: {total} trades | {wins}V ({wr:.1f}%) | PnL: ${pnl_total:+.2f}\n\n"
         f"Posições Abertas:\n{open_block}\n\n"
         f"Últimas Fechadas:\n{rec_block}"
     )
@@ -543,15 +641,30 @@ def build_adaptive_learning_report(*, db_path: str = DEFAULT_DB_PATH) -> str:
     eng = AdaptiveExperienceEngine(db_path=db_path)
     summary = eng.get_evolution_summary(limit_lessons=5)
     world_regime = classify_world_regime(get_cached_macro_snapshot())
-    tg_health = get_telegram_delivery_health()
+    tg_health = get_telegram_delivery_health(db_path=db_path)
+    cf_line = ""
+    try:
+        from core.intelligence.counterfactual import CounterfactualLearningStore
+
+        cf = CounterfactualLearningStore(db_path=db_path).get_summary(limit_recent=1)
+        cf_line = (
+            f"• Contrafactual (Filtros): {cf['saved_losses']} livramento(s) × "
+            f"{cf['missed_wins']} oport. perdida(s) (Precisão {cf['filter_precision_pct']:.1f}% | Pendentes: {cf['pending']})"
+        )
+    except Exception:
+        cf_line = ""
 
     lines = [
         "🧠 APRENDIZADO CONTÍNUO — FYNEX IA",
         "",
         f"• Cenário Global Atual: {world_regime}",
         f"• Episódios Aprendidos: {summary['total_episodes']} ({summary['wins']}G / {summary['losses']}P | WR {summary['win_rate_pct']:.1f}% | PnL ${summary['total_pnl_usd']:+.2f})",
-        f"• Canal Telegram: {tg_health['success_rate_pct']:.1f}% entregas | Fila reenvio: {tg_health['outbox_pending']}",
     ]
+    if cf_line:
+        lines.append(cf_line)
+    lines.append(
+        f"• Canal Telegram: {tg_health['success_rate_pct']:.1f}% entregas | Fila reenvio: {tg_health['outbox_pending']}"
+    )
 
     w_cat = summary.get("weights_by_category") or {}
     if w_cat:
@@ -640,6 +753,8 @@ def dispatch_telegram_report(
         return build_adaptive_learning_report(db_path=db_path), MENU_INLINE_KEYBOARD
     if k in ("mercado", "macro", "market"):
         return build_market_report(db_path=db_path), MENU_INLINE_KEYBOARD
+    if k in ("eventos", "calendario", "fomc", "cpi", "payroll", "agenda"):
+        return build_events_report(db_path=db_path), MENU_INLINE_KEYBOARD
     if k in ("metas", "meta", "goals", "xp", "evolucao"):
         return build_goals_report(db_path=db_path, models_dir=models_dir), MENU_INLINE_KEYBOARD
     if k in ("microcaixa", "caixa", "micro", "dobra"):
@@ -813,11 +928,52 @@ def run_proactive_monitor_tick(
 
     now_m = time.time() if now_ts is None else float(now_ts)
 
-    # 0. Drena automaticamente fila de reenvio de alertas caso a rede tenha oscilado antes
+    # 0. Drena automaticamente fila de reenvio (SQLite + memória) caso a rede tenha oscilado antes
     try:
-        replayed = flush_telegram_outbox(max_batch=5)
+        replayed = flush_telegram_outbox(db_path=db_path, max_batch=5)
         if replayed > 0:
             events.append({"event": "outbox_replayed", "count": replayed})
+    except Exception:
+        pass
+
+    # 0b. Aviso antecipado (<= 60 min) de Evento Econômico de Alto Impacto (FOMC, CPI, Payroll, COPOM)
+    try:
+        now_ms = int(now_m * 1000)
+        horizon_ms = now_ms + 3600 * 1000
+        with sqlite_connection(db_path, timeout=5.0, readonly=True) as conn:
+            tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='market_events'"
+            ).fetchone()
+            soon_rows = (
+                conn.execute(
+                    """
+                    SELECT id, event_time_utc, event_ts_ms, symbol, title
+                    FROM market_events
+                    WHERE impact = 'HIGH' AND event_ts_ms >= ? AND event_ts_ms <= ?
+                    ORDER BY event_ts_ms ASC LIMIT 3
+                    """,
+                    (now_ms, horizon_ms),
+                ).fetchall()
+                if tbl
+                else []
+            )
+        for ev in soon_rows:
+            ev_key = f"{ev['id']}:{ev['event_ts_ms']}"
+            with _MONITOR_LOCK:
+                already = list(_MONITOR_STATE.get("alerted_event_keys") or [])
+                if ev_key in already:
+                    continue
+                already.append(ev_key)
+                _MONITOR_STATE["alerted_event_keys"] = already[-64:]
+            mins_left = max(1, int((int(ev["event_ts_ms"]) - now_ms) / 60000))
+            ev_msg = (
+                f"⏰ EVENTO ECONÔMICO DE ALTO IMPACTO EM ~{mins_left} MIN!\n\n"
+                f"• Evento: {ev['title']}\n"
+                f"• Ativo/Escopo: {ev['symbol']} | Horário: {str(ev['event_time_utc'])[:16]} UTC\n"
+                f"• Proteção IA: trava pré-notícia ativa para evitar violinadas."
+            )
+            send_telegram_message(ev_msg, reply_markup=MENU_INLINE_KEYBOARD)
+            events.append({"event": "high_impact_event_soon", "title": str(ev["title"])})
     except Exception:
         pass
 

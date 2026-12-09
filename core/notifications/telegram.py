@@ -21,7 +21,8 @@ from datetime import datetime, timezone
 from typing import Any, Deque, Dict, Optional, Tuple
 
 from core.infra.env_store import mask_secret, read_env_file, scrub_secrets, update_env_keys
-from core.logging_setup import BASE_DIR
+from core.infra.sqlite import ensure_wal_mode, sqlite_connection
+from core.logging_setup import BASE_DIR, DEFAULT_DB_PATH
 
 logger = logging.getLogger("QuantTradingBot")
 
@@ -58,12 +59,72 @@ def _record_tg_delivery(*, ok: bool, retries: int = 0, error: Optional[str] = No
                 _TG_DELIVERY_STATS["last_error"] = str(error)[:240]
 
 
-def enqueue_telegram_outbox(text: str, *, level: str = "INFO") -> bool:
-    """Enfileira alerta importante que falhou por queda momentânea de rede para reenvio automático."""
+def _ensure_outbox_table(db_path: str) -> None:
+    if not db_path or db_path == ":memory:":
+        return
+    ensure_wal_mode(db_path)
+    with sqlite_connection(db_path, timeout=8.0) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS telegram_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at TEXT NOT NULL,
+                queued_hhmm TEXT NOT NULL,
+                level TEXT NOT NULL DEFAULT 'INFO',
+                sig TEXT NOT NULL,
+                text TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'PENDING',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                sent_at TEXT DEFAULT ''
+            )
+            """
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_tg_outbox_status_id ON telegram_outbox(status, id ASC)"
+        )
+
+
+def enqueue_telegram_outbox(
+    text: str,
+    *,
+    level: str = "INFO",
+    db_path: Optional[str] = None,
+) -> bool:
+    """Enfileira alerta importante (memória + SQLite) para reenvio automático mesmo após reinício."""
     clean = str(text or "").strip()
     if not clean:
         return False
     sig = clean[:120]
+    now_dt = datetime.now(timezone.utc)
+    hhmm = now_dt.strftime("%H:%M UTC")
+    now_iso = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+    lvl = str(level or "INFO").upper()
+
+    eff_db = db_path if db_path is not None else (None if os.environ.get("PYTEST_CURRENT_TEST") else DEFAULT_DB_PATH)
+    if eff_db:
+        try:
+            _ensure_outbox_table(eff_db)
+            with sqlite_connection(eff_db, timeout=8.0) as conn:
+                dup = conn.execute(
+                    "SELECT 1 FROM telegram_outbox WHERE status = 'PENDING' AND sig = ? LIMIT 1",
+                    (sig,),
+                ).fetchone()
+                if dup is not None:
+                    return False
+                conn.execute(
+                    """
+                    INSERT INTO telegram_outbox (created_at, queued_hhmm, level, sig, text, status, attempts)
+                    VALUES (?, ?, ?, ?, ?, 'PENDING', 0)
+                    """,
+                    (now_iso, hhmm, lvl, sig, clean),
+                )
+                conn.execute(
+                    "DELETE FROM telegram_outbox WHERE id NOT IN (SELECT id FROM telegram_outbox ORDER BY id DESC LIMIT 100)"
+                )
+            return True
+        except Exception:
+            pass
+
     with _TG_TELEMETRY_LOCK:
         for item in _TG_OUTBOX:
             if item.get("sig") == sig:
@@ -71,8 +132,8 @@ def enqueue_telegram_outbox(text: str, *, level: str = "INFO") -> bool:
         _TG_OUTBOX.append({
             "sig": sig,
             "text": clean,
-            "level": str(level or "INFO").upper(),
-            "queued_at": datetime.now(timezone.utc).strftime("%H:%M UTC"),
+            "level": lvl,
+            "queued_at": hhmm,
         })
         return True
 
@@ -80,15 +141,53 @@ def enqueue_telegram_outbox(text: str, *, level: str = "INFO") -> bool:
 def flush_telegram_outbox(
     *,
     env_path: Optional[str] = None,
+    db_path: Optional[str] = None,
     max_batch: int = 5,
     timeout: float = 5.0,
 ) -> int:
-    """Reenvia alertas pendentes na fila assim que a conexão com o Telegram volta."""
+    """Reenvia alertas pendentes (SQLite + memória) assim que a conexão com o Telegram volta."""
     token, chat_id = load_telegram_credentials(env_path=env_path, prefer_environ=False)
     if not token or not chat_id:
         return 0
     replayed = 0
-    for _ in range(max(1, int(max_batch))):
+    limit_n = max(1, int(max_batch))
+
+    eff_db = db_path if db_path is not None else (None if os.environ.get("PYTEST_CURRENT_TEST") else DEFAULT_DB_PATH)
+    if eff_db and os.path.exists(eff_db):
+        try:
+            _ensure_outbox_table(eff_db)
+            with sqlite_connection(eff_db, timeout=8.0) as conn:
+                rows = conn.execute(
+                    "SELECT id, queued_hhmm, text, attempts FROM telegram_outbox "
+                    "WHERE status = 'PENDING' ORDER BY id ASC LIMIT ?",
+                    (limit_n,),
+                ).fetchall()
+            for r in rows:
+                body = f"⏱️ [REENVIO • {r['queued_hhmm']}]\n{r['text']}"
+                ok = send_telegram_raw(body, token, chat_id, timeout=timeout, max_retries=1)
+                with sqlite_connection(eff_db, timeout=8.0) as conn:
+                    if ok:
+                        conn.execute(
+                            "UPDATE telegram_outbox SET status = 'SENT', attempts = attempts + 1, sent_at = ? WHERE id = ?",
+                            (datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S"), int(r["id"])),
+                        )
+                    else:
+                        new_att = int(r["attempts"] or 0) + 1
+                        new_st = "DROPPED" if new_att >= 12 else "PENDING"
+                        conn.execute(
+                            "UPDATE telegram_outbox SET status = ?, attempts = ? WHERE id = ?",
+                            (new_st, new_att, int(r["id"])),
+                        )
+                if ok:
+                    with _TG_TELEMETRY_LOCK:
+                        _TG_DELIVERY_STATS["outbox_replayed"] = int(_TG_DELIVERY_STATS["outbox_replayed"]) + 1
+                    replayed += 1
+                else:
+                    break
+        except Exception:
+            pass
+
+    for _ in range(max(0, limit_n - replayed)):
         with _TG_TELEMETRY_LOCK:
             if not _TG_OUTBOX:
                 break
@@ -106,19 +205,43 @@ def flush_telegram_outbox(
     return replayed
 
 
-def get_telegram_delivery_health() -> Dict[str, Any]:
-    """Retorna telemetria de entregas, retries e fila de reenvio do Telegram."""
+def get_telegram_delivery_health(*, db_path: Optional[str] = None) -> Dict[str, Any]:
+    """Retorna telemetria de entregas, retries e fila de reenvio (SQLite + memória) do Telegram."""
     with _TG_TELEMETRY_LOCK:
         st = dict(_TG_DELIVERY_STATS)
-        st["outbox_pending"] = len(_TG_OUTBOX)
+        pending = len(_TG_OUTBOX)
+    eff_db = db_path if db_path is not None else (None if os.environ.get("PYTEST_CURRENT_TEST") else DEFAULT_DB_PATH)
+    if eff_db and os.path.exists(eff_db):
+        try:
+            with sqlite_connection(eff_db, timeout=5.0, readonly=True) as conn:
+                tbl = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='telegram_outbox'"
+                ).fetchone()
+                if tbl:
+                    pending += int(
+                        conn.execute("SELECT COUNT(*) FROM telegram_outbox WHERE status = 'PENDING'").fetchone()[0]
+                    )
+        except Exception:
+            pass
+    st["outbox_pending"] = pending
     total = int(st["sent_ok"]) + int(st["sent_failed"])
     st["success_rate_pct"] = round((int(st["sent_ok"]) / total) * 100.0, 1) if total > 0 else 100.0
     return st
 
 
-def clear_telegram_outbox() -> None:
+def clear_telegram_outbox(*, db_path: Optional[str] = None) -> None:
     with _TG_TELEMETRY_LOCK:
         _TG_OUTBOX.clear()
+    if db_path and os.path.exists(db_path):
+        try:
+            with sqlite_connection(db_path, timeout=5.0) as conn:
+                tbl = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='telegram_outbox'"
+                ).fetchone()
+                if tbl:
+                    conn.execute("DELETE FROM telegram_outbox WHERE status = 'PENDING'")
+        except Exception:
+            pass
 
 
 def _resolve_env_path(env_path: Optional[str] = None) -> str:
