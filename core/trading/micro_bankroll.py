@@ -521,6 +521,10 @@ class MicroBankrollManager:
         today_pnl_usd: float = 0.0,
         consecutive_losses: int = 0,
         mt5_spec: Optional[Dict[str, Any]] = None,
+        broker_currency: Optional[str] = None,
+        free_margin_usd: Optional[float] = None,
+        leverage: Optional[int] = None,
+        max_margin_utilization: float = 0.50,
     ) -> Dict[str, Any]:
         """
         Calcula o tamanho seguro da ordem para Micro-Caixa com validação rigorosa:
@@ -579,12 +583,34 @@ class MicroBankrollManager:
                 "plan": plan,
             }
 
+        # Moeda real informada pela corretora prevalece SEMPRE sobre a config local:
+        # em conta USD Standard nunca pode aplicar divisor ÷100 de conta Cent!
+        eff_account_type = cfg["account_type"]
+        if broker_currency is not None and str(broker_currency).strip():
+            cur_u = str(broker_currency).strip().upper()
+            eff_account_type = "cent" if cur_u in ("USC", "USX", "CENT", "USCENT") else "standard"
+
+        usable_free_usd = (
+            float(free_margin_usd)
+            if (free_margin_usd is not None and math.isfinite(float(free_margin_usd)))
+            else float(current_equity_usd)
+        )
+        if usable_free_usd < 1.0:
+            return {
+                "allowed": False,
+                "reason": (
+                    f"🛡️ Margem livre insuficiente na conta (${usable_free_usd:.2f} < $1.00) "
+                    f"para abrir nova posição em {symbol}."
+                ),
+                "plan": plan,
+            }
+
         compat = self.evaluate_symbol_compatibility(
             symbol,
             entry_price=entry_price,
             sl_pct=sl_f,
             equity_usd=current_equity_usd,
-            account_type=cfg["account_type"],
+            account_type=eff_account_type,
             max_single_risk_cap_pct=cfg["max_single_risk_cap_pct"],
             mt5_spec=mt5_spec,
         )
@@ -592,7 +618,7 @@ class MicroBankrollManager:
             return {
                 "allowed": False,
                 "reason": (
-                    f"🛡️ Ativo {symbol} bloqueado p/ Micro-Caixa ({cfg['account_type'].upper()}): "
+                    f"🛡️ Ativo {symbol} bloqueado p/ Micro-Caixa ({eff_account_type.upper()}): "
                     f"lote mínimo ({compat['volume_min']}) arriscaria {compat['min_lot_risk_pct']:.1f}% da banca "
                     f"(${compat['min_lot_sl_loss_usd']:.2f} > teto {cfg['max_single_risk_cap_pct']:.1f}%). "
                     f"Use conta Exness Standard Cent ou ativo de menor nocional."
@@ -602,21 +628,55 @@ class MicroBankrollManager:
             }
 
         risk_usd = float(plan["risk_per_trade_usd"])
-        loss_per_lot = max(1e-6, float(compat["notional_1_lot_usd"]) * sl_f)
+        notional_1_lot = float(compat["notional_1_lot_usd"])
+        loss_per_lot = max(1e-6, notional_1_lot * sl_f)
         raw_lots = risk_usd / loss_per_lot
         step = float(compat["volume_step"])
         vol_min = float(compat["volume_min"])
         lots = math.floor((raw_lots + 1e-12) / step) * step
         lots = round(max(vol_min, lots), 4)
+
+        # Trava dura de margem real frente ao saldo livre disponível na conta
+        inst_meta = MARKET_INSTRUMENTS.get((symbol or "").upper(), {})
+        eff_lev = max(1.0, float(leverage or inst_meta.get("max_leverage") or 20.0))
+        max_margin_usd = max(0.50, usable_free_usd * max(0.10, min(0.85, float(max_margin_utilization))))
+        margin_per_lot = notional_1_lot / eff_lev
+        if margin_per_lot > 0 and (lots * margin_per_lot) > max_margin_usd:
+            max_lots_by_margin = math.floor(((max_margin_usd / margin_per_lot) + 1e-12) / step) * step
+            if max_lots_by_margin + 1e-12 < vol_min:
+                min_lot_margin = round(vol_min * margin_per_lot, 2)
+                return {
+                    "allowed": False,
+                    "reason": (
+                        f"🛡️ Ativo {symbol} bloqueado p/ Micro-Caixa ({eff_account_type.upper()}): "
+                        f"lote mínimo ({vol_min}) exigiria ${min_lot_margin:.2f} de margem "
+                        f"(> teto ${max_margin_usd:.2f} / {int(max_margin_utilization * 100)}% do livre ${usable_free_usd:.2f})."
+                    ),
+                    "compatibility": compat,
+                    "plan": plan,
+                }
+            lots = round(max(vol_min, max_lots_by_margin), 4)
+
         actual_risk_usd = round(lots * loss_per_lot, 2)
         actual_risk_pct = round((actual_risk_usd / max(0.01, current_equity_usd)) * 100.0, 2)
+        if actual_risk_pct > float(cfg["max_single_risk_cap_pct"]) + 0.05:
+            return {
+                "allowed": False,
+                "reason": (
+                    f"🛡️ Risco calculado em {symbol} ({actual_risk_pct:.1f}% / ${actual_risk_usd:.2f}) "
+                    f"excede o teto de {cfg['max_single_risk_cap_pct']:.1f}% da conta."
+                ),
+                "compatibility": compat,
+                "plan": plan,
+            }
+        est_margin_usd = round(max(0.01, lots * margin_per_lot), 2)
 
         # Alocação equivalente em USD (para compatibilidade com `amount_usdt` do pipeline Live)
-        alloc_usd = round(max(1.0, min(current_equity_usd * 0.45, lots * float(compat["notional_1_lot_usd"]))), 2)
+        alloc_usd = round(max(1.0, min(current_equity_usd * 0.45, lots * notional_1_lot)), 2)
         note = (
-            f"Micro-Caixa {st['name']} ({plan['progress_pct']:.0f}% p/ 2×) • "
+            f"Micro-Caixa {st['name']} ({plan['progress_pct']:.0f}% p/ 2× • {eff_account_type.upper()}) • "
             f"Risco ${actual_risk_usd:.2f} / R$ {actual_risk_usd * cfg['usd_brl_rate']:.2f} ({actual_risk_pct:.1f}%) • "
-            f"Lote {lots}"
+            f"Margem ~${est_margin_usd:.2f} • Lote {lots}"
         )
         return {
             "allowed": True,
@@ -624,6 +684,8 @@ class MicroBankrollManager:
             "alloc_usd": alloc_usd,
             "risk_usd": actual_risk_usd,
             "risk_pct": actual_risk_pct,
+            "estimated_margin_usd": est_margin_usd,
+            "account_type": eff_account_type,
             "rr": round(rr, 2),
             "note": note,
             "compatibility": compat,

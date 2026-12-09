@@ -329,7 +329,7 @@ def test_forex_ai_trader_scans_second_pair_when_top_pair_already_open(tmp_path, 
     from core.trading.micro_bankroll import MicroBankrollManager
 
     db_path = str(tmp_path / "forex_scan.db")
-    MicroBankrollManager(db_path=db_path).update_config(enabled=False)
+    MicroBankrollManager(db_path=db_path, account="demo").update_config(enabled=False)
     trader = forex_ai_trader.ForexAITrader(db_path=db_path, max_open_forex_positions=2, min_score=65.0)
     monkeypatch.setattr(forex_ai_trader, "is_forex_market_open", lambda *a, **k: (True, "Aberto"))
     monkeypatch.setattr(

@@ -715,16 +715,60 @@ class StockAITrader(ScannerTraderMixin):
                     sl_price = round(price * (1.0 + sl_dist), decimals)
                     tp_price = round(price * (1.0 - tp_dist), decimals)
 
-                # Dimensionamento realista de Micro-Caixa (ex.: R$ 150 em Standard Cent / micro-lotes)
+                # Dimensionamento sempre ancorado no saldo REAL disponível na Exness MT5 (Demo)
+                # + especificações reais do instrumento (`trade_contract_size`, `volume_min`) e moeda real (`USD` vs `USC`)
                 eff_max_open_stocks = self.max_open_stock_positions
+                eff_acc_type: Optional[str] = None
                 try:
+                    from core import mt5 as mt5_broker
+                    from core.trading.broker_equity import fetch_exness_account_equity
                     from core.trading.micro_bankroll import MicroBankrollManager
 
-                    mbm = MicroBankrollManager(db_path=self.db_path)
+                    exness_snap = fetch_exness_account_equity("demo", db_path=self.db_path, force_refresh=True)
+                    mt5_spec = None
+                    try:
+                        route_demo_chk, _ = mt5_broker.should_route_to_mt5(account_mode="demo")
+                        if route_demo_chk and hasattr(mt5_broker, "get_mt5_symbol_spec"):
+                            mt5_spec = mt5_broker.get_mt5_symbol_spec(sym)
+                    except Exception:
+                        mt5_spec = None
+
+                    mbm = MicroBankrollManager(db_path=self.db_path, account="demo")
                     mbm_cfg = mbm.get_config()
+                    has_broker_snap = str(exness_snap.get("source") or "fallback_local") != "fallback_local"
+                    broker_currency = str(exness_snap.get("currency") or "USD").strip().upper() if has_broker_snap else None
+                    if has_broker_snap:
+                        eff_acc_type = "cent" if exness_snap.get("is_cent_account") else "standard"
+                        if mbm_cfg.get("account_type") != eff_acc_type:
+                            mbm.update_config(account_type=eff_acc_type)
+                            mbm_cfg = mbm.get_config()
+                    else:
+                        eff_acc_type = str(mbm_cfg.get("account_type") or "standard")
+
+                    broker_eq = float(exness_snap.get("equity_usd") or 0.0) if has_broker_snap else 0.0
+                    broker_free = (
+                        float(exness_snap["free_margin_usd"])
+                        if (has_broker_snap and exness_snap.get("free_margin_usd") is not None)
+                        else broker_eq
+                    )
+                    if has_broker_snap and broker_free < 1.0:
+                        logger.info(
+                            f"🛡️ [AÇÕES IA EXNESS] {sym} ignorado: margem livre insuficiente na Exness DEMO "
+                            f"(Livre: ${broker_free:.2f} | Equity: ${broker_eq:.2f})."
+                        )
+                        continue
+
                     if mbm_cfg.get("enabled"):
-                        desk_snap = self.store.get_account_snapshot(read_only=True)
-                        eq_now = max(1.0, float(desk_snap.get("equity_usd") or mbm_cfg["initial_usd"]))
+                        if has_broker_snap and broker_eq > 0:
+                            eq_now = max(1.0, min(broker_eq, broker_free))
+                            if eq_now > float(mbm_cfg["initial_usd"]):
+                                eq_now = min(
+                                    eq_now,
+                                    max(float(mbm_cfg["initial_usd"]), float(mbm_cfg.get("high_water_usd", mbm_cfg["initial_usd"]))),
+                                )
+                        else:
+                            desk_snap = self.store.get_account_snapshot(read_only=True)
+                            eq_now = max(1.0, float(desk_snap.get("equity_usd") or mbm_cfg["initial_usd"]))
                         today_pnl = float(self.store.get_today_realized_pnl_usd(categories=("stocks",)))
                         sizing = mbm.compute_micro_order_sizing(
                             symbol=sym,
@@ -733,10 +777,15 @@ class StockAITrader(ScannerTraderMixin):
                             tp_pct=tp_dist,
                             current_equity_usd=eq_now,
                             today_pnl_usd=today_pnl,
+                            mt5_spec=mt5_spec,
+                            broker_currency=broker_currency,
+                            free_margin_usd=broker_free if has_broker_snap else None,
+                            leverage=int(exness_snap.get("leverage") or 0) or lev,
                         )
                         if not sizing.get("bypass"):
                             if sizing.get("allowed") and float(sizing.get("lots") or 0.0) > 0:
                                 lots = float(sizing["lots"])
+                                eff_acc_type = str(sizing.get("account_type") or eff_acc_type)
                                 st_max = int(((sizing.get("plan") or {}).get("stage") or {}).get("max_positions") or 1)
                                 eff_max_open_stocks = min(eff_max_open_stocks, st_max)
                                 if len(open_stocks) >= eff_max_open_stocks:
@@ -758,8 +807,10 @@ class StockAITrader(ScannerTraderMixin):
                         tp_price=tp_price,
                         quote_override=live_quote,
                         route_mt5=True,
+                        account="demo",
                         reject_if_symbol_open=True,
                         max_open_in_category=eff_max_open_stocks,
+                        account_type=eff_acc_type,
                     )
                     open_stocks.append(pos)
                     try:

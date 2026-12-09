@@ -152,3 +152,134 @@ def test_exness_persisted_cache_fallback_and_low_margin_block(tmp_path, monkeypa
     )
     assert blocked["allowed"] is False
     assert blocked["amount_usdt"] == 0.0
+
+
+def test_usd_account_never_applies_cent_divisor_and_blocks_oversized_us500_msft(tmp_path):
+    """Regressão crítica: conta USD Standard nunca pode aplicar ÷100 (Cent) mesmo com config antiga 'cent'."""
+    from core.trading.micro_bankroll import MicroBankrollManager
+
+    db_path = str(tmp_path / "eq_usd_guard.db")
+    TradingDatabase(db_path)
+    mbm = MicroBankrollManager(db_path=db_path, account="demo")
+    mbm.update_config(account_type="cent", initial_brl=300.0)
+
+    # US500/USD na Exness Standard USD: contract_size=1.0, volume_min=0.14 => min notional $1.020, SL 0.87% => risco $8.87 (> 5.5% de $52.63)
+    res_us500 = mbm.compute_micro_order_sizing(
+        symbol="US500/USD",
+        entry_price=7288.39,
+        sl_pct=0.0087,
+        tp_pct=0.016,
+        current_equity_usd=52.63,
+        mt5_spec={"trade_contract_size": 1.0, "volume_min": 0.14, "volume_step": 0.01},
+        broker_currency="USD",
+        free_margin_usd=52.63,
+        leverage=100,
+    )
+    assert res_us500["allowed"] is False
+    assert "STANDARD" in res_us500["reason"].upper()
+
+    # MSFT/USD na Exness Standard USD: contract_size=100.0, volume_min=0.01 => 1 ação $452.64, SL 2.4% => risco $10.86 (> 5.5% de $52.63)
+    res_msft = mbm.compute_micro_order_sizing(
+        symbol="MSFT/USD",
+        entry_price=452.64,
+        sl_pct=0.024,
+        tp_pct=0.048,
+        current_equity_usd=52.63,
+        mt5_spec={"trade_contract_size": 100.0, "volume_min": 0.01, "volume_step": 0.01},
+        broker_currency="USD",
+        free_margin_usd=52.63,
+        leverage=20,
+    )
+    assert res_msft["allowed"] is False
+    assert "STANDARD" in res_msft["reason"].upper()
+
+
+def test_xtb_desk_pre_order_exness_guard_blocks_1_lot_us500_before_mt5(tmp_path, monkeypatch):
+    """Trava final no XTBDeskStore impede envio ao MT5 se margem/risco real exceder saldo na Exness."""
+    import pytest
+    from core import mt5 as mt5_broker
+    from core.markets.xtb_desk import XTBDeskStore
+
+    db_path = str(tmp_path / "desk_guard.db")
+    TradingDatabase(db_path)
+    desk = XTBDeskStore(db_path=db_path)
+
+    mt5_called = {"count": 0}
+    monkeypatch.setattr(mt5_broker, "should_route_to_mt5", lambda account_mode="demo": (True, "demo"))
+    monkeypatch.setattr(
+        mt5_broker,
+        "get_mt5_symbol_spec",
+        lambda sym: {"trade_contract_size": 1.0, "volume_min": 0.14, "volume_step": 0.01},
+    )
+    monkeypatch.setattr(mt5_broker, "calc_mt5_margin", lambda sym, side, vol, price: 72.88 * float(vol))
+
+    def _fake_exec(**kwargs):
+        mt5_called["count"] += 1
+        return {"success": True, "order_id": "999999", "price": 7288.39, "lots": kwargs["volume_lots"]}
+
+    monkeypatch.setattr(mt5_broker, "execute_mt5_market_order", _fake_exec)
+    monkeypatch.setattr(
+        be,
+        "fetch_exness_account_equity",
+        lambda account="demo", db_path=db_path, force_refresh=False: {
+            "account": "demo",
+            "connected": True,
+            "live_synced": True,
+            "source": "exness_mt5_demo",
+            "currency": "USD",
+            "is_cent_account": False,
+            "leverage": 100,
+            "equity_usd": 77.48,
+            "balance_usd": 77.48,
+            "free_margin_usd": 77.48,
+        },
+    )
+
+    with pytest.raises(ValueError, match="TRAVA EXNESS"):
+        desk.open_position(
+            symbol="US500/USD",
+            side="SELL",
+            lots=1.0,
+            leverage=20,
+            sl_price=7351.58,
+            tp_price=7172.19,
+            quote_override={"bid": 7288.39, "ask": 7288.50, "price": 7288.39, "stale": False},
+            route_mt5=True,
+            account="demo",
+            account_type="cent",  # Mesmo tentando forçar 'cent', moeda USD da Exness prevalece e bloqueia!
+        )
+    assert mt5_called["count"] == 0
+
+
+def test_bidirectional_account_type_sync_switches_cent_to_standard_on_usd(tmp_path):
+    """Sincronização bidirecional corrige automaticamente micro_demo_account_type de 'cent' para 'standard' em conta USD."""
+    from core.trading.micro_bankroll import MicroBankrollManager
+
+    db_path = str(tmp_path / "eq_bidir.db")
+    TradingDatabase(db_path)
+    mbm = MicroBankrollManager(db_path=db_path, account="demo")
+    mbm.update_config(account_type="cent", initial_brl=300.0)
+    assert mbm.get_config()["account_type"] == "cent"
+
+    be.compute_exness_dynamic_order_amount(
+        account="demo",
+        symbol="BTC/USDT",
+        entry_price=50000.0,
+        sl_pct=0.02,
+        tp_pct=0.04,
+        fallback_amount_usdt=10.0,
+        db_path=db_path,
+        equity_snapshot={
+            "account": "demo",
+            "connected": True,
+            "live_synced": True,
+            "source": "exness_mt5_demo",
+            "currency": "USD",
+            "is_cent_account": False,
+            "leverage": 100,
+            "equity_usd": 52.63,
+            "balance_usd": 52.63,
+            "free_margin_usd": 52.63,
+        },
+    )
+    assert mbm.get_config()["account_type"] == "standard"

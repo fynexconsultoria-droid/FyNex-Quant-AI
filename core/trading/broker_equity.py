@@ -67,6 +67,30 @@ def _load_persisted_exness_snapshot(db: TradingDatabase, acc: str) -> Optional[D
     return None
 
 
+def is_cent_currency(currency: Optional[str]) -> bool:
+    return str(currency or "").strip().upper() in _CENT_CURRENCIES
+
+
+def resolve_broker_account_type(
+    account: str = "demo",
+    *,
+    db_path: str = DEFAULT_DB_PATH,
+    configured_type: str = "standard",
+    equity_snapshot: Optional[Dict[str, Any]] = None,
+) -> str:
+    """
+    Determina o tipo real da conta na corretora (`cent` vs `standard`) a partir da moeda
+    real informada pelo MT5 (`USC`/`USX`/`CENT` => `cent`; `USD`/`BRL`/`EUR` => `standard`).
+    Nunca permite aplicar divisor de conta Cent (÷100) quando a corretora informa moeda `USD`.
+    """
+    snap = equity_snapshot if equity_snapshot is not None else fetch_exness_account_equity(account, db_path=db_path)
+    source = str(snap.get("source") or "fallback_local")
+    if source != "fallback_local" and snap.get("currency"):
+        return "cent" if is_cent_currency(snap.get("currency")) else "standard"
+    cfg = str(configured_type or "standard").strip().lower()
+    return "cent" if cfg == "cent" else "standard"
+
+
 def clear_exness_equity_cache() -> None:
     _EQUITY_CACHE.clear()
 
@@ -245,10 +269,13 @@ def compute_exness_dynamic_order_amount(
 
         mbm = MicroBankrollManager(db_path=db_path, account=acc)
         mb_cfg = mbm.get_config()
-        # Se a conta Exness conectada for Cent (USC), garante coerência automática
-        if snap.get("is_cent_account") and mb_cfg.get("account_type") != "cent":
-            mbm.update_config(account_type="cent")
-            mb_cfg = mbm.get_config()
+        # Sincronização bidirecional obrigatória com a moeda real da conta Exness (USC => cent, USD => standard)
+        broker_currency = str(snap.get("currency") or "USD").strip().upper()
+        if str(snap.get("source") or "fallback_local") != "fallback_local":
+            detected_type = "cent" if snap.get("is_cent_account") else "standard"
+            if mb_cfg.get("account_type") != detected_type:
+                mbm.update_config(account_type=detected_type)
+                mb_cfg = mbm.get_config()
 
         # Na Conta Demo, se o saldo de teste da corretora for maior que o capital-espelho configurado
         # (ex.: R$ 300), limita a banca de trabalho ao capital configurado (mas nunca acima do saldo livre na Exness)
@@ -266,6 +293,9 @@ def compute_exness_dynamic_order_amount(
                 today_pnl_usd=today_pnl_usd,
                 consecutive_losses=consecutive_losses,
                 mt5_spec=mt5_spec,
+                broker_currency=broker_currency if str(snap.get("source") or "fallback_local") != "fallback_local" else None,
+                free_margin_usd=free_val,
+                leverage=int(snap.get("leverage") or 0) or None,
             )
             if not mb_res.get("allowed", False):
                 return {

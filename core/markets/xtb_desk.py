@@ -179,8 +179,10 @@ class XTBDeskStore(SQLiteStoreBase):
                 ).fetchone()
         return float(row["total"] or 0.0) if row else 0.0
 
-    def _get_desk_settings(self, conn: sqlite3.Connection) -> Dict[str, Any]:
-        """Lê configurações do Micro-Caixa (Cent vs Standard, banca base e baseline de PnL) sem falhar se tabela não existir."""
+    def _get_desk_settings(self, conn: sqlite3.Connection, account: str = "demo") -> Dict[str, Any]:
+        """Lê configurações do Micro-Caixa (Cent vs Standard, banca base e baseline de PnL) respeitando a moeda real da Exness."""
+        acc_clean = "live" if str(account or "demo").strip().lower() == "live" else "demo"
+        prefix = "micro_demo_" if acc_clean == "demo" else "micro_"
         acc_type = "cent"
         baseline_id = 0
         base_capital_usd = DEFAULT_XTB_CAPITAL_USD
@@ -189,24 +191,46 @@ class XTBDeskStore(SQLiteStoreBase):
                 "SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_settings'"
             ).fetchone()
             if tbl:
+                keys = (
+                    f"{prefix}account_type",
+                    f"{prefix}initial_brl",
+                    f"{prefix}usd_brl",
+                    f"{prefix}bankroll_enabled",
+                    f"exness_{acc_clean}_currency",
+                    "micro_account_type",
+                    "xtb_pnl_baseline_id",
+                    "micro_initial_brl",
+                    "micro_usd_brl",
+                )
+                placeholders = ",".join("?" for _ in keys)
                 rows = {
                     str(r["key"]): str(r["value"])
                     for r in conn.execute(
-                        "SELECT key, value FROM account_settings WHERE key IN "
-                        "('micro_account_type', 'xtb_pnl_baseline_id', 'micro_initial_brl', 'micro_usd_brl', 'micro_bankroll_enabled')"
+                        f"SELECT key, value FROM account_settings WHERE key IN ({placeholders})",
+                        keys,
                     ).fetchall()
                 }
-                raw_type = str(rows.get("micro_account_type", "cent") or "cent").strip().lower()
+                raw_type = str(
+                    rows.get(f"{prefix}account_type")
+                    or rows.get("micro_account_type")
+                    or "cent"
+                ).strip().lower()
                 if raw_type in ("cent", "standard"):
                     acc_type = raw_type
+                # Moeda real persistida da Exness para esta conta prevalece SEMPRE sobre o default local
+                broker_cur = str(rows.get(f"exness_{acc_clean}_currency") or "").strip().upper()
+                if broker_cur:
+                    acc_type = "cent" if broker_cur in ("USC", "USX", "CENT", "USCENT") else "standard"
                 try:
                     baseline_id = max(0, int(float(rows.get("xtb_pnl_baseline_id", "0") or 0)))
                 except (TypeError, ValueError):
                     baseline_id = 0
-                if "micro_initial_brl" in rows:
+                raw_init_brl = rows.get(f"{prefix}initial_brl") or rows.get("micro_initial_brl")
+                if raw_init_brl is not None:
                     try:
-                        init_brl = max(50.0, float(rows["micro_initial_brl"]))
-                        rate = max(3.0, min(10.0, float(rows.get("micro_usd_brl", "5.70") or 5.70)))
+                        init_brl = max(50.0, float(raw_init_brl))
+                        raw_rate = rows.get(f"{prefix}usd_brl") or rows.get("micro_usd_brl") or "5.70"
+                        rate = max(3.0, min(10.0, float(raw_rate)))
                         base_capital_usd = round(init_brl / rate, 2)
                     except (TypeError, ValueError):
                         base_capital_usd = DEFAULT_XTB_CAPITAL_USD
@@ -276,8 +300,9 @@ class XTBDeskStore(SQLiteStoreBase):
         if side_u not in ("BUY", "SELL"):
             raise ValueError("Lado da ordem inválido: use 'BUY' ou 'SELL'.")
 
+        acc_clean = "live" if str(account or "demo").strip().lower() == "live" else "demo"
         with self._connect() as _cfg_conn:
-            desk_cfg = self._get_desk_settings(_cfg_conn)
+            desk_cfg = self._get_desk_settings(_cfg_conn, account=acc_clean)
         eff_acc_type = (
             str(account_type).strip().lower()
             if account_type is not None
@@ -355,7 +380,7 @@ class XTBDeskStore(SQLiteStoreBase):
                     raise ValueError(
                         f"Limite máximo de {int(max_open_in_category)} posição(ões) aberta(s) na categoria '{inst['category']}' atingido."
                     )
-            base_cap = float(self._get_desk_settings(conn).get("base_capital_usd", DEFAULT_XTB_CAPITAL_USD))
+            base_cap = float(self._get_desk_settings(conn, account=acc_clean).get("base_capital_usd", DEFAULT_XTB_CAPITAL_USD))
             pre_balance = base_cap + self._realized_pnl_usd(conn)
             pre_floating = min(0.0, self._cached_floating_pnl_usd(conn))
             pre_free_margin = (pre_balance + pre_floating) - self._used_margin_usd(conn)
@@ -391,6 +416,72 @@ class XTBDeskStore(SQLiteStoreBase):
                         route_live = False
                 if route_demo or route_live:
                     acc_clean = "live" if route_live else "demo"
+                    # TRAVA CRÍTICA PRÉ-ENVIO EXNESS MT5:
+                    # Sempre consulta saldo real, moeda real (USD vs USC) e contract_size real na corretora
+                    # ANTES de enviar qualquer ordem — impede para sempre lotes 100x maiores por erro Cent/Standard!
+                    try:
+                        from core.trading.broker_equity import fetch_exness_account_equity
+
+                        exness_snap = fetch_exness_account_equity(
+                            acc_clean, db_path=self.db_path, force_refresh=True
+                        )
+                    except Exception:
+                        exness_snap = {}
+
+                    mt5_spec = None
+                    try:
+                        if hasattr(mt5_broker, "get_mt5_symbol_spec"):
+                            mt5_spec = mt5_broker.get_mt5_symbol_spec(sym)
+                    except Exception:
+                        mt5_spec = None
+
+                    if str(exness_snap.get("source") or "fallback_local") != "fallback_local":
+                        real_is_cent = bool(exness_snap.get("is_cent_account", False))
+                        real_cent_div = 100.0 if real_is_cent else 1.0
+                        raw_cs = float((mt5_spec or {}).get("trade_contract_size") or inst["contract_size"])
+                        contract_size = raw_cs / real_cent_div
+                        eff_broker_lev = max(1, int(exness_snap.get("leverage") or lev))
+                        # Para cálculo de margem na Exness usa a menor alavancagem conservadora entre ativo e conta
+                        notional = self.calculate_notional_usd(sym, lots_f, entry_price, contract_size)
+                        margin_usd = max(0.01, round(notional / max(1, min(eff_broker_lev, max(lev, int(inst["max_leverage"])))), 2))
+                        # Quando a conta MT5 tem alavancagem própria (ex.: 100x para índices/forex), estima margem real
+                        # e prefere `mt5.order_calc_margin()` convertido para USD quando disponível na corretora
+                        real_est_margin = max(0.01, round(notional / eff_broker_lev, 2))
+                        try:
+                            if hasattr(mt5_broker, "calc_mt5_margin"):
+                                raw_m = mt5_broker.calc_mt5_margin(sym, side_u, lots_f, entry_price)
+                                if raw_m is not None and float(raw_m) > 0:
+                                    cur_u = str(exness_snap.get("currency") or "USD").strip().upper()
+                                    c_fac = mt5_broker.currency_to_usd_factor(cur_u) or (0.01 if real_is_cent else 1.0)
+                                    real_est_margin = max(0.01, round(float(raw_m) * float(c_fac), 2))
+                        except Exception:
+                            pass
+                        broker_eq = float(exness_snap.get("equity_usd") or 0.0)
+                        broker_free = (
+                            float(exness_snap["free_margin_usd"])
+                            if exness_snap.get("free_margin_usd") is not None
+                            else broker_eq
+                        )
+                        if broker_eq > 0:
+                            if broker_free < 1.0 or real_est_margin > (broker_free * 0.60):
+                                raise ValueError(
+                                    f"🛡️ [TRAVA EXNESS {acc_clean.upper()}] Ordem {side_u} {lots_f} em {sym} BLOQUEADA: "
+                                    f"margem real estimada (${real_est_margin:.2f}, contrato={contract_size:g}, moeda={exness_snap.get('currency','USD')}) "
+                                    f"excede 60% da margem livre na corretora (${broker_free:.2f} | Equity ${broker_eq:.2f})."
+                                )
+                            if sl_price is not None:
+                                real_sl_loss = abs(
+                                    self.calculate_pnl_usd(sym, side_u, lots_f, contract_size, entry_price, sl_price)
+                                )
+                                real_sl_risk_pct = (real_sl_loss / broker_eq) * 100.0
+                                if real_sl_risk_pct > 8.0:
+                                    raise ValueError(
+                                        f"🛡️ [TRAVA EXNESS {acc_clean.upper()}] Ordem {side_u} {lots_f} em {sym} BLOQUEADA: "
+                                        f"risco real no Stop Loss (${real_sl_loss:.2f} = {real_sl_risk_pct:.1f}% da conta ${broker_eq:.2f}) "
+                                        f"excede o teto rígido de 8.0% (moeda={exness_snap.get('currency','USD')}, contrato={contract_size:g})."
+                                    )
+                        margin_usd = real_est_margin
+
                     mt5_res = mt5_broker.execute_mt5_market_order(
                         symbol=sym,
                         side=side_u,
@@ -411,10 +502,12 @@ class XTBDeskStore(SQLiteStoreBase):
                         if _is_finite_pos(mt5_res.get("tp_price")):
                             tp_price = float(mt5_res["tp_price"])
                         notional = self.calculate_notional_usd(sym, lots_f, entry_price, contract_size)
-                        margin_usd = max(0.01, round(notional / lev, 2))
+                        eff_post_lev = max(1, int(exness_snap.get("leverage") or lev)) if exness_snap else lev
+                        margin_usd = max(0.01, round(notional / eff_post_lev, 2))
                         mt5_exec_note = f"MT5 #{mt5_ticket}"
                         logger.info(
-                            f"✅ [EXNESS MT5 DESK] Ordem {side_u} {lots_f} lote(s) em {sym} aberta @ {entry_price} (Ticket #{mt5_ticket})"
+                            f"✅ [EXNESS MT5 DESK] Ordem {side_u} {lots_f} lote(s) em {sym} aberta @ {entry_price} "
+                            f"(Ticket #{mt5_ticket} | contrato={contract_size:g} | margem~${margin_usd:.2f})"
                         )
                     else:
                         # P0-12: Ordem rejeitada pela corretora MT5 -> NÃO criar posição fantasma OPEN!
@@ -429,11 +522,11 @@ class XTBDeskStore(SQLiteStoreBase):
                         conn.execute(
                             """
                             UPDATE xtb_positions
-                            SET lots = ?, entry_price = ?, margin_usd = ?, sl_price = ?, tp_price = ?,
+                            SET lots = ?, contract_size = ?, entry_price = ?, margin_usd = ?, sl_price = ?, tp_price = ?,
                                 mt5_ticket = ?, status = 'OPEN', account = ?, status_updated_at = ?
                             WHERE id = ?
                             """,
-                            (lots_f, entry_price, margin_usd, sl_price, tp_price, mt5_ticket, acc_clean, upd_ts, pos_id),
+                            (lots_f, contract_size, entry_price, margin_usd, sl_price, tp_price, mt5_ticket, acc_clean, upd_ts, pos_id),
                         )
                     break
                 except Exception as upd_err:

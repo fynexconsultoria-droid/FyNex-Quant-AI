@@ -168,10 +168,25 @@ def submit_live_proposal(
         max_amt_cfg = runner.positions.risk.max_trade_amount_usdt if (runner.positions and runner.positions.risk) else 100.0
         # Gestão especializada de Micro-Caixa (R$ 200 -> R$ 400 • 2×) com proteção de piso, R:R e lote mínimo
         try:
+            from core.trading.broker_equity import fetch_exness_account_equity
             from core.trading.micro_bankroll import MicroBankrollManager
 
-            mbm = MicroBankrollManager(db_path=runner.db.db_path)
+            exness_live_snap = fetch_exness_account_equity("live", db_path=runner.db.db_path, force_refresh=True)
+            has_live_broker = str(exness_live_snap.get("source") or "fallback_local") != "fallback_local"
+            live_broker_cur = str(exness_live_snap.get("currency") or "USD").strip().upper() if has_live_broker else None
+            live_broker_free = (
+                float(exness_live_snap["free_margin_usd"])
+                if (has_live_broker and exness_live_snap.get("free_margin_usd") is not None)
+                else free_usdt_live
+            )
+
+            mbm = MicroBankrollManager(db_path=runner.db.db_path, account="live")
             mb_cfg = mbm.get_config()
+            if has_live_broker:
+                det_type = "cent" if exness_live_snap.get("is_cent_account") else "standard"
+                if mb_cfg.get("account_type") != det_type:
+                    mbm.update_config(account_type=det_type)
+                    mb_cfg = mbm.get_config()
             if mb_cfg.get("enabled") and free_usdt_live is not None and 0.0 < free_usdt_live <= max(120.0, mb_cfg["target_usd"] * 1.5):
                 today_pnl_live = runner.positions.risk.daily_pnl_usd() if (runner.positions and runner.positions.risk) else 0.0
                 consec_live = runner.positions.risk.consecutive_losses() if (runner.positions and runner.positions.risk) else 0
@@ -185,6 +200,9 @@ def submit_live_proposal(
                     today_pnl_usd=today_pnl_live,
                     consecutive_losses=consec_live,
                     mt5_spec=mt5_spec,
+                    broker_currency=live_broker_cur,
+                    free_margin_usd=live_broker_free,
+                    leverage=int(exness_live_snap.get("leverage") or 0) or None,
                 )
                 if not mb_res.get("allowed", False):
                     if log_events:
