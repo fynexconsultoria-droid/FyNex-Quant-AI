@@ -144,6 +144,10 @@ class TradingBotRunner:
         self.current_model_acc = 0.0
         self.feature_cols: List[str] = []
         self.champion_metrics: Optional[Dict[str, Any]] = None
+        self.short_model: Optional[Any] = None
+        self.short_model_version = 0
+        self.short_feature_cols: List[str] = []
+        self.short_champion_metrics: Optional[Dict[str, Any]] = None
         self.observation_mode = False
 
         self.model_lock = threading.Lock()

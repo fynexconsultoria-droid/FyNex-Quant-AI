@@ -656,6 +656,12 @@ class ModelPersistence:
         return None
 
 
+def short_timeframe_key(timeframe: str) -> str:
+    """Retorna a chave canônica de timeframe para modelos SHORT dedicados (ex.: `4h` -> `4h_short`)."""
+    tf = str(timeframe or "4h").strip()
+    return tf if tf.endswith("_short") else f"{tf}_short"
+
+
 def promote_and_record_champion(
     storage: ModelPersistence,
     db: Any,

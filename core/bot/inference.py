@@ -43,6 +43,10 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
         active_model = runner.model
         active_cols = list(runner.feature_cols or [])
         active_ver = runner.model_version
+        active_short_model = getattr(runner, "short_model", None)
+        active_short_cols = list(getattr(runner, "short_feature_cols", None) or [])
+        active_short_ver = int(getattr(runner, "short_model_version", 0) or 0)
+        active_short_metrics = getattr(runner, "short_champion_metrics", None)
         is_obs = runner.observation_mode
 
     if active_model is None or is_obs or not active_cols:
@@ -458,6 +462,53 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
     buy_signal_triggered = (prob_up >= effective_confidence) and (pred == 1 or effective_confidence < 0.50)
     if not runner.positions.in_position and buy_signal_triggered:
         _dispatch_entry("BUY", prob_up)
+    elif not runner.positions.in_position and active_short_model is not None and active_short_cols:
+        # Classificador SHORT dedicado (Triple Barrier invertido, validado OOF separadamente)
+        try:
+            short_df = feat_full_df.iloc[-1:].copy()
+            for sc in active_short_cols:
+                if sc not in short_df.columns:
+                    short_df[sc] = 0.0
+            short_features = short_df[active_short_cols]
+            if not short_features.empty and not short_features.isna().values.any():
+                s_pred, _, s_prob_short = predict_fn(active_short_model, short_features)
+                s_opt_th = (
+                    active_short_metrics.get("optimal_threshold")
+                    if isinstance(active_short_metrics, dict)
+                    else None
+                )
+                s_base_conf = float(runner.active_confidence)
+                if s_opt_th is not None:
+                    try:
+                        s_opt_f = float(s_opt_th)
+                        if 0.38 <= s_opt_f <= 0.80:
+                            s_base_conf = (
+                                min(s_base_conf, s_opt_f)
+                                if runner.final_mode != "live"
+                                else max(0.50, min(s_base_conf, s_opt_f))
+                            )
+                    except (TypeError, ValueError):
+                        pass
+                # Para SHORT, ajuste macro negativo (bearish) ajuda a entrada (inverte sinal do macro)
+                effective_short_conf = min(
+                    0.88,
+                    max(min_floor, s_base_conf - effective_macro_adj + learned["confidence_penalty"]),
+                )
+                logger.info(
+                    f"   📉 [MODELO SHORT v{active_short_ver}] "
+                    f"{'VENDA (1)' if s_pred == 1 else 'NEUTRO (0)'} "
+                    f"[Prob. Queda: {s_prob_short:.1%} | Filtro: {effective_short_conf:.1%}]"
+                )
+                if s_prob_short >= effective_short_conf and (s_pred == 1 or effective_short_conf < 0.50):
+                    _dispatch_entry("SELL", s_prob_short)
+                    return
+        except Exception as short_err:
+            logger.debug(f"Inferência SHORT dedicada ignorada: {short_err}")
+        if pred == 1 and prob_up < effective_confidence:
+            logger.info(
+                f"   ✋ [SINAL FILTRADO] Probabilidade de alta ({prob_up:.1%}) "
+                f"abaixo do filtro combinado IA+Macro ({effective_confidence:.1%})."
+            )
     elif not runner.positions.in_position and pred == 1 and prob_up < effective_confidence:
         logger.info(
             f"   ✋ [SINAL FILTRADO] Probabilidade de alta ({prob_up:.1%}) "

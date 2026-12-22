@@ -211,6 +211,7 @@ def train_and_select_best_model(
     save_winner: bool = True,
     progress_cb: Optional[Any] = None,
     db_path: Optional[str] = DEFAULT_DB_PATH,
+    side: str = "LONG",
 ) -> Dict[str, Any]:
     """
     Motor de Treinamento ML v2 (`v2_quant_stack`):
@@ -249,15 +250,19 @@ def train_and_select_best_model(
     feat_df, feature_cols = build_features(clean_df, benchmark_dfs=bench_dfs)
     from core.ml.labeling import create_target_for_profile
 
+    side_u = "SHORT" if str(side or "LONG").strip().upper() == "SHORT" else "LONG"
+    storage_tf = f"{timeframe}_short" if side_u == "SHORT" else timeframe
+
     dataset = create_target_for_profile(
         feat_df,
         profile,
         mode="triple_barrier",
         cost_buffer_pct=cost_buf,
+        side=side_u,
     )
 
     storage = ModelPersistence(models_dir=models_dir)
-    next_ver = storage.next_version(symbol, timeframe)
+    next_ver = storage.next_version(symbol, storage_tf)
     hard_weights = error_learning.compute_hard_example_multipliers(
         dataset, db_path=db_path, symbol=symbol, timeframe=timeframe
     )
@@ -331,10 +336,10 @@ def train_and_select_best_model(
     saved_path = None
     if save_winner and best_model is not None and best_entry is not None:
         # Arquiva modelos antigos caso o schema de features tenha mudado
-        old_meta = storage.load_metadata(symbol, timeframe)
+        old_meta = storage.load_metadata(symbol, storage_tf)
         if old_meta and old_meta.get("feature_cols") != feature_cols:
-            storage.archive_incompatible_models(symbol, timeframe)
-            next_ver = storage.next_version(symbol, timeframe)
+            storage.archive_incompatible_models(symbol, storage_tf)
+            next_ver = storage.next_version(symbol, storage_tf)
 
         saved_path = storage.save_model(
             best_model,
@@ -342,13 +347,18 @@ def train_and_select_best_model(
             best_entry["precision_buy"],
             feature_cols,
             symbol,
-            timeframe,
-            extra_meta={"validation": getattr(best_model, "validation_metrics_", best_entry)},
+            storage_tf,
+            extra_meta={
+                "side": side_u,
+                "validation": getattr(best_model, "validation_metrics_", best_entry),
+            },
         )
 
     return {
         "symbol": symbol,
         "timeframe": timeframe,
+        "storage_timeframe": storage_tf,
+        "side": side_u,
         "model_version": next_ver,
         "candles_used": len(clean_df),
         "samples": len(dataset),
@@ -697,6 +707,7 @@ def main() -> None:
     )
     parser.add_argument("--candles", type=int, default=5000, help="Quantidade de candles históricos a baixar (padrão: 5000)")
     parser.add_argument("--offline", action="store_true", help="Usa apenas os candles já salvos no SQLite (sem baixar da rede)")
+    parser.add_argument("--side", type=str, default="long", choices=["long", "short", "both"], help="Direção do classificador (long, short ou both)")
     parser.add_argument("--db-path", type=str, default=DEFAULT_DB_PATH, help="Caminho do banco SQLite")
     args = parser.parse_args()
 
@@ -852,19 +863,27 @@ def main() -> None:
         print("[1/2] Modo offline: usando candles existentes no SQLite.")
 
     df = db.get_recent_candles(args.symbol, args.timeframe, limit=max(args.candles, 2000))
-    print("[2/2] Treinando e comparando arquiteturas ML v2 (Logit v2 vs HistGB v2 vs Chronological Stacking)...")
-
-    summary = train_and_select_best_model(df, symbol=args.symbol, timeframe=args.timeframe, db_path=args.db_path)
-
-    print("\nResultados na Validação Walk-Forward (com purge e taxas):")
-    for c in summary["candidates"]:
-        mark = " <-- CAMPEÃO" if summary["winner"] and c["model_type"] == summary["winner"]["model_type"] else ""
-        print(
-            f"  - {c['model_type'].upper():<8s} | Prec.Compra: {c['precision_buy']*100:5.1f}% "
-            f"({c['buy_signals']:3d} sinais) | PnL Sim: {c['sim_pnl_pct']:+6.2f}% | "
-            f"Brier: {c['brier_score']:.4f}{mark}"
+    sides_to_train = ["LONG", "SHORT"] if args.side == "both" else [args.side.upper()]
+    for side_label in sides_to_train:
+        print(f"[2/2] Treinando classificador {side_label} ML v2 (RF/ET/HGB/Logit/Stack)...")
+        summary = train_and_select_best_model(
+            df,
+            symbol=args.symbol,
+            timeframe=args.timeframe,
+            db_path=args.db_path,
+            side=side_label,
         )
-    print(f"\nModelo salvo em: {summary['saved_path']}")
+
+        print(f"\nResultados Walk-Forward {side_label} (com purge e taxas):")
+        for c in summary["candidates"]:
+            mark = " <-- CAMPEÃO" if summary["winner"] and c["model_type"] == summary["winner"]["model_type"] else ""
+            print(
+                f"  - {c['model_type'].upper():<8s} | Precisão: {c['precision_buy']*100:5.1f}% "
+                f"({c['buy_signals']:3d} sinais) | PF: {c['profit_factor']:.2f} | "
+                f"AUC: {c['roc_auc']:.3f} | PnL Sim: {c['sim_pnl_pct']:+6.2f}% | "
+                f"Brier: {c['brier_score']:.4f}{mark}"
+            )
+        print(f"\nModelo {side_label} salvo em: {summary['saved_path']}")
     print("=" * 72)
 
 

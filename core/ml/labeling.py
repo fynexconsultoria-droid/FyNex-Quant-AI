@@ -28,16 +28,19 @@ def create_target(
     min_sl_pct: float = 0.005,
     max_sl_pct: float = 0.015,
     cost_buffer_pct: float = 0.0,
+    side: str = "LONG",
 ) -> pd.DataFrame:
     """
     Constrói a variável dependente binária (`Target`) sem look-ahead bias:
     - `triple_barrier`: Target=1 se TP (acrescido de `cost_buffer_pct`) for atingido
-      antes do SL dentro de `horizon_candles`. Grava também `_barrier_bars` (tempo até
-      resolução) e `_barrier_ret` (retorno realizado) para ponderação v2 de unicidade.
-    - `next_candle_cost`: Target=1 se o próximo fechamento superar `close * (1 + min_net_return_pct)`.
+      antes do SL dentro de `horizon_candles` (suporta `side='LONG'` e `side='SHORT'`).
+      Grava também `_barrier_bars` (tempo até resolução) e `_barrier_ret` (retorno realizado)
+      para ponderação v2 de unicidade.
+    - `next_candle_cost`: Target=1 se o próximo fechamento superar o limiar na direção `side`.
     """
     df = df.copy()
     cost_buf = max(0.0, float(cost_buffer_pct))
+    is_short = str(side or "LONG").strip().upper() == "SHORT"
 
     if mode == "triple_barrier":
         closes = df["close"].to_numpy(dtype=float)
@@ -64,14 +67,23 @@ def create_target(
             else:
                 eff_tp = take_profit_pct
                 eff_sl = stop_loss_pct
-            tp_level = entry * (1.0 + eff_tp + cost_buf)
-            sl_level = entry * (1.0 - eff_sl)
+            if is_short:
+                tp_level = entry * (1.0 - eff_tp - cost_buf)
+                sl_level = entry * (1.0 + eff_sl)
+                ret_val = (entry - closes[i + h]) / entry if np.isfinite(closes[i + h]) else 0.0
+            else:
+                tp_level = entry * (1.0 + eff_tp + cost_buf)
+                sl_level = entry * (1.0 - eff_sl)
+                ret_val = (closes[i + h] - entry) / entry if np.isfinite(closes[i + h]) else 0.0
             outcome = 0.0
             hit_bar = h
-            ret_val = (closes[i + h] - entry) / entry if np.isfinite(closes[i + h]) else 0.0
             for j in range(i + 1, i + h + 1):
-                hit_sl = lows[j] <= sl_level
-                hit_tp = highs[j] >= tp_level
+                if is_short:
+                    hit_sl = highs[j] >= sl_level
+                    hit_tp = lows[j] <= tp_level
+                else:
+                    hit_sl = lows[j] <= sl_level
+                    hit_tp = highs[j] >= tp_level
                 if hit_sl and hit_tp:
                     outcome = 0.0
                     hit_bar = j - i
@@ -95,12 +107,20 @@ def create_target(
         df["_barrier_bars"] = bars_to_hit
         df["_barrier_ret"] = realized_ret
     else:
-        threshold = df["close"] * (1.0 + float(min_net_return_pct))
-        df["Target"] = np.where(
-            df["close"].shift(-1).isna(),
-            np.nan,
-            (df["close"].shift(-1) > threshold).astype(float),
-        )
+        if is_short:
+            threshold = df["close"] * (1.0 - float(min_net_return_pct))
+            df["Target"] = np.where(
+                df["close"].shift(-1).isna(),
+                np.nan,
+                (df["close"].shift(-1) < threshold).astype(float),
+            )
+        else:
+            threshold = df["close"] * (1.0 + float(min_net_return_pct))
+            df["Target"] = np.where(
+                df["close"].shift(-1).isna(),
+                np.nan,
+                (df["close"].shift(-1) > threshold).astype(float),
+            )
 
     num_cols = list(df.select_dtypes(include=[np.number]).columns)
     df[num_cols] = df[num_cols].replace([np.inf, -np.inf], np.nan)
@@ -182,6 +202,7 @@ def create_target_for_profile(
     stop_loss_pct: float | None = None,
     horizon_candles: int | None = None,
     cost_buffer_pct: float = 0.0,
+    side: str = "LONG",
 ) -> pd.DataFrame:
     """Atalho para `create_target` preenchendo barreiras e ATR a partir de um `StrategyProfile`."""
     return create_target(
@@ -198,4 +219,5 @@ def create_target_for_profile(
         min_sl_pct=float(profile.min_sl_pct),  # type: ignore[attr-defined]
         max_sl_pct=float(profile.max_sl_pct),  # type: ignore[attr-defined]
         cost_buffer_pct=cost_buffer_pct,
+        side=side,
     )

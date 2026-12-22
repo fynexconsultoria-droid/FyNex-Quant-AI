@@ -22,6 +22,7 @@ from core.ml import (
     create_target_for_profile,
     load_intermarket_benchmarks,
     promote_and_record_champion,
+    short_timeframe_key,
     should_promote_challenger,
     train_model,
 )
@@ -141,6 +142,7 @@ def load_or_train_initial_model(runner: Any, recent_df: pd.DataFrame) -> None:
             runner.model_version = runner.model_storage.next_version(runner.symbol, runner.timeframe)
 
     if runner.model is not None:
+        load_or_reload_short_model(runner)
         return
 
     # Em Conta Real sem Campeão Live válido, permanece em Modo Observação (nunca treina e opera modelo não validado)
@@ -377,8 +379,64 @@ def maybe_trigger_retrain(runner: Any) -> None:
     ).start()
 
 
+def load_or_reload_short_model(runner: Any) -> None:
+    """Carrega ou faz hot-reload do classificador SHORT dedicado (`<timeframe>_short`), quando disponível."""
+    try:
+        storage = getattr(runner, "model_storage", None)
+        if storage is None:
+            return
+        short_tf = short_timeframe_key(runner.timeframe)
+        if runner.account == "live":
+            meta = storage.load_live_champion_metadata(runner.symbol, short_tf)
+            if not meta:
+                return
+            disk_ver = int(meta.get("version", 0) or 0)
+            with runner.model_lock:
+                cur_ver = int(getattr(runner, "short_model_version", 0) or 0)
+            if disk_ver == cur_ver and getattr(runner, "short_model", None) is not None:
+                return
+            loaded = storage.load_live_champion_model(
+                runner.symbol, short_tf, allow_fallback_to_latest=False
+            )
+        else:
+            meta = storage.load_metadata(runner.symbol, short_tf)
+            if not meta:
+                return
+            val = meta.get("validation") if isinstance(meta.get("validation"), dict) else {}
+            if val.get("roc_auc") is not None and float(val["roc_auc"]) < 0.51:
+                return
+            disk_ver = int(meta.get("version", 0) or 0)
+            with runner.model_lock:
+                cur_ver = int(getattr(runner, "short_model_version", 0) or 0)
+            if disk_ver <= cur_ver and getattr(runner, "short_model", None) is not None:
+                return
+            loaded = storage.load_latest_model(runner.symbol, short_tf)
+        if loaded is None:
+            return
+        s_model, s_ver, s_acc, s_cols = loaded
+        if len(list(getattr(s_model, "classes_", []))) < 2:
+            return
+        s_metrics = getattr(
+            s_model,
+            "validation_metrics_",
+            (meta.get("validation") if isinstance(meta, dict) else None) or {"accuracy": s_acc, "precision_buy": s_acc},
+        )
+        with runner.model_lock:
+            runner.short_model = s_model
+            runner.short_model_version = int(s_ver)
+            runner.short_feature_cols = list(s_cols or [])
+            runner.short_champion_metrics = dict(s_metrics) if isinstance(s_metrics, dict) else None
+        logger.info(
+            f"📉 [MODELO SHORT DEDICADO] {runner.symbol} ({short_tf}) v{s_ver} ativado "
+            f"(Precisão: {float(s_metrics.get('precision_buy', s_acc) if isinstance(s_metrics, dict) else s_acc) * 100:.1f}%)."
+        )
+    except Exception as exc:
+        logger.debug(f"Carga/hot-reload de modelo SHORT ignorada: {exc}")
+
+
 def hot_reload_newer_disk_model(runner: Any) -> None:
     """Recarrega automaticamente um modelo mais novo salvo em disco (Demo latest ou Live champion)."""
+    load_or_reload_short_model(runner)
     try:
         if runner.account == "live":
             meta = runner.model_storage.load_live_champion_metadata(runner.symbol, runner.timeframe)

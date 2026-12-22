@@ -34,7 +34,7 @@ from core.ml.labeling import (
     create_target,
     create_target_for_profile,
 )
-from core.ml.persistence import ModelPersistence, promote_and_record_champion
+from core.ml.persistence import ModelPersistence, promote_and_record_champion, short_timeframe_key
 from core.ml.training import (
     ENGINE_VERSION,
     CausalWinsorScaler,
@@ -85,6 +85,7 @@ __all__ = [
     "create_target_for_profile",
     "load_intermarket_benchmarks",
     "promote_and_record_champion",
+    "short_timeframe_key",
     "optimize_confidence_threshold",
     "predict_prob_up",
     "predict_signal",
