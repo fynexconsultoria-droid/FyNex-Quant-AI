@@ -167,7 +167,9 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
     except Exception:
         pass
 
-    # Detector anti-colapso (P0-1): alerta se últimas 5 previsões tiverem probabilidade idêntica
+    # Detector anti-colapso (P0-1): detecta 5 previsões idênticas, pausa entradas (Modo Observação),
+    # dispara retreino imediato e notifica no Telegram com cooldown de 24h.
+    model_collapsed = False
     try:
         with runner.db._get_connection() as conn:
             last5 = [
@@ -178,12 +180,44 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                 ).fetchall()
             ]
         if len(last5) == 5 and (max(last5) - min(last5)) < 1e-6:
+            model_collapsed = True
             logger.warning(
                 f"   🚨 [ANTI-COLAPSO IA] {runner.symbol} ({runner.timeframe}) emitiu 5 previsões idênticas "
-                f"({last5[0]:.6f}). Modelo possivelmente degenerado — recomenda-se retreino!"
+                f"({last5[0]:.6f}). Entrando em Modo Observação e disparando retreino imediato!"
             )
+            with runner.model_lock:
+                runner.observation_mode = True
+            runner.candles_since_retrain = max(
+                int(getattr(runner, "candles_since_retrain", 0) or 0),
+                int(getattr(runner, "retrain_every_n_candles", 1) or 1),
+            )
+            if callable(getattr(runner, "_maybe_trigger_retrain", None)):
+                try:
+                    runner._maybe_trigger_retrain()
+                except Exception as rt_err:
+                    logger.debug(f"Falha ao disparar retreino anti-colapso: {rt_err}")
+            try:
+                import time as _time
+
+                now_ts = _time.time()
+                last_alert_ts = float(getattr(runner, "_last_collapse_alert_ts", 0.0) or 0.0)
+                if (now_ts - last_alert_ts) >= 86400.0:
+                    runner._last_collapse_alert_ts = now_ts
+                    from core.notifications.telegram import send_telegram_message
+
+                    send_telegram_message(
+                        f"🚨 <b>ANTI-COLAPSO IA ({runner.symbol} {runner.timeframe})</b>\n"
+                        f"O modelo v{active_ver} emitiu 5 previsões idênticas ({last5[0]:.4f}).\n"
+                        f"Ativo colocado em Modo Observação e retreino imediato disparado.",
+                        timeout=6.0,
+                        max_retries=1,
+                    )
+            except Exception:
+                pass
     except Exception:
         pass
+    if model_collapsed:
+        return
 
     from core.intelligence.intermarket import evaluate_intermarket_and_policy
 
@@ -191,8 +225,12 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
     im_conf_adj = float(im_eval.get("confidence_adj", 0.0) or 0.0)
     effective_macro_adj = max(macro_adj, im_conf_adj) if (macro_adj >= 0 and im_conf_adj >= 0) else (macro_adj + im_conf_adj) * 0.5
     # Respeita o limiar ótimo calibrado fora da amostra (OOF) do modelo campeão quando disponível
-    model_val = (getattr(runner, "model_metadata", None) or {}).get("validation") or {}
-    model_opt_th = model_val.get("optimal_threshold")
+    champ_metrics = getattr(runner, "champion_metrics", None)
+    if isinstance(champ_metrics, dict) and champ_metrics:
+        model_val = champ_metrics.get("validation") if isinstance(champ_metrics.get("validation"), dict) else champ_metrics
+    else:
+        model_val = (getattr(runner, "model_metadata", None) or {}).get("validation") or {}
+    model_opt_th = model_val.get("optimal_threshold") if isinstance(model_val, dict) else None
     base_conf = float(runner.active_confidence)
     if model_opt_th is not None:
         try:
@@ -255,8 +293,8 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
             f"{', '.join(im_eval['drivers'][:3])}"
         )
 
-    buy_signal_triggered = (prob_up >= effective_confidence) and (pred == 1 or effective_confidence < 0.50)
-    if not runner.positions.in_position and buy_signal_triggered:
+    def _dispatch_entry(side: str, prob_side: float) -> None:
+        is_sell = side == "SELL"
         last_trade = None
         try:
             with runner.db._get_connection() as conn:
@@ -274,7 +312,8 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
         daily_pnl = runner.positions.risk.daily_pnl_usd() if runner.positions.risk else 0.0
         max_daily_loss = runner.positions.risk.max_daily_loss_usdt if runner.positions.risk else 20.0
 
-        safe_to_enter, guard_reasons = entry_guard.evaluate_entry_safety(
+        guard_fn = entry_guard.evaluate_short_entry_safety if is_sell else entry_guard.evaluate_entry_safety
+        safe_to_enter, guard_reasons = guard_fn(
             features_row=feat_dict,
             macro_snapshot=runner.last_macro,
             last_trade=last_trade,
@@ -282,125 +321,143 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
             consecutive_losses=consec_losses,
             learned_guard_result=learned,
         )
-        if safe_to_enter:
-            combined_learned_size = round(
-                max(0.45, min(1.25, float(learned["size_multiplier"]) * float(exp_edge.get("size_multiplier") or 1.0))),
-                3,
-            )
-            combined_learned_notes = list(learned["matched_lessons"]) + list(exp_edge.get("learned_reasons") or [])
-            safe_amount, size_mult, size_notes = entry_guard.compute_safe_position_size(
-                base_amount_usdt=runner.positions.trade_amount_usdt,
-                features_row=feat_dict,
-                macro_snapshot=runner.last_macro,
-                consecutive_losses=consec_losses,
-                daily_pnl_usd=daily_pnl,
-                max_daily_loss_usdt=max_daily_loss,
-                learned_size_multiplier=combined_learned_size,
-                learned_notes=combined_learned_notes,
-            )
-            size_detail = f" ({'; '.join(size_notes)})" if size_notes else ""
-            if runner.account == "live" or runner.final_mode == "live":
-                submit_live_proposal(
-                    runner,
-                    symbol=runner.symbol,
-                    model_version=active_ver,
-                    prob_up=prob_up,
-                    effective_confidence=effective_confidence,
-                    current_price=current_price,
-                    dyn_tp=dyn_tp,
-                    dyn_sl=dyn_sl,
-                    feat_dict=feat_dict,
-                    fallback_base_amount=safe_amount,
-                    champion_metrics=runner.champion_metrics,
-                    reason_builder=lambda pot_p, mic_s: (
-                        f"{pot_p}IA Campeã v{active_ver} ({prob_up:.1%} >= {effective_confidence:.1%}){size_detail}{mic_s}"
-                    ),
-                    extra_context={
-                        "candle_timestamp": closed_ts,
-                        "prediction_id": pred_id,
-                    },
-                    log_events=True,
-                )
-            else:
-                # Sempre consulta o saldo disponível real na Exness Demo e dimensiona em cima dele
-                demo_amount = safe_amount
-                exness_note = ""
-                demo_micro_meta = None
+        if not safe_to_enter:
+            blocked_label = "VENDA BLOQUEADA POR SEGURANÇA" if is_sell else "ENTRADA BLOQUEADA POR SEGURANÇA"
+            logger.info(f"   🛡️ [{blocked_label}] {' | '.join(guard_reasons)}")
+            if not is_sell:
                 try:
-                    from core import mt5 as mt5_broker
-                    from core.trading.broker_equity import compute_exness_dynamic_order_amount
+                    from core.intelligence.counterfactual import CounterfactualLearningStore
 
-                    demo_mt5_spec = (
-                        mt5_broker.get_mt5_symbol_spec(runner.symbol)
-                        if hasattr(mt5_broker, "get_mt5_symbol_spec")
-                        else None
-                    )
-                    eq_res = compute_exness_dynamic_order_amount(
-                        account="demo",
+                    CounterfactualLearningStore(runner.db.db_path).record_blocked_signal(
                         symbol=runner.symbol,
+                        timeframe=runner.timeframe,
+                        side="BUY",
+                        candle_ts_ms=int(closed_ts),
                         entry_price=current_price,
-                        sl_pct=dyn_sl,
-                        tp_pct=dyn_tp,
-                        fallback_amount_usdt=safe_amount,
-                        db_path=runner.db.db_path,
-                        today_pnl_usd=daily_pnl,
-                        consecutive_losses=consec_losses,
-                        max_trade_amount_usdt=(
-                            runner.positions.risk.max_trade_amount_usdt
-                            if (runner.positions and runner.positions.risk)
-                            else None
-                        ),
-                        mt5_spec=demo_mt5_spec,
+                        sl_price=current_price * (1.0 - dyn_sl),
+                        tp_price=current_price * (1.0 + dyn_tp),
+                        block_source="ENTRY_GUARD",
+                        block_reason=" | ".join(guard_reasons),
+                        score_or_prob=prob_side,
+                        macro_snapshot=runner.last_macro,
                     )
-                    if not eq_res.get("allowed", True):
-                        logger.warning(f"   🛡️ [EXNESS DEMO BLOQUEOU COMPRA] {runner.symbol}: {eq_res.get('reason')}")
-                        return
-                    if eq_res.get("equity_usd") is not None:
-                        demo_amount = float(eq_res["amount_usdt"])
-                        exness_note = f" | {eq_res.get('note', '')}"
-                        demo_micro_meta = eq_res.get("micro_plan_meta")
-                except Exception as eq_err:
-                    logger.warning(f"[EXNESS DEMO SIZING] Falha ao dimensionar em {runner.symbol}: {eq_err}")
-                logger.info(
-                    f"   🛡️ [ENTRADA APROVADA DEMO] IA ({prob_up:.1%} >= {effective_confidence:.1%}) | "
-                    f"Alvo Dinâmico: TP {dyn_tp*100:.2f}% / SL {dyn_sl*100:.2f}% | "
-                    f"Caixa: ${demo_amount:.2f} ({size_mult*100:.0f}%){size_detail}{exness_note}"
-                )
-                runner.positions.try_open(
-                    current_price,
-                    active_ver,
-                    prob_up,
-                    tp_pct_override=dyn_tp,
-                    sl_pct_override=dyn_sl,
-                    amount_usdt_override=demo_amount,
-                    entry_context={
-                        "features": feat_dict,
-                        "macro": dict(runner.last_macro) if runner.last_macro else None,
-                        "candle_timestamp": closed_ts,
-                        "prediction_id": pred_id,
-                        "micro_bankroll_plan": demo_micro_meta,
-                    },
-                )
-        else:
-            logger.info(f"   🛡️ [ENTRADA BLOQUEADA POR SEGURANÇA] {' | '.join(guard_reasons)}")
-            try:
-                from core.intelligence.counterfactual import CounterfactualLearningStore
+                except Exception:
+                    pass
+            return
 
-                CounterfactualLearningStore(runner.db.db_path).record_blocked_signal(
-                    symbol=runner.symbol,
-                    timeframe=runner.timeframe,
-                    side="BUY",
-                    candle_ts_ms=int(closed_ts),
-                    entry_price=current_price,
-                    sl_price=current_price * (1.0 - dyn_sl),
-                    tp_price=current_price * (1.0 + dyn_tp),
-                    block_source="ENTRY_GUARD",
-                    block_reason=" | ".join(guard_reasons),
-                    score_or_prob=prob_up,
-                    macro_snapshot=runner.last_macro,
-                )
-            except Exception:
-                pass
+        combined_learned_size = round(
+            max(0.45, min(1.25, float(learned["size_multiplier"]) * float(exp_edge.get("size_multiplier") or 1.0))),
+            3,
+        )
+        combined_learned_notes = list(learned["matched_lessons"]) + list(exp_edge.get("learned_reasons") or [])
+        safe_amount, size_mult, size_notes = entry_guard.compute_safe_position_size(
+            base_amount_usdt=runner.positions.trade_amount_usdt,
+            features_row=feat_dict,
+            macro_snapshot=runner.last_macro,
+            consecutive_losses=consec_losses,
+            daily_pnl_usd=daily_pnl,
+            max_daily_loss_usdt=max_daily_loss,
+            learned_size_multiplier=combined_learned_size,
+            learned_notes=combined_learned_notes,
+        )
+        size_detail = f" ({'; '.join(size_notes)})" if size_notes else ""
+        if runner.account == "live" or runner.final_mode == "live":
+            live_kwargs: dict[str, Any] = {
+                "symbol": runner.symbol,
+                "model_version": active_ver,
+                "prob_up": prob_side,
+                "effective_confidence": effective_confidence,
+                "current_price": current_price,
+                "dyn_tp": dyn_tp,
+                "dyn_sl": dyn_sl,
+                "feat_dict": feat_dict,
+                "fallback_base_amount": safe_amount,
+                "champion_metrics": runner.champion_metrics,
+                "reason_builder": lambda pot_p, mic_s: (
+                    f"{pot_p}IA Campeã{' SELL' if is_sell else ''} v{active_ver} "
+                    f"({prob_side:.1%} >= {effective_confidence:.1%}){size_detail}{mic_s}"
+                ),
+                "extra_context": (
+                    {"candle_timestamp": closed_ts, "prediction_id": pred_id, "side": "SELL"}
+                    if is_sell
+                    else {"candle_timestamp": closed_ts, "prediction_id": pred_id}
+                ),
+                "log_events": True,
+            }
+            if is_sell:
+                live_kwargs["side"] = "SELL"
+            submit_live_proposal(runner, **live_kwargs)
+            return
+
+        # Sempre consulta o saldo disponível real na Exness Demo e dimensiona em cima dele
+        demo_amount = safe_amount
+        exness_note = ""
+        demo_micro_meta = None
+        try:
+            from core import mt5 as mt5_broker
+            from core.trading.broker_equity import compute_exness_dynamic_order_amount
+
+            demo_mt5_spec = (
+                mt5_broker.get_mt5_symbol_spec(runner.symbol)
+                if hasattr(mt5_broker, "get_mt5_symbol_spec")
+                else None
+            )
+            eq_res = compute_exness_dynamic_order_amount(
+                account="demo",
+                symbol=runner.symbol,
+                entry_price=current_price,
+                sl_pct=dyn_sl,
+                tp_pct=dyn_tp,
+                fallback_amount_usdt=safe_amount,
+                db_path=runner.db.db_path,
+                today_pnl_usd=daily_pnl,
+                consecutive_losses=consec_losses,
+                max_trade_amount_usdt=(
+                    runner.positions.risk.max_trade_amount_usdt
+                    if (runner.positions and runner.positions.risk)
+                    else None
+                ),
+                mt5_spec=demo_mt5_spec,
+            )
+            if not eq_res.get("allowed", True):
+                action_lbl = "VENDA" if is_sell else "COMPRA"
+                logger.warning(f"   🛡️ [EXNESS DEMO BLOQUEOU {action_lbl}] {runner.symbol}: {eq_res.get('reason')}")
+                return
+            if eq_res.get("equity_usd") is not None:
+                demo_amount = float(eq_res["amount_usdt"])
+                exness_note = f" | {eq_res.get('note', '')}"
+                demo_micro_meta = eq_res.get("micro_plan_meta")
+        except Exception as eq_err:
+            tag = "EXNESS DEMO SIZING SELL" if is_sell else "EXNESS DEMO SIZING"
+            logger.warning(f"[{tag}] Falha ao dimensionar em {runner.symbol}: {eq_err}")
+
+        approved_lbl = "VENDA APROVADA DEMO" if is_sell else "ENTRADA APROVADA DEMO"
+        logger.info(
+            f"   🛡️ [{approved_lbl}] IA ({prob_side:.1%} >= {effective_confidence:.1%}) | "
+            f"Alvo Dinâmico: TP {dyn_tp*100:.2f}% / SL {dyn_sl*100:.2f}% | "
+            f"Caixa: ${demo_amount:.2f} ({size_mult*100:.0f}%){size_detail}{exness_note}"
+        )
+        entry_ctx: dict[str, Any] = {
+            "features": feat_dict,
+            "macro": dict(runner.last_macro) if runner.last_macro else None,
+            "candle_timestamp": closed_ts,
+            "prediction_id": pred_id,
+            "micro_bankroll_plan": demo_micro_meta,
+        }
+        open_kwargs: dict[str, Any] = {
+            "tp_pct_override": dyn_tp,
+            "sl_pct_override": dyn_sl,
+            "amount_usdt_override": demo_amount,
+            "entry_context": entry_ctx,
+        }
+        if is_sell:
+            entry_ctx["side"] = "SELL"
+            open_kwargs["side"] = "SELL"
+        runner.positions.try_open(current_price, active_ver, prob_side, **open_kwargs)
+
+    buy_signal_triggered = (prob_up >= effective_confidence) and (pred == 1 or effective_confidence < 0.50)
+    if not runner.positions.in_position and buy_signal_triggered:
+        _dispatch_entry("BUY", prob_up)
     elif not runner.positions.in_position and pred == 1 and prob_up < effective_confidence:
         logger.info(
             f"   ✋ [SINAL FILTRADO] Probabilidade de alta ({prob_up:.1%}) "
@@ -427,136 +484,7 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                 f"1-P(BUY)={prob_down:.1%}). Operações SELL desativadas até haver modelo SHORT dedicado."
             )
             return
-        last_trade = None
-        try:
-            with runner.db._get_connection() as conn:
-                row = conn.execute(
-                    "SELECT reason, pnl_usd, exit_time FROM simulated_trades "
-                    "WHERE symbol = ? AND timeframe = ? AND mode = ? ORDER BY id DESC LIMIT 1",
-                    (runner.symbol, runner.timeframe, runner.final_mode),
-                ).fetchone()
-                last_trade = dict(row) if row else None
-        except Exception:
-            last_trade = None
-
-        cooldown_sec = timeframe_to_seconds(runner.timeframe) * 2
-        consec_losses = runner.positions.risk.consecutive_losses() if runner.positions.risk else 0
-        daily_pnl = runner.positions.risk.daily_pnl_usd() if runner.positions.risk else 0.0
-        max_daily_loss = runner.positions.risk.max_daily_loss_usdt if runner.positions.risk else 20.0
-
-        safe_short, short_reasons = entry_guard.evaluate_short_entry_safety(
-            features_row=feat_dict,
-            macro_snapshot=runner.last_macro,
-            last_trade=last_trade,
-            cooldown_seconds=cooldown_sec,
-            consecutive_losses=consec_losses,
-            learned_guard_result=learned,
-        )
-        if safe_short:
-            combined_learned_size = round(
-                max(0.45, min(1.25, float(learned["size_multiplier"]) * float(exp_edge.get("size_multiplier") or 1.0))),
-                3,
-            )
-            combined_learned_notes = list(learned["matched_lessons"]) + list(exp_edge.get("learned_reasons") or [])
-            safe_amount, size_mult, size_notes = entry_guard.compute_safe_position_size(
-                base_amount_usdt=runner.positions.trade_amount_usdt,
-                features_row=feat_dict,
-                macro_snapshot=runner.last_macro,
-                consecutive_losses=consec_losses,
-                daily_pnl_usd=daily_pnl,
-                max_daily_loss_usdt=max_daily_loss,
-                learned_size_multiplier=combined_learned_size,
-                learned_notes=combined_learned_notes,
-            )
-            size_detail = f" ({'; '.join(size_notes)})" if size_notes else ""
-            if runner.account == "live" or runner.final_mode == "live":
-                submit_live_proposal(
-                    runner,
-                    symbol=runner.symbol,
-                    model_version=active_ver,
-                    prob_up=prob_down,
-                    effective_confidence=effective_confidence,
-                    current_price=current_price,
-                    dyn_tp=dyn_tp,
-                    dyn_sl=dyn_sl,
-                    feat_dict=feat_dict,
-                    fallback_base_amount=safe_amount,
-                    champion_metrics=runner.champion_metrics,
-                    side="SELL",
-                    reason_builder=lambda pot_p, mic_s: (
-                        f"{pot_p}IA Campeã SELL v{active_ver} ({prob_down:.1%} >= {effective_confidence:.1%}){size_detail}{mic_s}"
-                    ),
-                    extra_context={
-                        "candle_timestamp": closed_ts,
-                        "prediction_id": pred_id,
-                        "side": "SELL",
-                    },
-                    log_events=True,
-                )
-            else:
-                # Sempre consulta o saldo disponível real na Exness Demo e dimensiona a venda em cima dele
-                demo_amount = safe_amount
-                exness_note = ""
-                demo_micro_meta_sell = None
-                try:
-                    from core import mt5 as mt5_broker
-                    from core.trading.broker_equity import compute_exness_dynamic_order_amount
-
-                    demo_mt5_spec_sell = (
-                        mt5_broker.get_mt5_symbol_spec(runner.symbol)
-                        if hasattr(mt5_broker, "get_mt5_symbol_spec")
-                        else None
-                    )
-                    eq_res = compute_exness_dynamic_order_amount(
-                        account="demo",
-                        symbol=runner.symbol,
-                        entry_price=current_price,
-                        sl_pct=dyn_sl,
-                        tp_pct=dyn_tp,
-                        fallback_amount_usdt=safe_amount,
-                        db_path=runner.db.db_path,
-                        today_pnl_usd=daily_pnl,
-                        consecutive_losses=consec_losses,
-                        max_trade_amount_usdt=(
-                            runner.positions.risk.max_trade_amount_usdt
-                            if (runner.positions and runner.positions.risk)
-                            else None
-                        ),
-                        mt5_spec=demo_mt5_spec_sell,
-                    )
-                    if not eq_res.get("allowed", True):
-                        logger.warning(f"   🛡️ [EXNESS DEMO BLOQUEOU VENDA] {runner.symbol}: {eq_res.get('reason')}")
-                        return
-                    if eq_res.get("equity_usd") is not None:
-                        demo_amount = float(eq_res["amount_usdt"])
-                        exness_note = f" | {eq_res.get('note', '')}"
-                        demo_micro_meta_sell = eq_res.get("micro_plan_meta")
-                except Exception as eq_err:
-                    logger.warning(f"[EXNESS DEMO SIZING SELL] Falha ao dimensionar em {runner.symbol}: {eq_err}")
-                logger.info(
-                    f"   🛡️ [VENDA APROVADA DEMO] IA ({prob_down:.1%} >= {effective_confidence:.1%}) | "
-                    f"Alvo Dinâmico: TP {dyn_tp*100:.2f}% / SL {dyn_sl*100:.2f}% | "
-                    f"Caixa: ${demo_amount:.2f} ({size_mult*100:.0f}%){size_detail}{exness_note}"
-                )
-                runner.positions.try_open(
-                    current_price,
-                    active_ver,
-                    prob_down,
-                    side="SELL",
-                    tp_pct_override=dyn_tp,
-                    sl_pct_override=dyn_sl,
-                    amount_usdt_override=demo_amount,
-                    entry_context={
-                        "features": feat_dict,
-                        "macro": dict(runner.last_macro) if runner.last_macro else None,
-                        "candle_timestamp": closed_ts,
-                        "prediction_id": pred_id,
-                        "side": "SELL",
-                        "micro_bankroll_plan": demo_micro_meta_sell,
-                    },
-                )
-        else:
-            logger.info(f"   🛡️ [VENDA BLOQUEADA POR SEGURANÇA] {' | '.join(short_reasons)}")
+        _dispatch_entry("SELL", prob_down)
 
 
 def process_closed_candle(runner: Any, closed_candle: pd.Series, current_price: float) -> None:

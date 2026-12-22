@@ -988,41 +988,74 @@ class XTBDeskStore(SQLiteStoreBase):
             can_mutate_pos = (not read_only) and (mt5_tid <= 0 or quote_source == "mt5")
 
             # Proteção automática de lucro (Breakeven em >= 60% do caminho até o TP)
+            reconciled_closed = False
             if can_mutate_pos and sl is not None and tp is not None and pos["entry_price"] > 0:
                 entry = float(pos["entry_price"])
                 inst_dec = int(MARKET_INSTRUMENTS.get(pos["symbol"], {}).get("decimals", 5))
-                if pos["side"] == "BUY" and tp > entry:
+                side = str(pos["side"]).upper()
+                be_sl: Optional[float] = None
+                if side == "BUY" and tp > entry:
                     prog = (mark - entry) / (tp - entry)
-                    be_sl = round(entry * 1.0005, inst_dec)
-                    if prog >= 0.60 and be_sl > float(sl) and be_sl < mark:
-                        try:
-                            if mt5_tid > 0:
-                                from core import mt5 as mt5_broker
-                                mod_res = mt5_broker.modify_mt5_position_sl_tp(mt5_tid, sl_price=be_sl, tp_price=tp)
-                                if not mod_res.get("success"):
-                                    raise RuntimeError(mod_res.get("message", "Falha SLTP MT5"))
-                            with self._connect(write_immediate=True) as conn:
-                                conn.execute("UPDATE xtb_positions SET sl_price = ? WHERE id = ?", (be_sl, pos["id"]))
-                            sl = be_sl
-                            pos["sl_price"] = be_sl
-                        except Exception as be_err:
-                            logger.warning(f"⚠️ [EXNESS MT5 DESK] Falha ao sincronizar Breakeven BUY #{mt5_tid}: {be_err}")
-                elif pos["side"] == "SELL" and tp < entry:
+                    cand_sl = round(entry * 1.0005, inst_dec)
+                    if prog >= 0.60 and cand_sl > float(sl) and cand_sl < mark:
+                        be_sl = cand_sl
+                elif side == "SELL" and tp < entry:
                     prog = (entry - mark) / (entry - tp)
-                    be_sl = round(entry * 0.9995, inst_dec)
-                    if prog >= 0.60 and be_sl < float(sl) and be_sl > mark:
-                        try:
-                            if mt5_tid > 0:
-                                from core import mt5 as mt5_broker
-                                mod_res = mt5_broker.modify_mt5_position_sl_tp(mt5_tid, sl_price=be_sl, tp_price=tp)
-                                if not mod_res.get("success"):
-                                    raise RuntimeError(mod_res.get("message", "Falha SLTP MT5"))
+                    cand_sl = round(entry * 0.9995, inst_dec)
+                    if prog >= 0.60 and cand_sl < float(sl) and cand_sl > mark:
+                        be_sl = cand_sl
+
+                if be_sl is not None:
+                    try:
+                        sync_ok = True
+                        if mt5_tid > 0:
+                            from core import mt5 as mt5_broker
+
+                            mod_res = mt5_broker.modify_mt5_position_sl_tp(mt5_tid, sl_price=be_sl, tp_price=tp)
+                            if not mod_res.get("success"):
+                                sync_ok = False
+                                if mod_res.get("market_closed") or mod_res.get("retcode") == 10018:
+                                    logger.debug(
+                                        f"[EXNESS MT5 DESK] Breakeven {side} #{mt5_tid} adiado: mercado fechado (retcode=10018)."
+                                    )
+                                elif mod_res.get("not_found"):
+                                    logger.info(
+                                        f"🔄 [EXNESS MT5 DESK] Posição {side} #{mt5_tid} já encerrada no MT5 durante Breakeven — reconciliando."
+                                    )
+                                    closed = self.close_position(
+                                        pos["id"], reason="MT5_SL_TP", quote_override=q, sync_mt5=True
+                                    )
+                                    realized_pnl += closed["pnl_usd"]
+                                    trade_rows.insert(0, {
+                                        "id": closed.get("trade_id") or closed["closed_id"],
+                                        "symbol": pos["symbol"],
+                                        "category": pos["category"],
+                                        "side": pos["side"],
+                                        "lots": pos["lots"],
+                                        "entry_price": pos["entry_price"],
+                                        "exit_price": closed["exit_price"],
+                                        "pnl_usd": closed["pnl_usd"],
+                                        "pnl_pct": closed["pnl_pct"],
+                                        "reason": "MT5_SL_TP",
+                                        "opened_at": pos["opened_at"],
+                                        "closed_at": closed["closed_at"],
+                                    })
+                                    reconciled_closed = True
+                                else:
+                                    logger.warning(
+                                        f"⚠️ [EXNESS MT5 DESK] Falha ao sincronizar Breakeven {side} #{mt5_tid}: "
+                                        f"{mod_res.get('message', 'Falha SLTP MT5')}"
+                                    )
+                        if sync_ok:
                             with self._connect(write_immediate=True) as conn:
                                 conn.execute("UPDATE xtb_positions SET sl_price = ? WHERE id = ?", (be_sl, pos["id"]))
                             sl = be_sl
                             pos["sl_price"] = be_sl
-                        except Exception as be_err:
-                            logger.warning(f"⚠️ [EXNESS MT5 DESK] Falha ao sincronizar Breakeven SELL #{mt5_tid}: {be_err}")
+                    except Exception as be_err:
+                        logger.warning(f"⚠️ [EXNESS MT5 DESK] Falha ao sincronizar Breakeven {side} #{mt5_tid}: {be_err}")
+
+            if reconciled_closed:
+                continue
 
             auto_reason = None
             if can_mutate_pos and sl is not None:

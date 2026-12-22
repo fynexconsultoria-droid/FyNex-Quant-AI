@@ -208,31 +208,44 @@ def _fit_calibrated_pipeline(
                             best_cal_brier = platt_brier
                             best_cal_kind = "platt"
 
-                    # 2. Candidato Isotonic monotônico (somente com sub-split OOS >= 160 amostras e melhora real OOS)
+                    # 2. Candidato Isotonic monotônico (somente com sub-split OOS >= 160 amostras, melhora real OOS
+                    # e sem colapso em poucos degraus constantes)
                     if use_oos_sub and n_cal >= 160 and slope >= 0.25:
                         try:
                             iso_eval = IsotonicRegression(y_min=0.02, y_max=0.95, out_of_bounds="clip", increasing=True)
                             iso_eval.fit(np.clip(p_fit_cal, 1e-6, 1.0 - 1e-6), y_fit_cal)
                             p_iso_ev = np.clip(iso_eval.predict(np.clip(p_ev_cal, 1e-6, 1.0 - 1e-6)), 1e-4, 1.0 - 1e-4)
-                            iso_brier = float(brier_score_loss(y_ev_cal, p_iso_ev))
-                            raw_ll = float(log_loss(y_ev_cal, np.column_stack([1.0 - np.clip(p_ev_cal, 1e-5, 1.0 - 1e-5), np.clip(p_ev_cal, 1e-5, 1.0 - 1e-5)]), labels=[0, 1]))
-                            iso_ll = float(log_loss(y_ev_cal, np.column_stack([1.0 - p_iso_ev, p_iso_ev]), labels=[0, 1]))
-                            if (iso_brier + 0.004 < best_cal_brier) and (iso_ll < raw_ll):
-                                best_cal_brier = iso_brier
-                                best_cal_kind = "isotonic"
+                            _, iso_counts = np.unique(np.round(p_iso_ev, 4), return_counts=True)
+                            iso_unique = len(iso_counts)
+                            iso_std = float(np.std(p_iso_ev))
+                            iso_max_share = float(np.max(iso_counts) / max(1, len(p_iso_ev)))
+                            iso_not_collapsed = (iso_unique >= 8) and (iso_std >= 0.02) and (iso_max_share <= 0.35)
+                            if iso_not_collapsed:
+                                iso_brier = float(brier_score_loss(y_ev_cal, p_iso_ev))
+                                raw_ll = float(log_loss(y_ev_cal, np.column_stack([1.0 - np.clip(p_ev_cal, 1e-5, 1.0 - 1e-5), np.clip(p_ev_cal, 1e-5, 1.0 - 1e-5)]), labels=[0, 1]))
+                                iso_ll = float(log_loss(y_ev_cal, np.column_stack([1.0 - p_iso_ev, p_iso_ev]), labels=[0, 1]))
+                                if (iso_brier + 0.004 < best_cal_brier) and (iso_ll < raw_ll):
+                                    best_cal_brier = iso_brier
+                                    best_cal_kind = "isotonic"
                         except Exception:
                             pass
 
                     # Reajusta o calibrador vencedor em toda a janela de calibração OOF
+                    if best_cal_kind == "isotonic":
+                        iso_final = IsotonicRegression(y_min=0.02, y_max=0.95, out_of_bounds="clip", increasing=True)
+                        p_cal_clipped = np.clip(p_cal_raw, 1e-6, 1.0 - 1e-6)
+                        iso_final.fit(p_cal_clipped, y_cal_arr)
+                        p_iso_full = np.clip(iso_final.predict(p_cal_clipped), 1e-4, 1.0 - 1e-4)
+                        _, full_counts = np.unique(np.round(p_iso_full, 4), return_counts=True)
+                        if len(full_counts) >= 8 and float(np.std(p_iso_full)) >= 0.02 and float(np.max(full_counts) / max(1, len(p_iso_full))) <= 0.35:
+                            return IsotonicCalibratedModel(base_estimator=base_full, calibrator=iso_final)
+                        # Fallback para Platt se o refit final colapsou em degraus planos
+                        best_cal_kind = "platt"
                     if best_cal_kind == "platt":
                         platt_final = LogisticRegression(C=1.0, solver="lbfgs", max_iter=200)
                         platt_final.fit(PlattCalibratedModel._to_logit(p_cal_raw), y_cal_arr)
                         if float(platt_final.coef_[0][0]) >= 0.15:
                             return PlattCalibratedModel(base_estimator=base_full, calibrator=platt_final)
-                    elif best_cal_kind == "isotonic":
-                        iso_final = IsotonicRegression(y_min=0.02, y_max=0.95, out_of_bounds="clip", increasing=True)
-                        iso_final.fit(np.clip(p_cal_raw, 1e-6, 1.0 - 1e-6), y_cal_arr)
-                        return IsotonicCalibratedModel(base_estimator=base_full, calibrator=iso_final)
             except Exception as exc:
                 logger.warning(f"⚠️ Calibração híbrida cronológica falhou ({exc}); usando estimador base.")
     return base_full
@@ -544,6 +557,26 @@ def should_promote_challenger(
         ):
             return False
         if not champion_metrics or "sim_pnl_pct" not in champion_metrics:
+            return True
+        # Se o campeão atual viola os gates mínimos de qualidade (ex.: degenerado / 0% holdout),
+        # qualquer desafiante que passou em todos os gates acima deve substituí-lo imediatamente.
+        champ_is_degenerate = (
+            ("buy_signals" in champion_metrics and int(champion_metrics.get("buy_signals") or 0) < min_buy_signals)
+            or (
+                champion_metrics.get("holdout_precision_buy") is not None
+                and float(champion_metrics["holdout_precision_buy"]) <= 0.0
+            )
+            or (
+                champion_metrics.get("roc_auc") is not None
+                and float(champion_metrics["roc_auc"]) < 0.52
+            )
+            or (
+                "profit_factor" in champion_metrics
+                and float(champion_metrics.get("profit_factor") or 0.0) < min_profit_factor
+            )
+            or float(champion_metrics.get("sim_pnl_pct", 0.0) or 0.0) <= 0.0
+        )
+        if champ_is_degenerate:
             return True
         champ_prec = float(champion_metrics.get("precision_buy", 0.0))
         champ_pnl = float(champion_metrics["sim_pnl_pct"])

@@ -739,19 +739,30 @@ def modify_mt5_position_sl_tp(
         digits_raw = getattr(sym_info, "digits", None) if sym_info is not None else None
         digits = int(digits_raw) if digits_raw is not None else 5
 
+        cur_sl = round(float(getattr(pos, "sl", 0.0) or 0.0), digits)
+        cur_tp = round(float(getattr(pos, "tp", 0.0) or 0.0), digits)
         new_sl = (
             round(float(sl_price), digits)
             if (sl_price is not None and math.isfinite(float(sl_price)) and float(sl_price) > 0)
-            else float(getattr(pos, "sl", 0.0) or 0.0)
+            else cur_sl
         )
         new_tp = (
             round(float(tp_price), digits)
             if (tp_price is not None and math.isfinite(float(tp_price)) and float(tp_price) > 0)
-            else float(getattr(pos, "tp", 0.0) or 0.0)
+            else cur_tp
         )
         # Valida direção e trade_stops_level da corretora para SL e TP
         stops_level = int(getattr(sym_info, "trade_stops_level", 0) or 0) if sym_info is not None else 0
         point = float(getattr(sym_info, "point", 0.0) or 0.0) if sym_info is not None else 0.0
+        tol = (point * 0.5) if point > 0 else 1e-9
+        if abs(new_sl - cur_sl) <= tol and abs(new_tp - cur_tp) <= tol:
+            return {
+                "success": True,
+                "no_changes": True,
+                "ticket": int(ticket),
+                "sl_price": new_sl,
+                "tp_price": new_tp,
+            }
         min_dist = (stops_level * point) if (stops_level > 0 and point > 0) else 0.0
         tick = mt5.symbol_info_tick(mt5_sym)
         if tick is not None:
@@ -790,7 +801,25 @@ def modify_mt5_position_sl_tp(
         }
         result = mt5.order_send(request)
         done_code = getattr(mt5, "TRADE_RETCODE_DONE", 10009)
-        if result is None or getattr(result, "retcode", -1) != done_code:
-            code = getattr(result, "retcode", -1) if result is not None else -1
+        no_changes_code = getattr(mt5, "TRADE_RETCODE_NO_CHANGES", 10025)
+        market_closed_code = getattr(mt5, "TRADE_RETCODE_MARKET_CLOSED", 10018)
+        code = getattr(result, "retcode", -1) if result is not None else -1
+        if code == no_changes_code:
+            return {
+                "success": True,
+                "no_changes": True,
+                "retcode": code,
+                "ticket": int(ticket),
+                "sl_price": new_sl,
+                "tp_price": new_tp,
+            }
+        if code == market_closed_code:
+            return {
+                "success": False,
+                "market_closed": True,
+                "retcode": code,
+                "message": f"Mercado fechado ao atualizar SL/TP da posição #{ticket} (retcode={code}).",
+            }
+        if result is None or code != done_code:
             return {"success": False, "retcode": code, "message": f"Falha ao atualizar SL/TP da posição #{ticket} (retcode={code})."}
         return {"success": True, "ticket": int(ticket), "sl_price": new_sl, "tp_price": new_tp}

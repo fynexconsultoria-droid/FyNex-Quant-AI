@@ -223,7 +223,8 @@ def train_and_select_best_model(
     fee_pct, slippage_pct = _resolve_transaction_costs(symbol)
     cost_buf = 2.0 * (fee_pct + slippage_pct)
     clean_df = prepare_training_history(df.copy(), timeframe, allow_weekend_gaps=is_fx)
-    if len(clean_df) < 120 and len(df) >= 120:
+    min_contiguous = max(120, min(600, int(len(df) * 0.5)))
+    if len(clean_df) < min_contiguous and len(df) >= 120:
         clean_df = prepare_training_history(df.copy(), timeframe, allow_weekend_gaps=True)
     if len(clean_df) < 120:
         raise InsufficientLabelsError(
