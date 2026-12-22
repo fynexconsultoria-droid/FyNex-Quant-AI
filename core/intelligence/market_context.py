@@ -60,9 +60,9 @@ def _classify_valuation_state(ret_24h_pct: float, ret_7d_pct: float, range_pos_3
 
 
 class MarketContextStore(SQLiteStoreBase):
-    """Armazena e consulta valorização/desvalorização e reações de abertura/fechamento."""
+    """Armazena e consulta valorização/desvalorização, níveis-chave (PDH/PDL/PWH/PWL) e reações de abertura/fechamento."""
 
-    _schema_name = "market_context_v1"
+    _schema_name = "market_context_v2"
     _configure_pragmas = True
 
     def __init__(self, db_path: str = DEFAULT_DB_PATH):
@@ -128,6 +128,31 @@ class MarketContextStore(SQLiteStoreBase):
                 """
                 CREATE INDEX IF NOT EXISTS idx_socr_sym_date
                 ON session_open_close_reactions(symbol, session_date DESC)
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS key_price_levels (
+                    symbol TEXT NOT NULL,
+                    timeframe TEXT NOT NULL,
+                    as_of_ts INTEGER NOT NULL,
+                    last_price REAL NOT NULL,
+                    pdh REAL NOT NULL DEFAULT 0.0,
+                    pdl REAL NOT NULL DEFAULT 0.0,
+                    pwh REAL NOT NULL DEFAULT 0.0,
+                    pwl REAL NOT NULL DEFAULT 0.0,
+                    support_30d REAL NOT NULL DEFAULT 0.0,
+                    resistance_30d REAL NOT NULL DEFAULT 0.0,
+                    dist_pdh_pct REAL NOT NULL DEFAULT 0.0,
+                    dist_pdl_pct REAL NOT NULL DEFAULT 0.0,
+                    dist_pwh_pct REAL NOT NULL DEFAULT 0.0,
+                    dist_pwl_pct REAL NOT NULL DEFAULT 0.0,
+                    dist_resistance_pct REAL NOT NULL DEFAULT 0.0,
+                    dist_support_pct REAL NOT NULL DEFAULT 0.0,
+                    level_zone TEXT NOT NULL DEFAULT 'MID_RANGE',
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (symbol, timeframe)
+                )
                 """
             )
 
@@ -274,7 +299,79 @@ class MarketContextStore(SQLiteStoreBase):
             )
             prev_sess_close = s_close
 
+        # Calcula níveis-chave de preço: PDH/PDL (dia anterior), PWH/PWL (semana anterior) e Suporte/Resistência 30d
+        all_dates = list(dict.fromkeys(work["_date"].tolist()))
+        prev_day_df = work[work["_date"] == all_dates[-2]] if len(all_dates) >= 2 else work[work["_date"] == all_dates[-1]]
+        pdh = float(prev_day_df["high"].max()) if not prev_day_df.empty else high_30
+        pdl = float(prev_day_df["low"].min()) if not prev_day_df.empty else low_30
+
+        work["_week"] = work["timestamp"].dt.strftime("%G-W%V")
+        all_weeks = list(dict.fromkeys(work["_week"].tolist()))
+        prev_week_df = work[work["_week"] == all_weeks[-2]] if len(all_weeks) >= 2 else work.tail(min(len(work), b_7d))
+        pwh = float(prev_week_df["high"].max()) if not prev_week_df.empty else high_30
+        pwl = float(prev_week_df["low"].min()) if not prev_week_df.empty else low_30
+
+        recent_highs = highs[-win_30:]
+        recent_lows = lows[-win_30:]
+        resistance_30d = float(np.nanpercentile(recent_highs, 95)) if len(recent_highs) >= 5 else high_30
+        support_30d = float(np.nanpercentile(recent_lows, 5)) if len(recent_lows) >= 5 else low_30
+
+        dist_pdh_pct = ((pdh - last_price) / last_price) * 100.0
+        dist_pdl_pct = ((last_price - pdl) / last_price) * 100.0
+        dist_pwh_pct = ((pwh - last_price) / last_price) * 100.0
+        dist_pwl_pct = ((last_price - pwl) / last_price) * 100.0
+        dist_res_pct = ((resistance_30d - last_price) / last_price) * 100.0
+        dist_sup_pct = ((last_price - support_30d) / last_price) * 100.0
+
+        if (0.0 <= dist_res_pct <= 0.50) or (0.0 <= dist_pdh_pct <= 0.35):
+            level_zone = "NEAR_RESISTANCE"
+        elif (0.0 <= dist_sup_pct <= 0.50) or (0.0 <= dist_pdl_pct <= 0.35):
+            level_zone = "NEAR_SUPPORT"
+        elif last_price > pdh and dist_res_pct > 0.50:
+            level_zone = "BREAKOUT_ABOVE_PDH"
+        elif last_price < pdl and dist_sup_pct > 0.50:
+            level_zone = "BREAKDOWN_BELOW_PDL"
+        else:
+            level_zone = "MID_RANGE"
+
         with self._connect(write_immediate=True) as conn:
+            conn.execute(
+                """
+                INSERT INTO key_price_levels (
+                    symbol, timeframe, as_of_ts, last_price,
+                    pdh, pdl, pwh, pwl, support_30d, resistance_30d,
+                    dist_pdh_pct, dist_pdl_pct, dist_pwh_pct, dist_pwl_pct,
+                    dist_resistance_pct, dist_support_pct, level_zone, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(symbol, timeframe) DO UPDATE SET
+                    as_of_ts = excluded.as_of_ts,
+                    last_price = excluded.last_price,
+                    pdh = excluded.pdh,
+                    pdl = excluded.pdl,
+                    pwh = excluded.pwh,
+                    pwl = excluded.pwl,
+                    support_30d = excluded.support_30d,
+                    resistance_30d = excluded.resistance_30d,
+                    dist_pdh_pct = excluded.dist_pdh_pct,
+                    dist_pdl_pct = excluded.dist_pdl_pct,
+                    dist_pwh_pct = excluded.dist_pwh_pct,
+                    dist_pwl_pct = excluded.dist_pwl_pct,
+                    dist_resistance_pct = excluded.dist_resistance_pct,
+                    dist_support_pct = excluded.dist_support_pct,
+                    level_zone = excluded.level_zone,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    sym, timeframe, as_of_ts, round(last_price, 6),
+                    round(pdh, 6), round(pdl, 6), round(pwh, 6), round(pwl, 6),
+                    round(support_30d, 6), round(resistance_30d, 6),
+                    round(dist_pdh_pct, 3), round(dist_pdl_pct, 3),
+                    round(dist_pwh_pct, 3), round(dist_pwl_pct, 3),
+                    round(dist_res_pct, 3), round(dist_sup_pct, 3),
+                    level_zone, now_str,
+                ),
+            )
             conn.execute(
                 """
                 INSERT INTO asset_valuation_snapshots (
@@ -359,6 +456,9 @@ class MarketContextStore(SQLiteStoreBase):
             "delta_7d": d7,
             "ret_7d_pct": r7,
             "valuation_state": val_state,
+            "level_zone": level_zone,
+            "pdh": round(pdh, 6),
+            "pdl": round(pdl, 6),
             "sessions_recorded": len(session_rows),
         }
 
@@ -381,6 +481,20 @@ class MarketContextStore(SQLiteStoreBase):
                         "UPDATE asset_valuation_snapshots SET relative_strength_rank = ? WHERE symbol = ? AND timeframe = ?",
                         (rank, sym, timeframe),
                     )
+
+    def get_key_levels(self, symbol: str, timeframe: str = "4h") -> Optional[Dict[str, Any]]:
+        sym = symbol.strip().upper()
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM key_price_levels WHERE symbol = ? AND timeframe = ?",
+                (sym, timeframe),
+            ).fetchone()
+            if row is None:
+                row = conn.execute(
+                    "SELECT * FROM key_price_levels WHERE symbol = ? ORDER BY as_of_ts DESC LIMIT 1",
+                    (sym,),
+                ).fetchone()
+            return dict(row) if row else None
 
     def get_valuation(self, symbol: str, timeframe: str = "4h") -> Optional[Dict[str, Any]]:
         sym = symbol.strip().upper()
@@ -549,16 +663,49 @@ class MarketContextStore(SQLiteStoreBase):
             size_mult = 0.90
             score_delta = -3.5
 
+        levels = self.get_key_levels(symbol, timeframe=timeframe)
+        level_zone = str((levels or {}).get("level_zone") or "MID_RANGE")
+        if levels:
+            dist_res = float(levels.get("dist_resistance_pct") or 99.0)
+            dist_sup = float(levels.get("dist_support_pct") or 99.0)
+            dist_pdh = float(levels.get("dist_pdh_pct") or 99.0)
+            dist_pdl = float(levels.get("dist_pdl_pct") or 99.0)
+            if side_u == "BUY":
+                if level_zone == "NEAR_RESISTANCE" or (0.0 <= dist_res <= 0.45) or (0.0 <= dist_pdh <= 0.30):
+                    conf_adj += 0.03
+                    size_mult *= 0.85
+                    score_delta -= 6.0
+                    notes.append(f"Próximo à resistência/PDH (+{min(dist_res, dist_pdh):.2f}%)")
+                elif level_zone in ("NEAR_SUPPORT", "BREAKOUT_ABOVE_PDH"):
+                    conf_adj -= 0.015
+                    score_delta += 4.0
+                    notes.append("Suporte/Rompimento PDH favorável")
+            else:
+                if level_zone == "NEAR_SUPPORT" or (0.0 <= dist_sup <= 0.45) or (0.0 <= dist_pdl <= 0.30):
+                    conf_adj += 0.03
+                    size_mult *= 0.85
+                    score_delta -= 6.0
+                    notes.append(f"Próximo ao suporte/PDL (-{min(dist_sup, dist_pdl):.2f}%)")
+                elif level_zone in ("NEAR_RESISTANCE", "BREAKDOWN_BELOW_PDL"):
+                    conf_adj -= 0.015
+                    score_delta += 4.0
+                    notes.append("Resistência/Rompimento PDL favorável")
+
+        conf_adj = float(np.clip(conf_adj, -0.04, 0.08))
+        size_mult = float(np.clip(size_mult, 0.65, 1.15))
+
         return {
             "expected_open": open_eval["expected_open"],
             "open_bias_score": open_eval["open_bias_score"],
             "open_up_prob": open_eval["open_up_prob"],
             "gap_continuation_rate": open_eval["gap_continuation_rate"],
+            "level_zone": level_zone,
+            "key_levels": levels,
             "confidence_adj": round(conf_adj, 4),
             "size_multiplier": round(size_mult, 3),
             "score_delta": round(score_delta, 2),
             "valuation_state": (open_eval.get("valuation") or {}).get("valuation_state", "NEUTRAL"),
-            "notes": notes,
+            "notes": notes[:4],
         }
 
 

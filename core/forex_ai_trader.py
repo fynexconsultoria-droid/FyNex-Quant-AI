@@ -587,6 +587,34 @@ class ForexAITrader(ScannerTraderMixin):
         except Exception as exp_err:
             logger.debug(f"[FOREX IA MEMÓRIA] Ajuste adaptativo ignorado: {exp_err}")
 
+        # Aplica Valorização/Desvalorização + Níveis-Chave (PDH/PDL/PWH/PWL) + Viés de Abertura (4h+)
+        try:
+            from core.intelligence.market_context import MarketContextStore
+
+            _mc_store = MarketContextStore(self.db_path)
+            for opp in opportunities:
+                if opp.get("side") not in ("BUY", "SELL"):
+                    continue
+                mc_ctx = _mc_store.evaluate_entry_context(
+                    symbol=opp["symbol"],
+                    side=opp["side"],
+                    timeframe="4h",
+                    macro_snapshot=macro_snapshot,
+                )
+                mc_delta = float(mc_ctx.get("score_delta") or 0.0)
+                if abs(mc_delta) >= 0.1:
+                    opp["score"] = round(max(0.0, min(100.0, float(opp.get("score", 0.0)) + mc_delta)), 1)
+                    if "potential_score" in opp:
+                        opp["potential_score"] = round(
+                            max(0.0, min(115.0, float(opp.get("potential_score", opp["score"])) + mc_delta)), 1
+                        )
+                opp["expected_open"] = mc_ctx.get("expected_open")
+                opp["level_zone"] = mc_ctx.get("level_zone")
+                if mc_ctx.get("notes"):
+                    opp["reason"] = f"{opp.get('reason', '')} | 📈 {'; '.join(mc_ctx['notes'][:2])}".strip(" |")
+        except Exception as mc_err:
+            logger.debug(f"[FOREX IA CONTEXTO] Ajuste de níveis/abertura ignorado: {mc_err}")
+
         opportunities.sort(
             key=lambda x: (x.get("potential_score", x.get("score", 0.0)), x.get("score", 0.0)),
             reverse=True,

@@ -68,3 +68,41 @@ def test_valuation_and_bullish_bearish_open_prediction(tmp_path):
     assert ctx_aligned["size_multiplier"] > 1.0
     assert ctx_against["confidence_adj"] > 0
     assert ctx_against["size_multiplier"] < 1.0
+
+    # Key price levels (PDH/PDL, PWH/PWL, Suporte/Resistência 30d) gravados corretamente
+    lvl = store.get_key_levels("NVDA/USD", "4h")
+    assert lvl is not None
+    assert lvl["pdh"] > lvl["pdl"] > 0
+    assert lvl["pwh"] > lvl["pwl"] > 0
+    assert lvl["resistance_30d"] >= lvl["support_30d"] > 0
+    assert lvl["level_zone"] in (
+        "NEAR_RESISTANCE",
+        "NEAR_SUPPORT",
+        "BREAKOUT_ABOVE_PDH",
+        "BREAKDOWN_BELOW_PDL",
+        "MID_RANGE",
+    )
+
+
+def test_key_price_levels_penalizes_buy_near_resistance(tmp_path):
+    """Comprar colado na resistência/PDH deve receber penalidade de score e confiança."""
+    db_path = str(tmp_path / "mc_levels.db")
+    store = MarketContextStore(db_path=db_path)
+
+    # Série lateral entre 95 e 100, terminando estável em 99.90 (colado na resistência 100.0)
+    rows = []
+    start = pd.Timestamp("2026-11-01 00:00:00", tz="UTC")
+    for d in range(10):
+        for h in (0, 4, 8, 12, 16, 20):
+            ts = start + pd.Timedelta(days=d, hours=h)
+            c = 99.90 if d >= 8 else (98.0 if h % 8 == 0 else 96.5)
+            rows.append({"timestamp": ts, "open": c, "high": 100.0, "low": 95.0, "close": c, "volume": 500.0})
+    store.refresh_symbol_from_candles("XAU/USD", pd.DataFrame(rows), timeframe="4h")
+
+    lvl = store.get_key_levels("XAU/USD", "4h")
+    assert lvl is not None and lvl["level_zone"] == "NEAR_RESISTANCE"
+
+    ctx_buy = store.evaluate_entry_context(symbol="XAU/USD", side="BUY", timeframe="4h")
+    assert ctx_buy["level_zone"] == "NEAR_RESISTANCE"
+    assert ctx_buy["score_delta"] < 0
+    assert any("resistência" in n.lower() for n in ctx_buy["notes"])
