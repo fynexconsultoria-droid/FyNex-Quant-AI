@@ -215,29 +215,36 @@ def train_cross_asset_ranker(
 
     saved_path = None
     if save_winner and best_model is not None and best_entry is not None:
-        old_meta = storage.load_metadata(canonical_symbol, timeframe)
-        if old_meta and old_meta.get("feature_cols") != feature_cols:
-            storage.archive_incompatible_models(canonical_symbol, timeframe)
-            next_ver = storage.next_version(canonical_symbol, timeframe)
-        saved_path = storage.save_model(
-            best_model,
-            next_ver,
-            best_entry["precision_buy"],
-            feature_cols,
-            canonical_symbol,
-            timeframe,
-            extra_meta={
-                "validation": getattr(best_model, "validation_metrics_", best_entry),
-                "cross_asset_class": cls_u,
-                "cross_asset_symbols": used_symbols,
-            },
-        )
-        logger.info(
-            f"🏆 [CROSS-ASSET RANKER] {canonical_symbol} [{timeframe}] v{next_ver} "
-            f"({best_entry['model_type'].upper()}) salvo com {len(dataset)} amostras "
-            f"de {len(used_symbols)} ativos | PF={best_entry['profit_factor']:.2f} | "
-            f"AUC={best_entry['roc_auc']:.3f} | PnL={best_entry['sim_pnl_pct']:+.2f}%"
-        )
+        best_auc = float(best_entry.get("roc_auc", 0.5) or 0.0)
+        if best_auc < 0.51:
+            logger.warning(
+                f"⚠️ [CROSS-ASSET RANKER] {canonical_symbol} [{timeframe}] rejeitado por ROC-AUC baixo "
+                f"({best_auc:.4f} < 0.5100) — modelo não salvo como 'latest'."
+            )
+        else:
+            old_meta = storage.load_metadata(canonical_symbol, timeframe)
+            if old_meta and old_meta.get("feature_cols") != feature_cols:
+                storage.archive_incompatible_models(canonical_symbol, timeframe)
+                next_ver = storage.next_version(canonical_symbol, timeframe)
+            saved_path = storage.save_model(
+                best_model,
+                next_ver,
+                best_entry["precision_buy"],
+                feature_cols,
+                canonical_symbol,
+                timeframe,
+                extra_meta={
+                    "validation": getattr(best_model, "validation_metrics_", best_entry),
+                    "cross_asset_class": cls_u,
+                    "cross_asset_symbols": used_symbols,
+                },
+            )
+            logger.info(
+                f"🏆 [CROSS-ASSET RANKER] {canonical_symbol} [{timeframe}] v{next_ver} "
+                f"({best_entry['model_type'].upper()}) salvo com {len(dataset)} amostras "
+                f"de {len(used_symbols)} ativos | PF={best_entry['profit_factor']:.2f} | "
+                f"AUC={best_entry['roc_auc']:.3f} | PnL={best_entry['sim_pnl_pct']:+.2f}%"
+            )
 
     return {
         "symbol": canonical_symbol,

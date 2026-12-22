@@ -355,7 +355,20 @@ def ensure_dashboard(
 
     log.info("Dashboard offline em http://%s:%d — iniciando Uvicorn...", host, port)
     os.makedirs(LOGS_DIR, exist_ok=True)
-    dash_log = open(os.path.join(LOGS_DIR, "dashboard.log"), "a", encoding="utf-8")
+    dash_log_path = os.path.join(LOGS_DIR, "dashboard.log")
+    # Rotaciona dashboard.log se ultrapassar 5 MB (mantém até 3 backups)
+    try:
+        if os.path.exists(dash_log_path) and os.path.getsize(dash_log_path) > 5 * 1024 * 1024:
+            for idx in (3, 2, 1):
+                src = dash_log_path if idx == 1 else f"{dash_log_path}.{idx - 1}"
+                dst = f"{dash_log_path}.{idx}"
+                if os.path.exists(src):
+                    if os.path.exists(dst):
+                        os.remove(dst)
+                    os.replace(src, dst)
+    except OSError:
+        pass
+    dash_log = open(dash_log_path, "a", encoding="utf-8")
     try:
         subprocess.Popen(
             [pyw_exe, "-m", "uvicorn", "dashboard.server:app", "--host", host, "--port", str(port)],

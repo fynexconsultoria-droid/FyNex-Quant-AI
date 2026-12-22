@@ -831,6 +831,10 @@ class ForexAITrader(ScannerTraderMixin):
                         if bool(exec_quote.get("stale", False)):
                             logger.warning(f"💱 [FOREX IA] Cotação stale para {sym} — entrada abortada por segurança.")
                             continue
+                        tradable_ok, tradable_reason = self._is_mt5_symbol_tradable_now(sym)
+                        if not tradable_ok:
+                            logger.info(f"💱 [FOREX IA] {tradable_reason} — aguardando sessão ativa.")
+                            continue
                         try:
                             pos = self.store.open_position(
                                 symbol=sym,

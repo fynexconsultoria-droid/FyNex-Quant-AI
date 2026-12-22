@@ -14,6 +14,7 @@ Módulos internos:
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import sqlite3
@@ -101,8 +102,26 @@ LOG_PATH = DEFAULT_LOG_PATH
 LEGACY_LOG_PATH = os.path.join(BASE_DIR, "trading_bot.log")
 
 
+class _HealthzAccessFilter(logging.Filter):
+    """Suprime linhas repetitivas de `GET /healthz` no access log do Uvicorn."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg = record.getMessage()
+        except Exception:
+            return True
+        return '"GET /healthz ' not in msg and " /healthz " not in msg
+
+
+def _install_uvicorn_access_filter() -> None:
+    access_logger = logging.getLogger("uvicorn.access")
+    if not any(isinstance(f, _HealthzAccessFilter) for f in access_logger.filters):
+        access_logger.addFilter(_HealthzAccessFilter())
+
+
 @asynccontextmanager
 async def _dashboard_lifespan(_app: FastAPI):
+    _install_uvicorn_access_filter()
     start_auto_train_scheduler()
     start_telegram_monitor(db_path=DB_PATH, models_dir=MODELS_DIR)
     try:

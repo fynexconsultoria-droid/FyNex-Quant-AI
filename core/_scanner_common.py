@@ -40,6 +40,9 @@ class ScannerTraderMixin:
                 buy_sig = int(val.get("buy_signals", 0) or 0)
                 sim_pnl = float(val.get("sim_pnl_pct", 0.0) or 0.0)
                 pf = float(val.get("profit_factor", 0.0) or 0.0)
+                roc_auc = val.get("roc_auc")
+                if roc_auc is not None and float(roc_auc) < 0.51:
+                    return None, None
                 if buy_sig >= 10 and sim_pnl < -5.0 and pf < 0.90:
                     return None, None
             disk_ver = int(meta.get("version", 0) or 0)
@@ -83,6 +86,29 @@ class ScannerTraderMixin:
                         return True
             break
         return False
+
+    @staticmethod
+    def _is_mt5_symbol_tradable_now(symbol: str, max_tick_age_sec: float = 900.0) -> Tuple[bool, str]:
+        """Pré-checagem rápida de mercado aberto e frescor do tick MT5 antes de tentar abrir ordem."""
+        try:
+            import time as _time
+            from core import mt5 as mt5_broker
+
+            if not hasattr(mt5_broker, "fetch_mt5_ticker"):
+                return True, ""
+            tk = mt5_broker.fetch_mt5_ticker(symbol)
+            if not tk:
+                return True, ""
+            tick_time = float(tk.get("time") or tk.get("timestamp") or 0.0)
+            if tick_time > 1e12:
+                tick_time = tick_time / 1000.0
+            if tick_time > 0:
+                age = _time.time() - tick_time
+                if age > max_tick_age_sec:
+                    return False, f"Cotação obsoleta em {symbol} (idade {int(age)}s > {int(max_tick_age_sec)}s)"
+            return True, ""
+        except Exception:
+            return True, ""
 
     @staticmethod
     def _candles_to_df(candles: List[Dict[str, Any]], min_rows: int = 35) -> pd.DataFrame:

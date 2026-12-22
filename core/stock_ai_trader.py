@@ -829,6 +829,11 @@ class StockAITrader(ScannerTraderMixin):
                     logger.warning(f"🛡️ [AÇÕES IA FAIL-CLOSED] Entrada em {sym} bloqueada por falha ao validar risco/saldo: {mbm_err}")
                     continue
 
+                tradable_ok, tradable_reason = self._is_mt5_symbol_tradable_now(sym)
+                if not tradable_ok:
+                    logger.info(f"📈 [AÇÕES IA] {tradable_reason} — aguardando sessão ativa.")
+                    continue
+
                 try:
                     pos = self.store.open_position(
                         symbol=sym,
