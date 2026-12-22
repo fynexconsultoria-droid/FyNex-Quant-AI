@@ -157,6 +157,7 @@ def run_autopilot_tick(
                 sync_mt5_candles_incremental,
             )
             from core.intelligence.counterfactual import CounterfactualLearningStore
+            from core.intelligence.market_context import refresh_all_symbols_context
             from core.intelligence.microstructure import MicrostructureStore
 
             ms = MicrostructureStore(db_path=db_path)
@@ -167,6 +168,7 @@ def run_autopilot_tick(
             cf_res = CounterfactualLearningStore(db_path=db_path).evaluate_pending_counterfactuals(
                 feed_adaptive_memory=True
             )
+            mc_res = refresh_all_symbols_context(db_path=db_path, timeframe="4h")
             events.append({
                 "task": "microstructure_4h_sync",
                 "orderflow_synced": len(of_res),
@@ -175,6 +177,7 @@ def run_autopilot_tick(
                 "features_upserted": int(fs_res.get("features_upserted", 0)),
                 "labels_upserted": int(fs_res.get("labels_upserted", 0)),
                 "counterfactual_resolved": int(cf_res.get("resolved", 0)),
+                "market_context_updated": len(mc_res),
             })
         except Exception as exc:
             logger.debug(f"[AUTOPILOT] Falha no sync 4h de microestrutura: {exc}")

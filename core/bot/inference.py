@@ -285,6 +285,33 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
     except Exception:
         pass
 
+    # Valorização/Desvalorização (preço + %) e Reação de Abertura/Fechamento (viés de abertura em alta/baixa)
+    try:
+        from core.intelligence.market_context import MarketContextStore
+
+        mc_store = MarketContextStore(runner.db.db_path)
+        mc_store.refresh_symbol_from_candles(runner.symbol, full_history_df, timeframe=runner.timeframe)
+        mc_eval = mc_store.evaluate_entry_context(
+            symbol=runner.symbol,
+            side="BUY" if pred == 1 else "SELL",
+            timeframe=runner.timeframe,
+            macro_snapshot=runner.last_macro,
+        )
+        if mc_eval.get("confidence_adj") or mc_eval.get("notes"):
+            exp_edge["confidence_adj"] = float(exp_edge.get("confidence_adj") or 0.0) + float(mc_eval["confidence_adj"])
+            exp_edge["size_multiplier"] = round(
+                float(exp_edge.get("size_multiplier") or 1.0) * float(mc_eval["size_multiplier"]), 3
+            )
+            if mc_eval.get("notes"):
+                exp_edge["learned_reasons"] = list(exp_edge.get("learned_reasons") or []) + list(mc_eval["notes"][:2])
+            logger.info(
+                f"   📈 [VALORIZAÇÃO & ABERTURA | {runner.symbol}] {mc_eval['expected_open']} "
+                f"(Score {mc_eval['open_bias_score']:+.1f} | P(Alta) {mc_eval['open_up_prob']:.0%} | "
+                f"Estado: {mc_eval['valuation_state']}) • {'; '.join(mc_eval.get('notes') or [])}"
+            )
+    except Exception:
+        pass
+
     min_floor = 0.40 if runner.final_mode != "live" else 0.50
     effective_confidence = min(
         0.88,
