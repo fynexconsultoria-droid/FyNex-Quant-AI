@@ -777,6 +777,7 @@ def train_model(
         "holdout_accuracy": float(holdout_m["accuracy"]),
         "precision_buy": float(precision_buy),
         "holdout_precision_buy": float(holdout_m["precision_buy"]),
+        "holdout_buy_signals": int(holdout_m.get("buy_signals", 0)),
         "buy_signals": int(buy_signals),
         "brier_score": float(brier_score),
         "sim_pnl_pct": float(sim_pnl_pct),
