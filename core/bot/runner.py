@@ -132,6 +132,7 @@ class TradingBotRunner:
         self.live_approvals = LiveOrderApprovalStore(db_path=self.db_path)
         self.model_storage = ModelPersistence(models_dir=DEFAULT_MODELS_DIR)
         self._last_telegram_poll_ts = 0.0
+        self._last_desk_sync_ts = -120.0
         self._live_scan_in_progress = False
         self._stock_cycle_in_progress = False
         self.exchange: Any = None
@@ -487,6 +488,15 @@ class TradingBotRunner:
                     )
 
                     self._process_closed_candle(live_df.iloc[-2], current_price)
+                    now_m_sync = time.monotonic()
+                    if (now_m_sync - self._last_desk_sync_ts) >= 120.0:
+                        self._last_desk_sync_ts = now_m_sync
+                        desk_store = getattr(self.forex_trader, "store", None)
+                        if desk_store is not None:
+                            try:
+                                desk_store.get_account_snapshot(read_only=False)
+                            except Exception as desk_sync_err:
+                                logger.debug(f"⚠️ [MT5 DESK SYNC] Erro ao sincronizar posições MT5: {desk_sync_err}")
                     if self.account == "live" or self.final_mode == "live":
                         now_m = time.monotonic()
                         if (now_m - self._last_telegram_poll_ts) >= 20.0:

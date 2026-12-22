@@ -140,7 +140,25 @@ def send_alert(
     header_label = _LEVEL_LABELS.get(level_u, level_u)
     full_text = f"[FyNex IA • {header_label}]\n{message}"
 
-    tg_ok = send_telegram_raw(full_text, token, chat_id, timeout=timeout) if tg_ready else False
+    tg_ok = False
+    if tg_ready:
+        try:
+            from core.notifications.tg_format import render_alert
+
+            html_card = str(render_alert(level_u, header_label, message))
+            tg_ok = send_telegram_raw(
+                html_card,
+                token,
+                chat_id,
+                timeout=timeout,
+                parse_mode="HTML",
+                fallback_text=full_text,
+            )
+        except TypeError:
+            # Compatibilidade com mocks de teste que aceitam apenas `(full_text, token, chat_id, timeout=...)`
+            tg_ok = send_telegram_raw(full_text, token, chat_id, timeout=timeout)
+        except Exception:
+            tg_ok = send_telegram_raw(full_text, token, chat_id, timeout=timeout)
     if tg_ready and not tg_ok and level_u in _OUTBOX_PRIORITY_LEVELS:
         enqueue_telegram_outbox(full_text, level=level_u)
     wa_ok = False

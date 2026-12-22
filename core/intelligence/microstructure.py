@@ -38,16 +38,21 @@ GLOBAL_EXPANSION_SYMBOLS: Tuple[str, ...] = (
 SPREAD_TRACK_SYMBOLS: Tuple[str, ...] = (
     "BTC/USDT",
     "XAU/USD",
+    "XAG/USD",
+    "COPPER/USD",
     "US500/USD",
     "US100/USD",
     "OIL/USD",
     "EUR/USD",
     "GBP/USD",
     "USD/JPY",
+    "AUD/USD",
     "USD/BRL",
     "AAPL/USD",
     "NVDA/USD",
     "MSFT/USD",
+    "JPM/USD",
+    "KO/USD",
 )
 
 

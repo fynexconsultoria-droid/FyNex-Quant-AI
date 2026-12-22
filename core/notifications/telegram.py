@@ -366,6 +366,49 @@ def _retry_sleep(attempt: int, retry_after: Optional[float] = None) -> None:
     time.sleep(min(3.5, max(0.15, float(delay))))
 
 
+def _prepare_outgoing_text(text: Any, parse_mode: Optional[str]) -> Tuple[Optional[str], str]:
+    """
+    Resolve `(html_text, plain_text)` para envio.
+    - `parse_mode="auto"` (padrão): `HtmlMessage` vai como está; texto simples vira card HTML profissional.
+    - `parse_mode="HTML"`: texto já está em HTML.
+    - `parse_mode=None/"plain"`: envia texto simples.
+    """
+    from core.notifications.tg_format import HtmlMessage, html_to_plain, legacy_to_html
+
+    mode = str(parse_mode or "").strip().lower()
+    if mode in ("", "none", "plain", "text"):
+        raw = str(text or "")
+        return None, (raw if len(raw) <= 4000 else raw[:3997] + "...")
+    if isinstance(text, HtmlMessage) or mode == "html":
+        html_txt = str(text or "")
+        plain = html_to_plain(html_txt)
+    else:
+        plain = str(text or "")
+        try:
+            html_txt = str(legacy_to_html(plain))
+        except Exception:
+            html_txt = ""
+    if plain and len(plain) > 4000:
+        plain = plain[:3997] + "..."
+    if not html_txt or len(html_txt) > 4096:
+        return None, plain
+    return html_txt, plain
+
+
+def _is_parse_entities_error(http_code: Optional[int], description: str) -> bool:
+    d = str(description or "").lower()
+    return http_code == 400 and ("parse" in d or "entit" in d or "tag" in d or not d)
+
+
+def _read_http_error_description(exc: urllib.error.HTTPError) -> str:
+    try:
+        raw = exc.read(8192)
+        body = json.loads(raw.decode("utf-8", errors="ignore") or "{}")
+        return str(body.get("description") or "")
+    except Exception:
+        return ""
+
+
 def send_telegram_raw(
     full_text: str,
     token: str,
@@ -373,24 +416,40 @@ def send_telegram_raw(
     timeout: float = 5.0,
     *,
     max_retries: int = 3,
+    parse_mode: Optional[str] = None,
+    fallback_text: Optional[str] = None,
 ) -> bool:
-    """Envia mensagem texto simples via Telegram Bot API com retry automático (429/5xx/rede); nunca propaga exceções."""
+    """
+    Envia mensagem via Telegram Bot API com retry automático (429/5xx/rede); nunca propaga exceções.
+    Com `parse_mode="HTML"`, se o Telegram recusar a formatação, reenvia automaticamente `fallback_text` em texto simples.
+    """
     if not token or not chat_id:
         return False
     token_clean = str(token).strip()
     if not _TELEGRAM_URL_SAFE_TOKEN_RE.match(token_clean):
         return False
-    text = full_text if len(full_text) <= 4000 else (full_text[:3997] + "...")
+    use_html = bool(parse_mode) and str(parse_mode).upper() == "HTML" and len(full_text) <= 4096
+    if use_html:
+        text = full_text
+    else:
+        base_txt = fallback_text if (parse_mode and fallback_text) else full_text
+        text = base_txt if len(base_txt) <= 4000 else (base_txt[:3997] + "...")
     url = f"https://api.telegram.org/bot{token_clean}/sendMessage"
-    payload = json.dumps({
+    body_obj: Dict[str, Any] = {
         "chat_id": chat_id,
         "text": text,
         "disable_web_page_preview": True,
-    }).encode("utf-8")
+    }
+    if use_html:
+        body_obj["parse_mode"] = "HTML"
+    payload = json.dumps(body_obj).encode("utf-8")
+    html_fallback_used = False
 
     attempts = max(1, min(4, int(max_retries)))
     last_err = ""
-    for attempt in range(attempts):
+    attempt = -1
+    while attempt + 1 < attempts:
+        attempt += 1
         req = urllib.request.Request(
             url,
             data=payload,
@@ -420,6 +479,15 @@ def send_telegram_raw(
                     return True
         except urllib.error.HTTPError as e:
             last_err = scrub_secrets(f"HTTP {e.code}: {e.reason}", (token,))
+            if use_html and not html_fallback_used and _is_parse_entities_error(e.code, _read_http_error_description(e)):
+                html_fallback_used = True
+                plain_txt = fallback_text or full_text
+                body_obj.pop("parse_mode", None)
+                body_obj["text"] = plain_txt if len(plain_txt) <= 4000 else (plain_txt[:3997] + "...")
+                payload = json.dumps(body_obj).encode("utf-8")
+                if attempt + 1 >= attempts:
+                    attempts += 1
+                continue
             if e.code in (429, 500, 502, 503, 504) and attempt + 1 < attempts:
                 ra = None
                 try:
@@ -452,30 +520,42 @@ def send_telegram_message(
     *,
     reply_markup: Optional[Dict[str, Any]] = None,
     max_retries: int = 3,
+    parse_mode: Optional[str] = "auto",
+    disable_notification: bool = False,
 ) -> Dict[str, Any]:
-    """Envia mensagem via Telegram (com retry automático e suporte a teclado inline) retornando `{"sent": bool, "error": str | None}`."""
+    """
+    Envia mensagem via Telegram (retry automático, teclado inline e formatação profissional HTML).
+    Retorna `{"sent": bool, "error": str | None, "message_id": int | None}`.
+    Por padrão (`parse_mode="auto"`) textos simples são convertidos em cards HTML; se o Telegram
+    recusar a formatação, reenvia automaticamente em texto simples (nunca perde a mensagem).
+    """
     token, chat_id = load_telegram_credentials(env_path=env_path, prefer_environ=False)
     if not token or not chat_id:
         return {"sent": False, "error": "Telegram não configurado (defina TELEGRAM_BOT_TOKEN e TELEGRAM_CHAT_ID)."}
     if not TELEGRAM_TOKEN_RE.match(token) or not TELEGRAM_CHAT_ID_RE.match(chat_id):
         return {"sent": False, "error": "Configuração de Telegram inválida."}
 
-    safe_text = str(text or "")
-    if len(safe_text) > 4000:
-        safe_text = safe_text[:3997] + "..."
+    html_text, plain_text = _prepare_outgoing_text(text, parse_mode)
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     body_obj: Dict[str, Any] = {
         "chat_id": chat_id,
-        "text": safe_text,
+        "text": html_text or plain_text,
         "disable_web_page_preview": True,
     }
+    if html_text:
+        body_obj["parse_mode"] = "HTML"
+    if disable_notification:
+        body_obj["disable_notification"] = True
     if reply_markup:
         body_obj["reply_markup"] = reply_markup
     payload = json.dumps(body_obj).encode("utf-8")
+    html_fallback_used = False
 
     attempts = max(1, min(4, int(max_retries)))
-    for attempt in range(attempts):
+    attempt = -1
+    while attempt + 1 < attempts:
+        attempt += 1
         req = urllib.request.Request(
             url,
             data=payload,
@@ -489,9 +569,22 @@ def send_telegram_message(
                 ok = bool(body.get("ok"))
                 err = None if ok else scrub_secrets(body.get("description") or "Erro Telegram", (token,))
                 _record_tg_delivery(ok=ok, retries=attempt, error=err)
-                return {"sent": ok, "error": err}
+                msg_id = None
+                try:
+                    msg_id = int(((body.get("result") or {}).get("message_id")) or 0) or None
+                except Exception:
+                    msg_id = None
+                return {"sent": ok, "error": err, "message_id": msg_id}
         except urllib.error.HTTPError as e:
             err = scrub_secrets(f"HTTP {e.code}: {e.reason}", (token,))
+            if html_text and not html_fallback_used and _is_parse_entities_error(e.code, _read_http_error_description(e)):
+                # Formatação recusada -> reenvia o mesmo conteúdo em texto simples (sem perder a mensagem)
+                html_fallback_used = True
+                body_obj.pop("parse_mode", None)
+                body_obj["text"] = plain_text
+                payload = json.dumps(body_obj).encode("utf-8")
+                attempts += 1
+                continue
             if e.code in (429, 500, 502, 503, 504) and attempt + 1 < attempts:
                 ra = None
                 try:
@@ -512,6 +605,111 @@ def send_telegram_message(
             _record_tg_delivery(ok=False, retries=attempt, error=err)
             return {"sent": False, "error": err}
     return {"sent": False, "error": "Falha ao enviar mensagem ao Telegram"}
+
+
+def _telegram_api_call(
+    method: str,
+    payload_obj: Dict[str, Any],
+    *,
+    timeout: float = 8.0,
+    env_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Chamada genérica e segura à Bot API (`editMessageText`, `pinChatMessage`...). Nunca propaga exceções."""
+    token, chat_id = load_telegram_credentials(env_path=env_path, prefer_environ=False)
+    if not token or not chat_id or not TELEGRAM_TOKEN_RE.match(token) or not TELEGRAM_CHAT_ID_RE.match(chat_id):
+        return {"ok": False, "error": "Telegram não configurado.", "description": ""}
+    body_obj = {"chat_id": chat_id, **payload_obj}
+    req = urllib.request.Request(
+        f"https://api.telegram.org/bot{token}/{method}",
+        data=json.dumps(body_obj).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with _urlopen()(req, timeout=timeout) as resp:
+            body = json.loads(resp.read(65536).decode("utf-8", errors="ignore") or "{}")
+            return {
+                "ok": bool(body.get("ok")),
+                "error": None if body.get("ok") else scrub_secrets(body.get("description") or "Erro Telegram", (token,)),
+                "description": str(body.get("description") or ""),
+                "result": body.get("result"),
+            }
+    except urllib.error.HTTPError as e:
+        desc = _read_http_error_description(e)
+        return {
+            "ok": False,
+            "error": scrub_secrets(f"HTTP {e.code}: {desc or e.reason}", (token,)),
+            "description": desc,
+            "http_code": int(e.code),
+        }
+    except Exception as e:
+        return {"ok": False, "error": scrub_secrets(e, (token,)), "description": ""}
+
+
+def edit_telegram_message(
+    message_id: int,
+    text: Any,
+    *,
+    reply_markup: Optional[Dict[str, Any]] = None,
+    parse_mode: Optional[str] = "auto",
+    timeout: float = 8.0,
+    env_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Edita uma mensagem existente (navegação "tipo app" e Painel Ao Vivo).
+    Retorna `{"ok", "error", "not_modified", "not_found"}`.
+    """
+    try:
+        mid = int(message_id)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "message_id inválido", "not_modified": False, "not_found": True}
+    if mid <= 0:
+        return {"ok": False, "error": "message_id inválido", "not_modified": False, "not_found": True}
+    html_text, plain_text = _prepare_outgoing_text(text, parse_mode)
+    payload: Dict[str, Any] = {
+        "message_id": mid,
+        "text": html_text or plain_text,
+        "disable_web_page_preview": True,
+    }
+    if html_text:
+        payload["parse_mode"] = "HTML"
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    res = _telegram_api_call("editMessageText", payload, timeout=timeout, env_path=env_path)
+    desc = str(res.get("description") or "").lower()
+    if not res.get("ok") and html_text and _is_parse_entities_error(res.get("http_code"), desc) and "not modified" not in desc and "not found" not in desc:
+        payload.pop("parse_mode", None)
+        payload["text"] = plain_text
+        res = _telegram_api_call("editMessageText", payload, timeout=timeout, env_path=env_path)
+        desc = str(res.get("description") or "").lower()
+    not_modified = "not modified" in desc
+    return {
+        "ok": bool(res.get("ok")) or not_modified,
+        "error": None if (res.get("ok") or not_modified) else res.get("error"),
+        "not_modified": not_modified,
+        "not_found": ("not found" in desc) or ("can't be edited" in desc),
+    }
+
+
+def pin_telegram_message(
+    message_id: int,
+    *,
+    disable_notification: bool = True,
+    timeout: float = 6.0,
+    env_path: Optional[str] = None,
+) -> bool:
+    """Fixa uma mensagem no topo do chat (Painel Ao Vivo)."""
+    try:
+        mid = int(message_id)
+    except (TypeError, ValueError):
+        return False
+    res = _telegram_api_call(
+        "pinChatMessage",
+        {"message_id": mid, "disable_notification": bool(disable_notification)},
+        timeout=timeout,
+        env_path=env_path,
+    )
+    return bool(res.get("ok"))
 
 
 def set_telegram_bot_commands(

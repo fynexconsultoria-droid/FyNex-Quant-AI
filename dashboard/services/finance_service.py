@@ -78,6 +78,8 @@ def normalize_reason(raw_reason: Optional[str], pnl_usd: float) -> str:
         return "STOP_LOSS"
     if "MANUAL" in r:
         return "MANUAL"
+    if "MT5_SL_TP" in r or r == "SL_TP":
+        return "TAKE_PROFIT" if pnl_usd > 0 else ("STOP_LOSS" if pnl_usd < 0 else "BREAKEVEN")
     if "SIGNAL" in r or "AI" in r or "SELL" in r:
         return "SIGNAL"
     if not r:

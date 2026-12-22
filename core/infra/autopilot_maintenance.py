@@ -28,6 +28,7 @@ from core.database import TradingDatabase
 from core.infra.sqlite import maintain_sqlite_database
 from core.logging_setup import BASE_DIR, DEFAULT_DB_PATH, logger
 
+SPREAD_MAP_INTERVAL_SEC = 15 * 60.0        # 15 minutos (mapa de spread real Exness por horário)
 MICROSTRUCTURE_INTERVAL_SEC = 4 * 3600.0   # 4 horas
 MACRO_CALENDAR_INTERVAL_SEC = 24 * 3600.0  # 24 horas
 DB_BACKUP_INTERVAL_SEC = 24 * 3600.0       # 24 horas
@@ -133,17 +134,36 @@ def run_autopilot_tick(
     except Exception as exc:
         logger.debug(f"[AUTOPILOT] Aviso watchdog Algo Trading MT5: {exc}")
 
-    # 2. A cada 4 horas: Microestrutura (Funding, OI, L/S, Spreads reais Exness) + Contrafactual
+    # 1.5 A cada 15 minutos: Mapa de Spread & Liquidez real da Exness MT5 por horário
+    last_sp = _read_ts(db, "autopilot_last_spread_map_ts")
+    if (now - last_sp) >= SPREAD_MAP_INTERVAL_SEC:
+        _write_ts(db, "autopilot_last_spread_map_ts", now)
+        try:
+            from core.intelligence.microstructure import MicrostructureStore
+
+            sp_15m = MicrostructureStore(db_path=db_path).sync_live_mt5_spreads()
+            if sp_15m:
+                events.append({"task": "mt5_spread_map_15m", "spreads_captured": len(sp_15m)})
+        except Exception as exc:
+            logger.debug(f"[AUTOPILOT] Falha na coleta 15m de spreads MT5: {exc}")
+
+    # 2. A cada 4 horas: Microestrutura + Candles MT5 incrementais + Feature Store / Labels + Contrafactual
     last_ms = _read_ts(db, "autopilot_last_microstructure_ts")
     if (now - last_ms) >= MICROSTRUCTURE_INTERVAL_SEC:
         _write_ts(db, "autopilot_last_microstructure_ts", now)
         try:
+            from core.data.pipeline_upgrades import (
+                sync_feature_store_and_labels,
+                sync_mt5_candles_incremental,
+            )
             from core.intelligence.counterfactual import CounterfactualLearningStore
             from core.intelligence.microstructure import MicrostructureStore
 
             ms = MicrostructureStore(db_path=db_path)
             of_res = ms.sync_crypto_orderflow() if probe_network else {}
             sp_res = ms.sync_live_mt5_spreads()
+            mt5_c_res = sync_mt5_candles_incremental(db_path=db_path, target_candles=80) if probe_network else {"candles_saved": 0}
+            fs_res = sync_feature_store_and_labels(db_path=db_path, max_new_per_series=80)
             cf_res = CounterfactualLearningStore(db_path=db_path).evaluate_pending_counterfactuals(
                 feed_adaptive_memory=True
             )
@@ -151,6 +171,9 @@ def run_autopilot_tick(
                 "task": "microstructure_4h_sync",
                 "orderflow_synced": len(of_res),
                 "spreads_captured": len(sp_res),
+                "mt5_candles_saved": int(mt5_c_res.get("candles_saved", 0)),
+                "features_upserted": int(fs_res.get("features_upserted", 0)),
+                "labels_upserted": int(fs_res.get("labels_upserted", 0)),
                 "counterfactual_resolved": int(cf_res.get("resolved", 0)),
             })
         except Exception as exc:
@@ -194,6 +217,33 @@ def run_autopilot_tick(
             })
             if maint.get("integrity") != "ok":
                 _notify(f"🚨 ALERTA DE INTEGRIDADE DO BANCO SQLITE: {maint.get('integrity')}")
+            # Auditoria diária de qualidade de dados + backfill automático + retenção/nuvem
+            try:
+                from core.data.pipeline_upgrades import (
+                    audit_and_heal_data_quality,
+                    sync_cloud_backup_and_retention,
+                )
+
+                dq = audit_and_heal_data_quality(db_path=db_path, auto_heal=bool(probe_network))
+                events.append({
+                    "task": "data_quality_24h_audit",
+                    "healthy": dq.get("healthy"),
+                    "stale_count": len(dq.get("stale_series") or []),
+                    "healed_candles": int(dq.get("healed_candles", 0)),
+                })
+                if not dq.get("healthy") and not os.environ.get("PYTEST_CURRENT_TEST"):
+                    stale_txt = ", ".join(s["symbol"] for s in (dq.get("stale_series") or [])[:5]) or "nenhuma"
+                    anom_txt = ", ".join(a["symbol"] for a in (dq.get("anomalies") or [])[:5]) or "nenhuma"
+                    _notify(
+                        "🩺 AUDITORIA DE QUALIDADE DE DADOS (SQLite)\n"
+                        f"• Séries atrasadas: {stale_txt}\n"
+                        f"• Anomalias OHLCV: {anom_txt}\n"
+                        f"• Candles recuperados via MT5: {dq.get('healed_candles', 0)}"
+                    )
+                if not os.environ.get("PYTEST_CURRENT_TEST"):
+                    sync_cloud_backup_and_retention(db_path=db_path, backups_dir=bdir)
+            except Exception as dq_err:
+                logger.debug(f"[AUTOPILOT] Aviso na auditoria/nuvem 24h: {dq_err}")
         except Exception as exc:
             logger.warning(f"[AUTOPILOT] Falha no backup diário SQLite: {exc}")
 

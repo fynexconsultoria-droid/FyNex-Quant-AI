@@ -66,6 +66,10 @@ class XTBDeskStore(SQLiteStoreBase):
             ensure_column(conn, "xtb_positions", "status", "TEXT NOT NULL DEFAULT 'OPEN'")
             ensure_column(conn, "xtb_positions", "account", "TEXT NOT NULL DEFAULT 'demo'")
             ensure_column(conn, "xtb_positions", "status_updated_at", "TEXT DEFAULT ''")
+            ensure_column(conn, "xtb_positions", "entry_spread_pct", "REAL DEFAULT 0.0")
+            ensure_column(conn, "xtb_positions", "entry_slippage_pct", "REAL DEFAULT 0.0")
+            ensure_column(conn, "xtb_positions", "mfe_pct", "REAL DEFAULT 0.0")
+            ensure_column(conn, "xtb_positions", "mae_pct", "REAL DEFAULT 0.0")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS xtb_trades (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -85,6 +89,10 @@ class XTBDeskStore(SQLiteStoreBase):
                 );
             """)
             ensure_column(conn, "xtb_trades", "account", "TEXT NOT NULL DEFAULT 'demo'")
+            ensure_column(conn, "xtb_trades", "entry_spread_pct", "REAL DEFAULT 0.0")
+            ensure_column(conn, "xtb_trades", "entry_slippage_pct", "REAL DEFAULT 0.0")
+            ensure_column(conn, "xtb_trades", "mfe_pct", "REAL DEFAULT 0.0")
+            ensure_column(conn, "xtb_trades", "mae_pct", "REAL DEFAULT 0.0")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_xtb_positions_status_sym ON xtb_positions (status, symbol);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_xtb_positions_acc_status ON xtb_positions (account, status, symbol);")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_xtb_trades_closed_at ON xtb_trades (closed_at DESC);")
@@ -329,6 +337,15 @@ class XTBDeskStore(SQLiteStoreBase):
             entry_price = float(quote.get("price") or 0.0)
         if not _is_finite_pos(entry_price):
             raise ValueError(f"Cotação indisponível no momento para {sym}.")
+        signal_entry_price = entry_price
+        q_bid = float(quote.get("bid") or 0.0)
+        q_ask = float(quote.get("ask") or 0.0)
+        entry_spread_pct = (
+            round(max(0.0, (q_ask - q_bid) / ((q_ask + q_bid) * 0.5) * 100.0), 5)
+            if (_is_finite_pos(q_bid) and _is_finite_pos(q_ask) and q_ask >= q_bid)
+            else 0.0
+        )
+        entry_slippage_pct = 0.0
 
         if sl_price is not None:
             if not _is_finite_pos(sl_price):
@@ -526,6 +543,13 @@ class XTBDeskStore(SQLiteStoreBase):
                         mt5_ticket = int(raw_tid) if raw_tid.isdigit() else 0
                         if _is_finite_pos(mt5_res.get("price")):
                             entry_price = float(mt5_res["price"])
+                            if _is_finite_pos(signal_entry_price):
+                                slip_raw = (
+                                    (entry_price - signal_entry_price) / signal_entry_price * 100.0
+                                    if side_u == "BUY"
+                                    else (signal_entry_price - entry_price) / signal_entry_price * 100.0
+                                )
+                                entry_slippage_pct = round(slip_raw, 5)
                         if _is_finite_pos(mt5_res.get("lots")):
                             lots_f = float(mt5_res["lots"])
                         if _is_finite_pos(mt5_res.get("sl_price")):
@@ -554,10 +578,14 @@ class XTBDeskStore(SQLiteStoreBase):
                             """
                             UPDATE xtb_positions
                             SET lots = ?, contract_size = ?, entry_price = ?, margin_usd = ?, sl_price = ?, tp_price = ?,
-                                mt5_ticket = ?, status = 'OPEN', account = ?, status_updated_at = ?
+                                mt5_ticket = ?, status = 'OPEN', account = ?, status_updated_at = ?,
+                                entry_spread_pct = ?, entry_slippage_pct = ?
                             WHERE id = ?
                             """,
-                            (lots_f, contract_size, entry_price, margin_usd, sl_price, tp_price, mt5_ticket, acc_clean, upd_ts, pos_id),
+                            (
+                                lots_f, contract_size, entry_price, margin_usd, sl_price, tp_price,
+                                mt5_ticket, acc_clean, upd_ts, entry_spread_pct, entry_slippage_pct, pos_id,
+                            ),
                         )
                     break
                 except Exception as upd_err:
@@ -711,16 +739,29 @@ class XTBDeskStore(SQLiteStoreBase):
                 if del_cur.rowcount != 1:
                     raise ValueError(f"Posição #{position_id} já foi fechada por outra operação.")
                 pos_acc = "live" if str(pos.get("account") or "demo").strip().lower() == "live" else "demo"
+                entry_p = float(pos.get("entry_price") or 0.0)
+                final_move_pct = 0.0
+                if entry_p > 0 and _is_finite_pos(exit_price):
+                    final_move_pct = (
+                        (float(exit_price) - entry_p) / entry_p * 100.0
+                        if pos["side"] == "BUY"
+                        else (entry_p - float(exit_price)) / entry_p * 100.0
+                    )
+                final_mfe = round(max(float(pos.get("mfe_pct") or 0.0), max(0.0, final_move_pct)), 4)
+                final_mae = round(min(float(pos.get("mae_pct") or 0.0), min(0.0, final_move_pct)), 4)
+                final_spread = round(float(pos.get("entry_spread_pct") or 0.0), 5)
+                final_slip = round(float(pos.get("entry_slippage_pct") or 0.0), 5)
                 ins_cur = conn.execute(
                     """
                     INSERT INTO xtb_trades
-                        (symbol, category, side, lots, leverage, entry_price, exit_price, margin_usd, pnl_usd, pnl_pct, reason, opened_at, closed_at, account)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        (symbol, category, side, lots, leverage, entry_price, exit_price, margin_usd, pnl_usd, pnl_pct, reason, opened_at, closed_at, account, entry_spread_pct, entry_slippage_pct, mfe_pct, mae_pct)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         pos["symbol"], pos["category"], pos["side"], pos["lots"], pos["leverage"],
                         pos["entry_price"], exit_price, pos["margin_usd"], pnl_usd, pnl_pct,
                         reason, pos["opened_at"], closed_at, pos_acc,
+                        final_spread, final_slip, final_mfe, final_mae,
                     ),
                 )
                 trade_id = ins_cur.lastrowid
@@ -915,6 +956,30 @@ class XTBDeskStore(SQLiteStoreBase):
             mark = float((q.get("bid") if pos["side"] == "BUY" else q.get("ask")) or 0.0)
             if mark <= 0:
                 mark = float(q.get("price") or pos["entry_price"])
+
+            # Atualiza MFE (excursão máxima favorável) e MAE (excursão máxima adversa) enquanto aberta
+            if (not read_only) and _is_finite_pos(mark) and float(pos.get("entry_price") or 0.0) > 0:
+                _entry_p = float(pos["entry_price"])
+                _mv_pct = (
+                    (mark - _entry_p) / _entry_p * 100.0
+                    if pos["side"] == "BUY"
+                    else (_entry_p - mark) / _entry_p * 100.0
+                )
+                _prev_mfe = float(pos.get("mfe_pct") or 0.0)
+                _prev_mae = float(pos.get("mae_pct") or 0.0)
+                _new_mfe = round(max(_prev_mfe, max(0.0, _mv_pct)), 4)
+                _new_mae = round(min(_prev_mae, min(0.0, _mv_pct)), 4)
+                if (_new_mfe - _prev_mfe) >= 0.01 or (_prev_mae - _new_mae) >= 0.01:
+                    try:
+                        with self._connect(write_immediate=True) as conn:
+                            conn.execute(
+                                "UPDATE xtb_positions SET mfe_pct = ?, mae_pct = ? WHERE id = ?",
+                                (_new_mfe, _new_mae, pos["id"]),
+                            )
+                        pos["mfe_pct"] = _new_mfe
+                        pos["mae_pct"] = _new_mae
+                    except Exception:
+                        pass
 
             sl = pos.get("sl_price")
             tp = pos.get("tp_price")

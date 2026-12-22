@@ -38,6 +38,7 @@ from core.notifications.telegram import (
 logger = logging.getLogger("QuantTradingBot")
 
 TELEGRAM_BOT_COMMANDS: List[Dict[str, str]] = [
+    {"command": "aovivo", "description": "Painel ao vivo (IA, Servidor, MT5 e Operacoes em tempo real)"},
     {"command": "menu", "description": "Menu principal interativo da FyNex IA"},
     {"command": "controle", "description": "Controle remoto total (ligar/parar robo, Kill-Switch, treinar)"},
     {"command": "v5", "description": "IA v5: Rede Neural ONNX, LightGBM Global, Shadow e Drift"},
@@ -59,6 +60,10 @@ TELEGRAM_BOT_COMMANDS: List[Dict[str, str]] = [
 MENU_INLINE_KEYBOARD: Dict[str, Any] = {
     "inline_keyboard": [
         [
+            {"text": "📡 Painel Ao Vivo", "callback_data": "cmd:aovivo"},
+            {"text": "🌐 Conexões (8)", "callback_data": "cmd:servidor"},
+        ],
+        [
             {"text": "🧠 IA v5 & Shadow", "callback_data": "cmd:v5"},
             {"text": "🎛️ Controle Total", "callback_data": "cmd:controle"},
         ],
@@ -76,10 +81,9 @@ MENU_INLINE_KEYBOARD: Dict[str, Any] = {
         ],
         [
             {"text": "🎯 Metas & XP", "callback_data": "cmd:metas"},
-            {"text": "🌐 Conexões (8)", "callback_data": "cmd:servidor"},
+            {"text": "🔧 Reconectar", "callback_data": "cmd:reconectar"},
         ],
         [
-            {"text": "🔧 Reconectar", "callback_data": "cmd:reconectar"},
             {"text": "📊 Resumo Hoje", "callback_data": "cmd:resumo"},
         ],
     ]
@@ -242,6 +246,8 @@ def build_menu_message() -> str:
     return (
         "🤖 FyNex Quant AI v5 — Central Interativa & Controle Total (Swing 4h–2d)\n"
         "━━━━━━━━━━━━━━━━━━━━━━\n"
+        "📡 Tempo Real:\n"
+        "• /aovivo — Painel ao vivo (IA, Servidor, CPU/RAM, Energia, MT5 e Operações)\n\n"
         "📊 Consultas & Inteligência:\n"
         "• /v5 — Rede Neural ONNX, LightGBM Global, Placar Shadow e Drift\n"
         "• /status — Saúde da IA, robôs 4h/1d e modelos ativos\n"
@@ -754,6 +760,44 @@ def dispatch_telegram_report(
     if remote_res is not None:
         return remote_res
 
+    if k in ("aovivo", "ao_vivo", "live_panel", "tempo_real", "painel_vivo"):
+        from core.notifications.telegram_live_panel import (
+            LIVE_PANEL_KEYBOARD,
+            build_live_telemetry_panel,
+        )
+
+        return (
+            build_live_telemetry_panel(
+                db_path=db_path,
+                models_dir=models_dir,
+                probe_network=probe_network,
+            ),
+            LIVE_PANEL_KEYBOARD,
+        )
+    if k in ("aovivo_novo", "fixar_painel"):
+        from core.notifications.telegram_live_panel import (
+            LIVE_PANEL_KEYBOARD,
+            publish_or_refresh_live_panel,
+        )
+
+        pub = publish_or_refresh_live_panel(
+            db_path=db_path,
+            models_dir=models_dir,
+            probe_network=probe_network,
+            force_new=True,
+            pin_new=True,
+        )
+        if pub.get("ok"):
+            return (
+                "📌 PAINEL AO VIVO FIXADO NO TOPO\n"
+                "Um novo painel de telemetria em tempo real foi publicado e fixado neste chat.\n"
+                "Ele será atualizado automaticamente a cada 60 segundos sem poluir o histórico.",
+                LIVE_PANEL_KEYBOARD,
+            )
+        return (
+            f"⚠️ Não foi possível publicar o Painel Ao Vivo agora: {pub.get('error') or 'erro desconhecido'}",
+            MENU_INLINE_KEYBOARD,
+        )
     if k in ("start", "ajuda", "help", "menu"):
         return build_menu_message(), MENU_INLINE_KEYBOARD
     if k in ("status", "ia", "bot", "robo"):
@@ -1161,8 +1205,8 @@ def get_telegram_monitor_status(db_path: str = DEFAULT_DB_PATH) -> Dict[str, Any
     }
 
 
-def _telegram_monitor_loop(db_path: str, models_dir: str, poll_sec: float = 8.0, health_sec: float = 60.0) -> None:
-    logger.info("Central Interativa & Monitor Telegram iniciados (polling 8s | saúde API/Site 60s).")
+def _telegram_monitor_loop(db_path: str, models_dir: str, poll_sec: float = 1.5, health_sec: float = 60.0) -> None:
+    logger.info("Central Interativa & Monitor Telegram iniciados (polling 1.5s | saúde API/Site 60s).")
     last_health = 0.0
     # Notifica startup com pequeno atraso para o Uvicorn já estar aceitando /healthz
     if not _MONITOR_STOP_EVENT.wait(3.0):
@@ -1185,6 +1229,29 @@ def _telegram_monitor_loop(db_path: str, models_dir: str, poll_sec: float = 8.0,
             if (now_m - last_health) >= health_sec:
                 last_health = now_m
                 run_proactive_monitor_tick(db_path=db_path, models_dir=models_dir, probe_network=True)
+                # Atualiza silenciosamente o Painel Ao Vivo fixado no topo (sem enviar nova mensagem)
+                if prefs.get("configured") and prefs.get("assistant_enabled"):
+                    try:
+                        from core.notifications.telegram_live_panel import (
+                            LIVE_PANEL_MSG_ID_KEY,
+                            is_live_panel_enabled,
+                            publish_or_refresh_live_panel,
+                        )
+
+                        if is_live_panel_enabled(db_path=db_path):
+                            saved_mid = int(
+                                TradingDatabase(db_path=db_path).get_account_setting(LIVE_PANEL_MSG_ID_KEY, "0") or 0
+                            )
+                            if saved_mid > 0:
+                                publish_or_refresh_live_panel(
+                                    db_path=db_path,
+                                    models_dir=models_dir,
+                                    probe_network=True,
+                                    force_new=False,
+                                    pin_new=False,
+                                )
+                    except Exception as lp_err:
+                        logger.debug("Aviso ao atualizar Painel Ao Vivo Telegram: %s", lp_err)
         except Exception as exc:
             logger.debug("Aviso no loop do Monitor Telegram: %s", exc)
 

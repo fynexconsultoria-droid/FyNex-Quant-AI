@@ -883,16 +883,36 @@ class LiveOrderApprovalStore(SQLiteStoreBase):
                 )
 
                 if cb_data.startswith("cmd:"):
+                    if cb_id:
+                        answer_telegram_callback(cb_id, text="⚡ Atualizando...")
                     cb_res = handle_telegram_callback_command(cb_data, db_path=self.db_path)
                     if cb_res is not None:
                         reply_txt, markup, intent = cb_res
-                        if cb_id:
-                            answer_telegram_callback(cb_id, text="✅ Consulta atualizada")
-                        send_telegram_message(reply_txt, reply_markup=markup)
+                        cb_msg_id = int((msg_obj.get("message_id") or 0)) if isinstance(msg_obj, dict) else 0
+                        edited_ok = False
+                        if cb_msg_id > 0 and cb_data not in ("cmd:aovivo_novo", "cmd:fixar_painel"):
+                            try:
+                                from core.notifications.telegram import edit_telegram_message
+
+                                ed = edit_telegram_message(cb_msg_id, reply_txt, reply_markup=markup)
+                                edited_ok = bool(ed.get("ok"))
+                            except Exception:
+                                edited_ok = False
+                        if not edited_ok:
+                            send_telegram_message(reply_txt, reply_markup=markup)
                         actions.append({"action": "assistant_callback", "intent": intent, "status": "replied"})
                 elif raw_msg_text:
                     reply_txt, markup, intent = handle_telegram_admin_message(raw_msg_text, db_path=self.db_path)
-                    send_telegram_message(reply_txt, reply_markup=markup)
+                    send_res = send_telegram_message(reply_txt, reply_markup=markup)
+                    if intent in ("cmd:aovivo", "cmd:ao_vivo", "cmd:live_panel", "cmd:tempo_real"):
+                        mid = (send_res or {}).get("message_id")
+                        if mid:
+                            try:
+                                from core.notifications.telegram_live_panel import LIVE_PANEL_MSG_ID_KEY
+
+                                db.set_account_setting(LIVE_PANEL_MSG_ID_KEY, str(int(mid)))
+                            except Exception:
+                                pass
                     actions.append({"action": "assistant_reply", "intent": intent, "status": "replied"})
             except Exception as assist_err:
                 logger.debug(f"Falha ao responder comando interativo Telegram: {assist_err}")
