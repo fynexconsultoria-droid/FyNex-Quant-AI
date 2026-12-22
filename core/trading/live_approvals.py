@@ -818,14 +818,20 @@ class LiveOrderApprovalStore(SQLiteStoreBase):
             )
             sender_uid = str(sender_user.get("id") or "").strip()
 
-            def _audit_tg(action_name: str, allowed_flag: bool, detail_msg: str) -> None:
+            def _audit_tg(
+                action_name: str,
+                allowed_flag: bool,
+                detail_msg: str,
+                _uid: str = sender_uid,
+                _chat: str = sender_chat_id,
+            ) -> None:
                 try:
                     from core.database import TradingDatabase
 
                     TradingDatabase(db_path=self.db_path).record_security_event(
                         channel="telegram",
                         action=action_name,
-                        actor=f"uid:{sender_uid or 'unknown'}|chat:{sender_chat_id or 'unknown'}",
+                        actor=f"uid:{_uid or 'unknown'}|chat:{_chat or 'unknown'}",
                         allowed=allowed_flag,
                         detail=detail_msg,
                     )

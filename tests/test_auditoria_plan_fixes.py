@@ -156,7 +156,9 @@ def test_mt5_config_loads_max_trade_amount_without_200_floor(tmp_path):
 
 
 def test_schema_ai_train_schedule_min_interval_is_60():
-    with pytest.raises(Exception):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
         AiTrainSchedulePayload(enabled=True, interval_minutes=15)
     ok = AiTrainSchedulePayload(enabled=True, interval_minutes=60)
     assert ok.interval_minutes == 60

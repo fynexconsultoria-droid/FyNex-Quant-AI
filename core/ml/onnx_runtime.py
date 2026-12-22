@@ -77,41 +77,47 @@ def export_seqnet_to_onnx(
 
     tmp_onnx = f"{onnx_path}.tmp"
     try:
-        try:
-            torch.onnx.export(
-                model_eval,
-                (dummy_x, dummy_a, dummy_c),
-                tmp_onnx,
-                input_names=["x_seq", "asset_id", "class_id"],
-                output_names=["logit_dir", "quantiles", "vol_pred"],
-                dynamic_axes={
-                    "x_seq": {0: "batch"},
-                    "asset_id": {0: "batch"},
-                    "class_id": {0: "batch"},
-                    "logit_dir": {0: "batch"},
-                    "quantiles": {0: "batch"},
-                    "vol_pred": {0: "batch"},
-                },
-                opset_version=17,
-                dynamo=False,
-            )
-        except TypeError:
-            torch.onnx.export(
-                model_eval,
-                (dummy_x, dummy_a, dummy_c),
-                tmp_onnx,
-                input_names=["x_seq", "asset_id", "class_id"],
-                output_names=["logit_dir", "quantiles", "vol_pred"],
-                dynamic_axes={
-                    "x_seq": {0: "batch"},
-                    "asset_id": {0: "batch"},
-                    "class_id": {0: "batch"},
-                    "logit_dir": {0: "batch"},
-                    "quantiles": {0: "batch"},
-                    "vol_pred": {0: "batch"},
-                },
-                opset_version=17,
-            )
+        import warnings
+
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=DeprecationWarning, module=r"torch\.onnx")
+            warnings.filterwarnings("ignore", message=".*legacy TorchScript-based ONNX export.*", category=DeprecationWarning)
+            warnings.filterwarnings("ignore", message=".*Constant folding.*", category=UserWarning)
+            try:
+                torch.onnx.export(
+                    model_eval,
+                    (dummy_x, dummy_a, dummy_c),
+                    tmp_onnx,
+                    input_names=["x_seq", "asset_id", "class_id"],
+                    output_names=["logit_dir", "quantiles", "vol_pred"],
+                    dynamic_axes={
+                        "x_seq": {0: "batch"},
+                        "asset_id": {0: "batch"},
+                        "class_id": {0: "batch"},
+                        "logit_dir": {0: "batch"},
+                        "quantiles": {0: "batch"},
+                        "vol_pred": {0: "batch"},
+                    },
+                    opset_version=17,
+                    dynamo=False,
+                )
+            except TypeError:
+                torch.onnx.export(
+                    model_eval,
+                    (dummy_x, dummy_a, dummy_c),
+                    tmp_onnx,
+                    input_names=["x_seq", "asset_id", "class_id"],
+                    output_names=["logit_dir", "quantiles", "vol_pred"],
+                    dynamic_axes={
+                        "x_seq": {0: "batch"},
+                        "asset_id": {0: "batch"},
+                        "class_id": {0: "batch"},
+                        "logit_dir": {0: "batch"},
+                        "quantiles": {0: "batch"},
+                        "vol_pred": {0: "batch"},
+                    },
+                    opset_version=17,
+                )
         os.replace(tmp_onnx, onnx_path)
     except Exception:
         if os.path.exists(tmp_onnx):
