@@ -260,6 +260,44 @@ def run_autopilot_tick(
     except Exception as exc:
         logger.debug(f"[AUTOPILOT] Aviso no resumo diário agendado: {exc}")
 
+    # 6. Watchdog de Inatividade de Sinais (> 48h sem abrir/fechar trade em dias úteis, cooldown 24h)
+    try:
+        now_dt = datetime.fromtimestamp(now, tz=timezone.utc)
+        last_inact_alert = _read_ts(db, "autopilot_last_inactivity_alert_ts")
+        if now_dt.weekday() < 5 and (now - last_inact_alert) >= 86400.0 and not os.environ.get("PYTEST_CURRENT_TEST"):
+            with db._get_connection() as conn:
+                ts_candidates: List[float] = []
+                for q_sql in (
+                    "SELECT MAX(opened_at) FROM xtb_positions",
+                    "SELECT MAX(closed_at) FROM xtb_trades",
+                    "SELECT MAX(exit_time) FROM simulated_trades",
+                ):
+                    try:
+                        val = conn.execute(q_sql).fetchone()[0]
+                        if val:
+                            dt_parsed = datetime.strptime(str(val)[:19], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
+                            ts_candidates.append(dt_parsed.timestamp())
+                    except Exception:
+                        pass
+                if ts_candidates:
+                    hours_idle = (now - max(ts_candidates)) / 3600.0
+                    if hours_idle >= 48.0:
+                        _write_ts(db, "autopilot_last_inactivity_alert_ts", now)
+                        max_p_row = conn.execute(
+                            "SELECT ROUND(MAX(prob_up)*100.0, 1) FROM predictions "
+                            "WHERE symbol = 'BTC/USDT' AND timeframe = '4h' AND predicted_at >= datetime('now', '-48 hours')"
+                        ).fetchone()
+                        max_p_txt = f"{max_p_row[0]}%" if (max_p_row and max_p_row[0] is not None) else "n/a"
+                        _notify(
+                            f"⏳ ALERTA DE INATIVIDADE DE SINAIS ({hours_idle:.0f}h sem trades)\n"
+                            f"• Nenhuma operação aberta/fechada nas últimas {hours_idle:.1f}h.\n"
+                            f"• Maior prob. BTC 4h (48h): {max_p_txt}\n"
+                            f"• Verifique filtros de guarda ou liquidez de mercado no Dashboard."
+                        )
+                        events.append({"task": "inactivity_48h_alert_sent", "hours_idle": round(hours_idle, 1)})
+    except Exception as exc:
+        logger.debug(f"[AUTOPILOT] Aviso no watchdog de inatividade: {exc}")
+
     return events
 
 

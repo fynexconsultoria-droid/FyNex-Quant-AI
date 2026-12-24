@@ -136,6 +136,8 @@ def evaluate_forex_opportunity(
     benchmark_dfs: Optional[Dict[str, pd.DataFrame]] = None,
     cross_model: Optional[Any] = None,
     cross_feature_cols: Optional[List[str]] = None,
+    short_ml_model: Optional[Any] = None,
+    short_ml_feature_cols: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Avalia um par Forex/Commodity/Índice em velas fechadas de 1h combinando
@@ -268,6 +270,29 @@ def evaluate_forex_opportunity(
         except Exception as ml_err:
             logger.debug(f"[FOREX IA ML] Inferência ignorada para {symbol}: {ml_err}")
 
+    # 5a-short. Confluência com modelo SHORT dedicado (Triple Barrier invertido `<tf>_short`)
+    ml_prob_short: Optional[float] = None
+    if short_ml_model is not None:
+        try:
+            s_cols = list(short_ml_feature_cols) if short_ml_feature_cols else list(default_fcols)
+            row_s = feat_df.iloc[-1:].copy()
+            for sc in s_cols:
+                if sc not in row_s.columns:
+                    row_s[sc] = 0.0
+            X_short = row_s[s_cols]
+            if not X_short.empty and not X_short.isna().values.any():
+                p_short = float(predict_prob_up(short_ml_model, X_short))
+                if math.isfinite(p_short):
+                    ml_prob_short = round(p_short, 4)
+                    if p_short >= 0.44:
+                        sell_pts += 14.0
+                        buy_pts -= 12.0
+                        sell_reasons.append(f"ML SHORT {p_short*100:.0f}%")
+                    elif p_short <= 0.18:
+                        sell_pts -= 10.0
+        except Exception as short_err:
+            logger.debug(f"[FOREX IA ML SHORT] Inferência ignorada para {symbol}: {short_err}")
+
     # 5b. Confluência com Cross-Asset Ranker (treinado em dezenas de milhares de velas macro)
     cross_prob_up: Optional[float] = None
     if cross_model is not None and cross_feature_cols:
@@ -326,6 +351,11 @@ def evaluate_forex_opportunity(
             potential_score += 6.0
         elif side == "BUY" and ml_prob_up <= 0.30:
             potential_score -= 8.0
+    if ml_prob_short is not None:
+        if side == "SELL" and ml_prob_short >= 0.48:
+            potential_score += 6.0
+        elif side == "SELL" and ml_prob_short <= 0.25:
+            potential_score -= 6.0
     if 0.0025 <= atr_pct <= 0.0120:
         potential_score += 3.0
     potential_score = round(max(0.0, min(115.0, potential_score)), 1)
@@ -341,8 +371,9 @@ def evaluate_forex_opportunity(
         "rsi_14": round(rsi, 1),
         "adx_14": round(adx * 100.0, 1),
         "ml_prob_up": ml_prob_up,
+        "ml_prob_short": ml_prob_short,
         "cross_prob_up": cross_prob_up,
-        "ml_active": (ml_prob_up is not None) or (cross_prob_up is not None),
+        "ml_active": (ml_prob_up is not None) or (ml_prob_short is not None) or (cross_prob_up is not None),
         "features_snapshot": {
             "rsi_14": round(rsi, 2),
             "adx_14": round(adx, 4),
@@ -420,6 +451,11 @@ class ForexAITrader(ScannerTraderMixin):
     def _get_symbol_ml_model(self, symbol: str) -> Tuple[Optional[Any], Optional[List[str]]]:
         """Carrega (com cache + hot-reload por versão) o modelo ML treinado para um par Forex/XTB (4h/1d)."""
         return self._load_cached_ml_model(symbol, getattr(self, "timeframe", "4h"), cache_key=symbol)
+
+    def _get_symbol_short_ml_model(self, symbol: str) -> Tuple[Optional[Any], Optional[List[str]]]:
+        """Carrega (com cache + hot-reload por versão) o modelo SHORT dedicado (`<tf>_short`) para o par."""
+        tf_short = f"{getattr(self, 'timeframe', '4h')}_short"
+        return self._load_cached_ml_model(symbol, tf_short, cache_key=(symbol, "short"))
 
     def run_cycle(
         self,
@@ -528,6 +564,7 @@ class ForexAITrader(ScannerTraderMixin):
                 except Exception as save_err:
                     logger.debug(f"[FOREX IA DB] Falha ao persistir velas de {sym}: {save_err}")
                 ml_model, ml_fcols = self._get_symbol_ml_model(sym)
+                short_model, short_fcols = self._get_symbol_short_ml_model(sym)
                 try:
                     return evaluate_forex_opportunity(
                         sym,
@@ -538,6 +575,8 @@ class ForexAITrader(ScannerTraderMixin):
                         benchmark_dfs=benchmark_dfs if benchmark_dfs else None,
                         cross_model=cross_model,
                         cross_feature_cols=cross_cols,
+                        short_ml_model=short_model,
+                        short_ml_feature_cols=short_fcols,
                     )
                 except TypeError:
                     return evaluate_forex_opportunity(sym, df, macro_snapshot=macro_snapshot)

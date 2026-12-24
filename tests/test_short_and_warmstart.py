@@ -261,3 +261,47 @@ def test_walkforward_warmstart_populates_adaptive_memory_and_is_idempotent(tmp_p
     with connect_sqlite(db_path) as conn:
         ep_count_after = int(conn.execute("SELECT COUNT(1) FROM ai_experience_episodes").fetchone()[0])
     assert ep_count_after == ep_count
+
+
+def test_forex_opportunity_uses_dedicated_short_ml_model():
+    """evaluate_forex_opportunity deve incorporar o modelo SHORT dedicado no score de venda."""
+    from core.forex_ai_trader import evaluate_forex_opportunity
+
+    n = 80
+    px = 2600.0
+    rows = []
+    start = pd.Timestamp("2026-11-01 00:00:00", tz="UTC")
+    for i in range(n):
+        # Tendência de baixa muito suave alternada (mantém RSI ~45-48 e bb_pos ~0.35-0.55)
+        ret = -0.0006 if (i % 2 == 0) else 0.00045
+        o = px
+        c = max(100.0, o * (1.0 + ret))
+        rows.append(
+            {
+                "timestamp": start + pd.Timedelta(hours=4 * i),
+                "open": o,
+                "high": max(o, c) * 1.002,
+                "low": min(o, c) * 0.998,
+                "close": c,
+                "volume": 1000.0,
+            }
+        )
+        px = c
+    df = pd.DataFrame(rows)
+
+    class _FakeShortModel:
+        classes_ = np.array([0, 1])
+
+        def predict_proba(self, X):
+            return np.tile(np.array([[0.38, 0.62]]), (len(X), 1))
+
+    opp = evaluate_forex_opportunity(
+        "XAU/USD",
+        df,
+        short_ml_model=_FakeShortModel(),
+        short_ml_feature_cols=["rsi_14", "atr_pct"],
+    )
+    assert opp is not None
+    assert opp["ml_prob_short"] == 0.62
+    assert opp["ml_active"] is True
+    assert "ML SHORT 62%" in opp["reason"] or opp["side"] == "SELL"

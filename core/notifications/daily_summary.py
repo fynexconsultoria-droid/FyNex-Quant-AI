@@ -282,6 +282,58 @@ def build_daily_summary(
         lines.append("Últimas operações de hoje:")
         lines.extend(combined[:5])
 
+    # Placar de prontidão para Conta Real (meta 30 trades Demo) + Previsão de Abertura (4h+)
+    try:
+        with sqlite_connection(path, timeout=10.0) as conn:
+            t_xtb = conn.execute(
+                "SELECT COUNT(1), COALESCE(SUM(pnl_usd), 0.0) FROM xtb_trades"
+            ).fetchone()
+            t_sim = conn.execute(
+                "SELECT COUNT(1), COALESCE(SUM(pnl_usd), 0.0) FROM simulated_trades"
+            ).fetchone()
+            demo_total_n = int((t_xtb[0] if t_xtb else 0) + (t_sim[0] if t_sim else 0))
+            demo_total_pnl = float((t_xtb[1] if t_xtb else 0.0) + (t_sim[1] if t_sim else 0.0))
+        if demo_total_n > 0:
+            pct_goal = min(100, int(round(demo_total_n / 30.0 * 100.0)))
+            lines.append("")
+            lines.append(
+                f"🎯 Meta Conta Real Cent: {demo_total_n}/30 trades Demo ({pct_goal}%) | "
+                f"PnL Acumulado: ${demo_total_pnl:+.2f}"
+            )
+    except Exception:
+        pass
+
+    try:
+        from core.intelligence.market_context import MarketContextStore
+
+        mc = MarketContextStore(db_path=path)
+        with sqlite_connection(path, timeout=10.0) as conn:
+            sym_rows = conn.execute(
+                "SELECT symbol FROM asset_valuation_snapshots WHERE timeframe = '4h' ORDER BY ABS(ret_24h_pct) DESC LIMIT 20"
+            ).fetchall()
+        if sym_rows:
+            biases = [mc.predict_next_open_bias(str(r[0]), timeframe="4h") for r in sym_rows]
+            bulls = sorted(
+                [b for b in biases if b.get("expected_open") == "BULLISH_OPEN"],
+                key=lambda x: float(x.get("open_bias_score", 0.0)),
+                reverse=True,
+            )[:2]
+            bears = sorted(
+                [b for b in biases if b.get("expected_open") == "BEARISH_OPEN"],
+                key=lambda x: float(x.get("open_bias_score", 0.0)),
+            )[:2]
+            if bulls or bears:
+                lines.append("")
+                lines.append("📈 Previsão de Abertura (4h+):")
+                if bulls:
+                    b_txt = ", ".join(f"{b['symbol']} ({b['open_up_prob']*100:.0f}%)" for b in bulls)
+                    lines.append(f"  🟢 Alta: {b_txt}")
+                if bears:
+                    s_txt = ", ".join(f"{b['symbol']} ({(1.0 - b['open_up_prob'])*100:.0f}%)" for b in bears)
+                    lines.append(f"  🔴 Baixa: {s_txt}")
+    except Exception:
+        pass
+
     return {
         "date": date_key,
         "date_label": date_label,
