@@ -137,7 +137,8 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
     except Exception:
         pass
 
-    # Observação paralela em Modo Shadow (LightGBM Global v3 + Rede Neural FyNex-SeqNet ONNX — zero impacto nas ordens)
+    # Observação paralela em Modo Shadow (LightGBM Global v3 + Rede Neural FyNex-SeqNet ONNX)
+    shadow_res: dict[str, Any] | None = None
     try:
         from core.bot.shadow_v5 import evaluate_and_log_shadow_v5
 
@@ -149,7 +150,7 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                 default_sl_pct=dyn_sl,
                 default_horizon=runner.horizon_candles,
             )
-        evaluate_and_log_shadow_v5(
+        shadow_res = evaluate_and_log_shadow_v5(
             db=runner.db,
             symbol=runner.symbol,
             timeframe=runner.timeframe,
@@ -161,7 +162,7 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
             horizon_candles=runner.horizon_candles,
         )
     except Exception:
-        pass
+        shadow_res = None
 
     # Persiste spread real do candle fechado em spread_ticks_agg (P1-4)
     try:
@@ -239,8 +240,8 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
     if model_opt_th is not None:
         try:
             opt_f = float(model_opt_th)
-            if 0.38 <= opt_f <= 0.80:
-                base_conf = min(base_conf, opt_f) if runner.final_mode != "live" else max(0.50, min(base_conf, opt_f))
+            if 0.35 <= opt_f <= 0.80:
+                base_conf = min(base_conf, opt_f) if runner.final_mode != "live" else max(0.45, min(base_conf, opt_f))
         except (TypeError, ValueError):
             pass
     # Consulta memória adaptativa de ganhos/perdas + regime global atual
@@ -312,7 +313,7 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
     except Exception:
         pass
 
-    min_floor = 0.40 if runner.final_mode != "live" else 0.50
+    min_floor = 0.36 if runner.final_mode != "live" else 0.45
     effective_confidence = min(
         0.88,
         max(min_floor, base_conf + effective_macro_adj + learned["confidence_penalty"] + float(exp_edge.get("confidence_adj") or 0.0)),
@@ -322,6 +323,27 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
             f"   🌐 [INTERMERCADOS & POLÍTICA | {runner.symbol}] {im_eval['regime']} "
             f"(Mercados: {im_eval['intermarket_score']:+.0f} | Política: {im_eval['policy_score']:+.0f}) • "
             f"{', '.join(im_eval['drivers'][:3])}"
+        )
+
+    # Blend com LightGBM Global v3 (`GLOBAL/MULTI`) somente quando aprovado nos gates quantitativos
+    # (PF >= 1.15, PnL > 0, AUC >= 0.55). Ativo por padrão em Demo; em Conta Real exige opt-in explícito.
+    decision_prob_up = float(prob_up)
+    is_live_acc = runner.account == "live" or runner.final_mode == "live"
+    allow_global_blend = (
+        (not is_live_acc)
+        or os.environ.get("FYNEX_ENABLE_GLOBAL_LGBM_BLEND", "false").strip().lower() in ("1", "true", "yes", "on")
+    )
+    if (
+        allow_global_blend
+        and isinstance(shadow_res, dict)
+        and shadow_res.get("lgbm_qualified")
+        and shadow_res.get("prob_lgbm") is not None
+    ):
+        p_lgbm = float(shadow_res["prob_lgbm"])
+        decision_prob_up = round(0.60 * float(prob_up) + 0.40 * p_lgbm, 5)
+        logger.info(
+            f"   🌐 [BLEND GLOBAL LGBM v3] Especialista {prob_up:.1%} (60%) + Global LGBM {p_lgbm:.1%} (40%) "
+            f"-> Prob. Combinada: {decision_prob_up:.1%} (Filtro: {effective_confidence:.1%})"
         )
 
     def _dispatch_entry(side: str, prob_side: float) -> None:
@@ -486,9 +508,9 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
             open_kwargs["side"] = "SELL"
         runner.positions.try_open(current_price, active_ver, prob_side, **open_kwargs)
 
-    buy_signal_triggered = (prob_up >= effective_confidence) and (pred == 1 or effective_confidence < 0.50)
+    buy_signal_triggered = (decision_prob_up >= effective_confidence) and (pred == 1 or effective_confidence < 0.50)
     if not runner.positions.in_position and buy_signal_triggered:
-        _dispatch_entry("BUY", prob_up)
+        _dispatch_entry("BUY", decision_prob_up)
     elif not runner.positions.in_position and active_short_model is not None and active_short_cols:
         # Classificador SHORT dedicado (Triple Barrier invertido, validado OOF separadamente)
         try:

@@ -256,13 +256,13 @@ def optimize_confidence_threshold(
     # barreiras assimétricas (TP > SL) e calibração Platt em ativos de baixa taxa base
     base_grid = [0.50, 0.52, 0.54, 0.56, 0.58, 0.60, 0.62, 0.64, 0.66, 0.68, 0.70, 0.72, 0.75]
     be_prob = (net_loss / (net_win + net_loss)) if (net_win + net_loss) > 0 and net_win > 0 else 0.50
-    adaptive_floor = max(0.38, min(0.50, round(be_prob + 0.02, 2)))
-    low_grid = [round(v, 2) for v in (0.38, 0.40, 0.42, 0.44, 0.46, 0.48) if v >= adaptive_floor]
+    adaptive_floor = max(0.35, min(0.50, round(be_prob + 0.015, 2)))
+    low_grid = [round(v, 2) for v in (0.35, 0.36, 0.38, 0.40, 0.42, 0.44, 0.46, 0.48) if v >= adaptive_floor]
     # Adiciona quantis superiores das probabilidades OOF para nunca ficar sem candidatos
     valid_p = p_arr[np.isfinite(p_arr)]
     quantile_ths = []
     if len(valid_p) >= max(20, min_signals * 2):
-        for q in (0.80, 0.85, 0.90, 0.94):
+        for q in (0.75, 0.80, 0.85, 0.90, 0.94):
             qv = round(float(np.quantile(valid_p, q)), 2)
             if adaptive_floor <= qv <= 0.78:
                 quantile_ths.append(qv)

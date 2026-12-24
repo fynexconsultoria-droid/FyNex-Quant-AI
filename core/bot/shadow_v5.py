@@ -44,6 +44,7 @@ def _load_shadow_bundle(timeframe: str, models_dir: str) -> Dict[str, Any]:
         bundle: Dict[str, Any] = {
             "lgbm": None,
             "lgbm_cols": [],
+            "lgbm_qualified": False,
             "symbol_to_id": {},
             "seqnet": None,
             "weights": (0.50, 0.50),
@@ -60,6 +61,11 @@ def _load_shadow_bundle(timeframe: str, models_dir: str) -> Dict[str, Any]:
                 bundle["lgbm"] = model
                 bundle["lgbm_cols"] = list(cols)
                 bundle["symbol_to_id"] = dict(meta.get("symbol_to_id") or {})
+                lg_val = meta.get("validation") if isinstance(meta.get("validation"), dict) else {}
+                lg_pf = float(lg_val.get("profit_factor", 0.0) or 0.0)
+                lg_pnl = float(lg_val.get("sim_pnl_pct", 0.0) or 0.0)
+                lg_auc = float(lg_val.get("roc_auc", 0.0) or 0.0)
+                bundle["lgbm_qualified"] = bool(lg_pf >= 1.15 and lg_pnl > 0.0 and lg_auc >= 0.55)
         except Exception as exc:
             logger.debug(f"[SHADOW v5] LightGBM Global indisponível ({timeframe}): {exc}")
 
@@ -87,7 +93,7 @@ def _load_shadow_bundle(timeframe: str, models_dir: str) -> Dict[str, Any]:
                         bundle["weights"] = (w_lg / s, w_sq / s)
                 th = (ens_meta.get("holdout_metrics") or {}).get("optimal_threshold")
                 if th is not None:
-                    bundle["threshold"] = float(max(0.50, min(0.70, float(th))))
+                    bundle["threshold"] = float(max(0.38, min(0.70, float(th))))
         except Exception:
             pass
 
@@ -231,6 +237,7 @@ def evaluate_and_log_shadow_v5(
             "symbol": symbol,
             "timeframe": timeframe,
             "prob_lgbm": prob_lgbm,
+            "lgbm_qualified": bool(bundle.get("lgbm_qualified", False)),
             "prob_seqnet": prob_seqnet,
             "prob_ensemble": prob_ens,
             "regime": reg["regime"],

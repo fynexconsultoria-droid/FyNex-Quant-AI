@@ -769,6 +769,26 @@ def train_model(
         else ("platt" if isinstance(final_model, PlattCalibratedModel) else "none")
     )
 
+    # Alinha optimal_threshold à escala real de probabilidades do modelo final calibrado:
+    # evita que o refit Platt comprima probabilidades abaixo do limiar OOF e trave o modelo em 0 entradas.
+    if calibrator_kind != "none" and len(X_fit) >= 120:
+        try:
+            tail_n = min(len(X_fit), max(120, int(len(X_fit) * 0.25)))
+            p_tail = predict_prob_up(final_model, X_fit.iloc[-tail_n:])
+            p_tail = p_tail[np.isfinite(p_tail)]
+            if len(p_tail) >= 40:
+                q96 = float(np.quantile(p_tail, 0.96))
+                if float(optimal_threshold) > q96:
+                    roundtrip_cost = 2.0 * (fee_pct + slippage_pct)
+                    net_w = max(1e-6, tp_pct - roundtrip_cost)
+                    net_l = max(1e-6, sl_pct + roundtrip_cost)
+                    be_floor = max(0.36, min(0.50, round(net_l / (net_w + net_l) + 0.015, 2)))
+                    aligned_th = max(be_floor, min(float(optimal_threshold), round(float(np.quantile(p_tail, 0.92)), 2)))
+                    if aligned_th < float(optimal_threshold):
+                        optimal_threshold = float(aligned_th)
+        except Exception:
+            pass
+
     final_model.validation_metrics_ = {
         "engine_version": ENGINE_VERSION,
         "model_type": model_type,
