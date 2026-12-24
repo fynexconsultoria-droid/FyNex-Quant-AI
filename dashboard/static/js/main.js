@@ -23,6 +23,7 @@ import {
   fetchAiGoalsPanel,
   fetchAiTrainSchedule,
   fetchAiV5Status,
+  fetchAiMarketContext,
   fetchConnectivityHubPanel,
   fetchMacroIntelligence,
   fetchMicroBankrollPanel,
@@ -186,6 +187,7 @@ function switchView(viewName) {
   if (state.activeView === "terminal") setTimeout(resizeChart, 30);
   if (state.activeView === "ai") {
     fetchAiV5Status();
+    fetchAiMarketContext();
     fetchAccountsOverview();
     fetchLiveApprovals();
     fetchMacroIntelligence(false);
@@ -476,7 +478,15 @@ document.addEventListener("DOMContentLoaded", () => {
   if (btnRefreshAiV5) {
     btnRefreshAiV5.addEventListener("click", () => {
       fetchAiV5Status();
+      fetchAiMarketContext();
       showToast("IA v5 & Shadow atualizados.", "info");
+    });
+  }
+  const btnRefreshMc = document.getElementById("btnRefreshMarketContext");
+  if (btnRefreshMc) {
+    btnRefreshMc.addEventListener("click", () => {
+      fetchAiMarketContext();
+      showToast("Valorização, abertura e PDH/PDL atualizados.", "info");
     });
   }
 
@@ -498,6 +508,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (state.activeView === "ai" && pollTick % 2 === 0) {
           pollAiTrainStatus();
           fetchAiV5Status();
+          fetchAiMarketContext();
         }
       }
       scheduleNextPoll();

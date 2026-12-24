@@ -153,6 +153,8 @@ def evaluate_stock_opportunity(
     cross_model_1d: Optional[Any] = None,
     cross_feature_cols_1d: Optional[List[str]] = None,
     primary_tf_label: str = "1h",
+    short_ml_model_1h: Optional[Any] = None,
+    short_ml_feature_cols_1h: Optional[List[str]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Avalia uma ação EUA (Exness) combinando Swing Trade (1d) + Swing/Intraday (`primary_tf_label`: 4h/1h),
@@ -336,6 +338,30 @@ def evaluate_stock_opportunity(
         except Exception as err:
             logger.debug(f"[AÇÕES IA ML-1D] Inferência ignorada para {symbol}: {err}")
 
+    # 6a-short. Classificador SHORT dedicado (`4h_short`) para Ações EUA
+    ml_prob_short: Optional[float] = None
+    if short_ml_model_1h is not None and has_1h and df_1h is not None:
+        try:
+            f_sh, cols_sh = (feat_df, default_fcols) if primary_tf == "1h" else build_features(df_1h, benchmark_dfs=benchmark_dfs_1h)
+            use_scols = list(short_ml_feature_cols_1h) if short_ml_feature_cols_1h else list(cols_sh)
+            row_sh = f_sh.iloc[-1:].copy()
+            for sc in use_scols:
+                if sc not in row_sh.columns:
+                    row_sh[sc] = 0.0
+            X_sh = row_sh[use_scols]
+            if not X_sh.empty and not X_sh.isna().values.any():
+                p_sh = float(predict_prob_up(short_ml_model_1h, X_sh))
+                if math.isfinite(p_sh):
+                    ml_prob_short = round(p_sh, 4)
+                    if p_sh >= 0.44:
+                        sell_pts += 14.0
+                        buy_pts -= 12.0
+                        sell_reasons.append(f"ML-4H SHORT {p_sh*100:.0f}%")
+                    elif p_sh <= 0.18:
+                        sell_pts -= 10.0
+        except Exception as sh_err:
+            logger.debug(f"[AÇÕES IA ML-SHORT] Inferência ignorada para {symbol}: {sh_err}")
+
     # 6a. Cross-Asset Opportunity Ranker (treinado em todas as Ações EUA combinadas)
     cross_prob_up: Optional[float] = None
     for tag, cx_mdl, cx_cols, has_tf, raw_tf_df, tf_bench in (
@@ -418,8 +444,9 @@ def evaluate_stock_opportunity(
         "daily_trend": daily_trend.get("direction", "NEUTRAL"),
         "ml_prob_up_1h": ml_prob_1h,
         "ml_prob_up_1d": ml_prob_1d,
+        "ml_prob_short": ml_prob_short,
         "cross_prob_up": cross_prob_up,
-        "ml_active": (ml_prob_1h is not None) or (ml_prob_1d is not None) or (cross_prob_up is not None),
+        "ml_active": (ml_prob_1h is not None) or (ml_prob_1d is not None) or (ml_prob_short is not None) or (cross_prob_up is not None),
         "features_snapshot": {
             "rsi_14": round(rsi, 2),
             "adx_14": round(adx, 4),
@@ -611,6 +638,7 @@ class StockAITrader(ScannerTraderMixin):
 
                 mdl_4h, cols_4h = self._get_symbol_ml_model(sym, "4h")
                 mdl_1d, cols_1d = self._get_symbol_ml_model(sym, "1d")
+                mdl_4h_short, cols_4h_short = self._get_symbol_ml_model(sym, "4h_short")
 
                 return evaluate_stock_opportunity(
                     symbol=sym,
@@ -628,6 +656,8 @@ class StockAITrader(ScannerTraderMixin):
                     cross_model_1d=cx_mdl_1d,
                     cross_feature_cols_1d=cx_cols_1d,
                     primary_tf_label="4h",
+                    short_ml_model_1h=mdl_4h_short,
+                    short_ml_feature_cols_1h=cols_4h_short,
                 )
             except Exception as exc:
                 logger.debug(f"[AÇÕES IA] Falha ao escanear {sym}: {exc}")

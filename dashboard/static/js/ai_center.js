@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Centro de Treinamento da IA, Macro Inteligência, Evolução e Auto-Análise de Erros
  */
 
@@ -835,6 +835,95 @@ export async function fetchAiV5Status() {
                 <td class="mono-val"><strong>${ep}</strong></td>
                 <td class="dim">${escapeHtml(r.regime || "normal")}</td>
                 <td>${actPill}</td>
+              </tr>
+            `;
+          })
+          .join("");
+      }
+    }
+  } catch (_) {
+    // silencioso
+  }
+}
+
+
+export async function fetchAiMarketContext() {
+  try {
+    const data = await apiGet("/api/ai/market-context?limit=12");
+    if (!data) return;
+    const lr = data.live_readiness || {};
+    const trades = Number(lr.demo_trades || 0);
+    const goal = Number(lr.goal_trades || 30);
+    const pct = Math.max(0, Math.min(100, Number(lr.progress_pct || 0)));
+    const pnl = Number(lr.demo_pnl_usd || 0);
+    const approved = lr.approved_models || [];
+
+    setText("mcLiveGoalBadge", `Meta Demo: ${trades}/${goal} (${pct}%)`);
+    setText("mcApprovedModelsBadge", `Aprovados Live: ${approved.length}`);
+    setText(
+      "mcLiveProgressLabel",
+      `Progresso até Conta Real Cent: ${trades}/${goal} trades fechados em Demo (${pct}%)`
+    );
+    const pnlEl = document.getElementById("mcLivePnlLabel");
+    if (pnlEl) {
+      pnlEl.textContent = `PnL Demo: ${pnl >= 0 ? "+" : ""}$${pnl.toFixed(2)}`;
+      pnlEl.className = `mono-val ${pnl >= 0 ? "text-up" : "text-down"}`;
+    }
+    const bar = document.getElementById("mcLiveProgressBar");
+    if (bar) bar.style.width = `${pct}%`;
+
+    const listEl = document.getElementById("mcApprovedModelsList");
+    if (listEl) {
+      if (approved.length > 0) {
+        const items = approved.map(
+          (m) => `${escapeHtml(m.symbol)} (${escapeHtml(m.timeframe)} • PF ${Number(m.profit_factor).toFixed(2)})`
+        );
+        listEl.innerHTML = `✅ <strong>Modelos aprovados nos gates Live:</strong> ${items.join(" • ")}`;
+      } else {
+        listEl.textContent = "Aguardando modelos aprovarem todos os gates quantitativos.";
+      }
+    }
+
+    const tbody = document.getElementById("mcAssetsTbody");
+    const assets = data.assets || [];
+    if (tbody) {
+      if (!assets.length) {
+        tbody.innerHTML = '<tr><td colspan="7" class="ai-v5-empty">Nenhum snapshot de valorização gravado ainda.</td></tr>';
+      } else {
+        const zoneMap = {
+          NEAR_RESISTANCE: '<span class="side-pill sell">RESISTÊNCIA</span>',
+          NEAR_SUPPORT: '<span class="side-pill buy">SUPORTE</span>',
+          BREAKOUT_ABOVE_PDH: '<span class="side-pill buy">ROMP. PDH</span>',
+          BREAKDOWN_BELOW_PDL: '<span class="side-pill sell">ROMP. PDL</span>',
+          MID_RANGE: '<span class="badge badge-subtle">MEIO</span>',
+        };
+        tbody.innerHTML = assets
+          .map((a) => {
+            const ret24 = Number(a.ret_24h_pct || 0);
+            const d24 = Number(a.delta_24h || 0);
+            const ret7 = Number(a.ret_7d_pct || 0);
+            const cls24 = ret24 >= 0 ? "text-up" : "text-down";
+            const cls7 = ret7 >= 0 ? "text-up" : "text-down";
+            const prob = Math.round(Number(a.open_up_prob || 0.5) * 100);
+            let openPill = `<span class="badge badge-subtle">NEUTRO (${prob}%)</span>`;
+            if (a.expected_open === "BULLISH_OPEN") {
+              openPill = `<span class="side-pill buy">ALTA (${prob}%)</span>`;
+            } else if (a.expected_open === "BEARISH_OPEN") {
+              openPill = `<span class="side-pill sell">BAIXA (${100 - prob}%)</span>`;
+            }
+            const pdhPdl =
+              a.pdh != null && a.pdl != null
+                ? `${Number(a.pdh).toFixed(2)} / ${Number(a.pdl).toFixed(2)}`
+                : "--";
+            return `
+              <tr>
+                <td><strong>${escapeHtml(a.symbol)}</strong></td>
+                <td class="mono-val">${Number(a.last_price).toFixed(2)}</td>
+                <td class="mono-val ${cls24}">${d24 >= 0 ? "+" : ""}${d24.toFixed(2)} (${ret24 >= 0 ? "+" : ""}${ret24.toFixed(2)}%)</td>
+                <td class="mono-val ${cls7}">${ret7 >= 0 ? "+" : ""}${ret7.toFixed(2)}%</td>
+                <td>${openPill}</td>
+                <td class="dim mono-val">${pdhPdl}</td>
+                <td>${zoneMap[a.level_zone] || zoneMap.MID_RANGE}</td>
               </tr>
             `;
           })

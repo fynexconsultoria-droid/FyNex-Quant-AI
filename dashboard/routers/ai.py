@@ -267,3 +267,111 @@ def get_ai_adaptive_memory(limit: int = Query(default=15, ge=1, le=50)):
     except Exception:
         pass
     return summary
+
+
+@router.get("/api/ai/market-context")
+def get_ai_market_context(limit: int = Query(default=14, ge=4, le=40)):
+    """Retorna Progresso para Conta Real + Valorização/Desvalorização, Previsão de Abertura e PDH/PDL."""
+    import glob
+    import json
+    import os
+
+    from core.infra.sqlite import connect_sqlite
+    from core.intelligence.market_context import MarketContextStore
+    from core.logging_setup import DEFAULT_MODELS_DIR
+    from core.macro_intelligence import get_cached_macro_snapshot
+
+    db_path = _db_path()
+    demo_trades = 0
+    demo_pnl = 0.0
+    try:
+        with connect_sqlite(db_path, timeout=10.0) as conn:
+            t_xtb = conn.execute("SELECT COUNT(1), COALESCE(SUM(pnl_usd), 0.0) FROM xtb_trades").fetchone()
+            t_sim = conn.execute("SELECT COUNT(1), COALESCE(SUM(pnl_usd), 0.0) FROM simulated_trades").fetchone()
+            demo_trades = int((t_xtb[0] if t_xtb else 0) + (t_sim[0] if t_sim else 0))
+            demo_pnl = round(float((t_xtb[1] if t_xtb else 0.0) + (t_sim[1] if t_sim else 0.0)), 2)
+    except Exception:
+        pass
+
+    approved_models = []
+    try:
+        for p in sorted(glob.glob(os.path.join(DEFAULT_MODELS_DIR, "metadata_*.json"))):
+            try:
+                with open(p, "r", encoding="utf-8") as f:
+                    d = json.load(f)
+                v = d.get("validation") or {}
+                if (
+                    d.get("artifact_sha256")
+                    and float(v.get("roc_auc") or 0.0) >= 0.52
+                    and float(v.get("profit_factor") or 0.0) >= 1.15
+                    and float(v.get("sim_pnl_pct") or 0.0) > 0.0
+                    and int(v.get("buy_signals") or 0) >= 5
+                    and float(v.get("holdout_precision_buy") or 0.0) > 0.0
+                ):
+                    approved_models.append(
+                        {
+                            "symbol": d.get("symbol"),
+                            "timeframe": d.get("timeframe"),
+                            "version": d.get("version"),
+                            "profit_factor": round(float(v.get("profit_factor") or 0.0), 2),
+                            "roc_auc": round(float(v.get("roc_auc") or 0.0), 3),
+                        }
+                    )
+            except Exception:
+                continue
+    except Exception:
+        pass
+
+    assets = []
+    try:
+        mc = MarketContextStore(db_path=db_path)
+        macro_snap = get_cached_macro_snapshot()
+        with connect_sqlite(db_path, timeout=10.0) as conn:
+            rows = conn.execute(
+                """
+                SELECT v.symbol, v.category, v.last_price, v.delta_24h, v.ret_24h_pct, v.ret_7d_pct,
+                       v.valuation_state, v.relative_strength_rank,
+                       k.pdh, k.pdl, k.level_zone, k.dist_resistance_pct, k.dist_support_pct
+                FROM asset_valuation_snapshots v
+                LEFT JOIN key_price_levels k ON k.symbol = v.symbol AND k.timeframe = v.timeframe
+                WHERE v.timeframe = '4h'
+                ORDER BY ABS(v.ret_24h_pct) DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        for r in rows:
+            sym = str(r["symbol"])
+            bias = mc.predict_next_open_bias(sym, timeframe="4h", macro_snapshot=macro_snap)
+            assets.append(
+                {
+                    "symbol": sym,
+                    "category": r["category"],
+                    "last_price": round(float(r["last_price"] or 0.0), 4),
+                    "delta_24h": round(float(r["delta_24h"] or 0.0), 4),
+                    "ret_24h_pct": round(float(r["ret_24h_pct"] or 0.0), 2),
+                    "ret_7d_pct": round(float(r["ret_7d_pct"] or 0.0), 2),
+                    "valuation_state": r["valuation_state"],
+                    "expected_open": bias.get("expected_open", "NEUTRAL_OPEN"),
+                    "open_up_prob": bias.get("open_up_prob", 0.5),
+                    "open_bias_score": bias.get("open_bias_score", 0.0),
+                    "pdh": round(float(r["pdh"] or 0.0), 4) if r["pdh"] is not None else None,
+                    "pdl": round(float(r["pdl"] or 0.0), 4) if r["pdl"] is not None else None,
+                    "level_zone": r["level_zone"] or "MID_RANGE",
+                }
+            )
+    except Exception:
+        pass
+
+    goal_trades = 30
+    return {
+        "live_readiness": {
+            "demo_trades": demo_trades,
+            "goal_trades": goal_trades,
+            "progress_pct": min(100, int(round(demo_trades / float(goal_trades) * 100.0))),
+            "demo_pnl_usd": demo_pnl,
+            "approved_models_count": len(approved_models),
+            "approved_models": approved_models,
+        },
+        "assets": assets,
+    }
