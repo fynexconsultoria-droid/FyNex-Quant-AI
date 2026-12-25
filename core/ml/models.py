@@ -56,7 +56,7 @@ class CausalWinsorScaler(BaseEstimator, TransformerMixin):
 
 
 
-_TREE_JOBS = max(1, min(3, (os.cpu_count() or 2)))
+_TREE_JOBS = max(1, min(int(os.environ.get("FYNEX_ML_N_JOBS", "2") or 2), (os.cpu_count() or 2)))
 
 
 def configure_training_resources(max_threads: int = 3) -> int:

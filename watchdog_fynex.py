@@ -55,7 +55,7 @@ LOW_BATTERY_PCT = 25
 CRITICAL_BATTERY_PCT = 15
 BATTERY_ALERT_COOLDOWN_SEC = 1800  # 30 minutos entre alertas repetidos de bateria
 MT5_RESTART_COOLDOWN_SEC = 900     # 15 minutos entre reinícios forçados do MT5
-BACKUP_RETENTION_DAYS = 14
+BACKUP_RETENTION_DAYS = 7          # Mantém 7 dias localmente (histórico completo fica no OneDrive)
 DB_MAINTENANCE_INTERVAL_SEC = 7 * 86400  # Manutenção SQLite semanal
 
 

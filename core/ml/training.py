@@ -404,7 +404,7 @@ def evaluate_walk_forward(
     slippage_pct: float = PAPER_SLIPPAGE_PCT,
 ) -> Dict[str, float]:
     """Validação cruzada temporal Purged Walk-Forward com Embargo (`gap = horizon + embargo`)."""
-    X = df[feature_cols]
+    X = df[feature_cols].astype(np.float32)
     y = df["Target"]
     embargo = max(1, int(horizon_candles) // 4) if horizon_candles > 0 else 0
     gap = max(0, int(horizon_candles) + embargo)
@@ -657,7 +657,7 @@ def train_model(
     if df.empty or "Target" not in df.columns:
         raise InsufficientLabelsError("Dataset vazio ou sem coluna Target.")
 
-    X = df[feature_cols]
+    X = df[feature_cols].astype(np.float32)
     y = df["Target"]
 
     if y.nunique() < 2:

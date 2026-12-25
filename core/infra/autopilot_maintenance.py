@@ -55,6 +55,30 @@ def _write_ts(db: TradingDatabase, key: str, ts: float) -> None:
         pass
 
 
+def prune_old_telemetry_rows(db_path: str, *, keep_days: int = 90) -> Dict[str, int]:
+    """Remove registros antigos de telemetria (`spread_ticks_agg`, `orderflow_metrics`, `session_open_close_reactions`)."""
+    removed: Dict[str, int] = {}
+    cutoff_ms = int((time.time() - max(7, int(keep_days)) * 86400.0) * 1000)
+    cutoff_date = datetime.fromtimestamp(time.time() - max(30, int(keep_days) * 2) * 86400.0, tz=timezone.utc).strftime("%Y-%m-%d")
+    try:
+        from core.infra.sqlite import connect_sqlite
+
+        with connect_sqlite(db_path, timeout=15.0) as conn:
+            for tbl, sql, arg in (
+                ("spread_ticks_agg", "DELETE FROM spread_ticks_agg WHERE timestamp < ?", cutoff_ms),
+                ("orderflow_metrics", "DELETE FROM orderflow_metrics WHERE timestamp_ms < ?", cutoff_ms),
+                ("session_open_close_reactions", "DELETE FROM session_open_close_reactions WHERE session_date < ?", cutoff_date),
+            ):
+                try:
+                    cur = conn.execute(sql, (arg,))
+                    removed[tbl] = int(cur.rowcount or 0)
+                except Exception:
+                    removed[tbl] = 0
+    except Exception:
+        pass
+    return removed
+
+
 def rotate_daily_backups(backup_dir: str, keep: int = DEFAULT_BACKUP_RETENTION_DAYS) -> int:
     """Mantém apenas os `keep` backups diários mais recentes em `backup_dir`."""
     p = Path(backup_dir)
@@ -211,12 +235,14 @@ def run_autopilot_tick(
             day_tag = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y%m%d")
             bak_file = os.path.join(bdir, f"trading_data_{day_tag}.db")
             maint = maintain_sqlite_database(db_path, vacuum=False, analyze=True, backup_path=bak_file)
+            pruned_rows = prune_old_telemetry_rows(db_path, keep_days=90)
             pruned = rotate_daily_backups(bdir, keep=DEFAULT_BACKUP_RETENTION_DAYS)
             events.append({
                 "task": "sqlite_daily_backup_and_maintenance",
                 "integrity": maint.get("integrity"),
                 "backup_path": bak_file,
                 "pruned_old_backups": pruned,
+                "pruned_telemetry_rows": sum(pruned_rows.values()),
             })
             if maint.get("integrity") != "ok":
                 _notify(f"🚨 ALERTA DE INTEGRIDADE DO BANCO SQLITE: {maint.get('integrity')}")

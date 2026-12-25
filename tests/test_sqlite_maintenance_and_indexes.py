@@ -15,7 +15,7 @@ def test_sqlite_pragmas_and_composite_indexes_without_redundancy(tmp_path):
     # Verifica PRAGMAs otimizados em escrita e leitura
     w_conn = connect_sqlite(db_path, readonly=False)
     try:
-        assert int(w_conn.execute("PRAGMA cache_size;").fetchone()[0]) == -16000
+        assert int(w_conn.execute("PRAGMA cache_size;").fetchone()[0]) == -8000
         assert int(w_conn.execute("PRAGMA temp_store;").fetchone()[0]) == 2
         assert int(w_conn.execute("PRAGMA foreign_keys;").fetchone()[0]) == 1
         assert int(w_conn.execute("PRAGMA mmap_size;").fetchone()[0]) > 0
@@ -25,7 +25,7 @@ def test_sqlite_pragmas_and_composite_indexes_without_redundancy(tmp_path):
     r_conn = connect_sqlite(db_path, readonly=True)
     try:
         assert int(r_conn.execute("PRAGMA query_only;").fetchone()[0]) == 1
-        assert int(r_conn.execute("PRAGMA cache_size;").fetchone()[0]) == -16000
+        assert int(r_conn.execute("PRAGMA cache_size;").fetchone()[0]) == -8000
         assert int(r_conn.execute("PRAGMA temp_store;").fetchone()[0]) == 2
 
         idx_names = {

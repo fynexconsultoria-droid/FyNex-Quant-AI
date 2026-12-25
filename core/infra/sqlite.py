@@ -50,7 +50,7 @@ def connect_sqlite(
     conn.row_factory = sqlite3.Row
     conn.execute(f"PRAGMA busy_timeout={int(timeout * 1000)};")
     if configure_pragmas:
-        conn.execute("PRAGMA cache_size=-16000;")
+        conn.execute("PRAGMA cache_size=-8000;")
         conn.execute("PRAGMA temp_store=MEMORY;")
         if db_path and db_path != ":memory:":
             conn.execute("PRAGMA mmap_size=67108864;")
