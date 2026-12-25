@@ -12,6 +12,9 @@ import threading
 from logging.handlers import RotatingFileHandler
 from typing import Optional
 
+# Evita chamada obsoleta ao `wmic.exe` do joblib/loky no Windows 11 / Python 3.14
+os.environ.setdefault("LOKY_MAX_CPU_COUNT", str(os.cpu_count() or 4))
+
 # Raiz do projeto (um nível acima de `core/`)
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 DEFAULT_DB_PATH = os.path.join(BASE_DIR, "trading_data.db")

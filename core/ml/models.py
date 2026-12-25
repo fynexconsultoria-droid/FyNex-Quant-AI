@@ -125,7 +125,7 @@ def _base_logit() -> Pipeline:
         steps=[
             ("winsor", CausalWinsorScaler(low_q=0.005, high_q=0.995)),
             ("scaler", RobustScaler(quantile_range=(10.0, 90.0))),
-            ("clf", LogisticRegression(C=0.35, solver="lbfgs", max_iter=400)),
+            ("clf", LogisticRegression(C=0.35, solver="lbfgs", max_iter=1000)),
         ]
     )
 
@@ -266,7 +266,7 @@ class ChronologicalStackingModel:
             y_oof = np.concatenate(oof_y_rows)
             if len(np.unique(y_oof)) == 2 and len(y_oof) >= 40:
                 try:
-                    meta = LogisticRegression(C=0.4, solver="lbfgs", max_iter=300)
+                    meta = LogisticRegression(C=0.4, solver="lbfgs", max_iter=1000)
                     meta.fit(M_oof, y_oof)
                     coefs = np.asarray(meta.coef_[0], dtype=float)
                     # Trava anti-inversão: aceita meta-learner apenas se soma dos pesos for estritamente positiva

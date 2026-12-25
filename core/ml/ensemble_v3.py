@@ -50,7 +50,7 @@ class HybridStackingV3:
         logits = _to_logit(P)
 
         if len(np.unique(y_arr)) == 2 and len(y_arr) >= 40:
-            lr = LogisticRegression(C=self.C, solver="lbfgs", max_iter=300)
+            lr = LogisticRegression(C=self.C, solver="lbfgs", max_iter=1000)
             lr.fit(logits, y_arr)
             coefs = np.asarray(lr.coef_[0], dtype=float)
             # Trava anti-inversão: aceita meta-learner apenas se todos os pesos forem não-negativos relevantes
@@ -152,7 +152,7 @@ class MetaLabelingFilter:
         std = np.std(X_f, axis=0)
         self.scales_ = np.where(std > 1e-6, std, 1.0)
         X_sc = np.clip((X_f - self.medians_) / self.scales_, -5.0, 5.0)
-        lr = LogisticRegression(C=self.C, solver="lbfgs", max_iter=300)
+        lr = LogisticRegression(C=self.C, solver="lbfgs", max_iter=1000)
         lr.fit(X_sc, y)
         self.clf_ = lr
         return self

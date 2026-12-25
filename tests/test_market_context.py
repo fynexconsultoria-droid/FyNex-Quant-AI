@@ -106,3 +106,25 @@ def test_key_price_levels_penalizes_buy_near_resistance(tmp_path):
     assert ctx_buy["level_zone"] == "NEAR_RESISTANCE"
     assert ctx_buy["score_delta"] < 0
     assert any("resistência" in n.lower() for n in ctx_buy["notes"])
+
+
+def test_dashboard_market_context_api_returns_readiness_and_assets(tmp_path, monkeypatch):
+    """Rota GET /api/ai/market-context deve retornar live_readiness e lista de ativos com PDH/PDL."""
+    from fastapi.testclient import TestClient
+    from dashboard import server as dash_server
+
+    db_path = str(tmp_path / "dash_mc.db")
+    store = MarketContextStore(db_path=db_path)
+    df = _make_session_candles(100.0, daily_step=0.01, close_kick=0.005, days=8)
+    store.refresh_symbol_from_candles("BTC/USDT", df, timeframe="4h")
+
+    monkeypatch.setattr(dash_server, "DB_PATH", db_path)
+    client = TestClient(dash_server.app)
+    resp = client.get("/api/ai/market-context?limit=10")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert "live_readiness" in body
+    assert body["live_readiness"]["goal_trades"] == 30
+    assert len(body["assets"]) >= 1
+    assert body["assets"][0]["symbol"] == "BTC/USDT"
+    assert body["assets"][0]["pdh"] is not None
