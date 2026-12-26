@@ -384,7 +384,26 @@ class MicroBankrollManager:
 
         # Drawdown Breaker: reduz risco pela metade se cair >12% do pico ou 2+ perdas seguidas
         dd_from_peak_pct = round(max(0.0, ((hwm_usd - eq_usd) / max(0.01, hwm_usd)) * 100.0), 2)
-        drawdown_shield_active = (dd_from_peak_pct >= 12.0) or (consecutive_losses >= 2)
+        stage_floor_usd = round(init_usd * float(stage_info["floor_mult"]), 2)
+        ratchet_floor_usd = round(float(cfg.get("ratchet_floor_usd", 0.0)), 2)
+        protected_floor_usd = round(max(stage_floor_usd, ratchet_floor_usd), 2)
+        protected_floor_brl = round(protected_floor_usd * rate, 2)
+        ratchet_floor_brl = round(ratchet_floor_usd * rate, 2)
+
+        # Modo Recuperação de Piso (evita deadlock eterno por quedas leves/spread abaixo do piso):
+        # queda leve abaixo do piso ativa escudo de 50% de risco em vez de congelar 100% das entradas;
+        # bloqueio total só dispara em queda severa (>15% abaixo do piso na Demo, >8% na Conta Real).
+        hard_floor_mult = 0.92 if self.account == "live" else 0.85
+        hard_floor_usd = round(protected_floor_usd * hard_floor_mult, 2)
+        below_soft_floor = bool(
+            (stage_info["stage"] >= 2 or cfg["cycles_completed"] >= 1)
+            and eq_usd <= protected_floor_usd
+            and not using_initial
+        )
+        floor_recovery_mode = bool(below_soft_floor and eq_usd > hard_floor_usd)
+        floor_breached = bool(below_soft_floor and eq_usd <= hard_floor_usd)
+
+        drawdown_shield_active = (dd_from_peak_pct >= 12.0) or (consecutive_losses >= 2) or floor_recovery_mode
         eff_risk_pct = stage_info["risk_per_trade_pct"] * (0.5 if drawdown_shield_active else 1.0)
         eff_risk_pct = round(max(1.0, eff_risk_pct), 2)
 
@@ -392,19 +411,9 @@ class MicroBankrollManager:
         risk_brl = round(risk_usd * rate, 2)
         daily_loss_limit_usd = round(eq_usd * (stage_info["max_daily_loss_pct"] / 100.0), 2)
         daily_loss_limit_brl = round(daily_loss_limit_usd * rate, 2)
-        stage_floor_usd = round(init_usd * float(stage_info["floor_mult"]), 2)
-        ratchet_floor_usd = round(float(cfg.get("ratchet_floor_usd", 0.0)), 2)
-        protected_floor_usd = round(max(stage_floor_usd, ratchet_floor_usd), 2)
-        protected_floor_brl = round(protected_floor_usd * rate, 2)
-        ratchet_floor_brl = round(ratchet_floor_usd * rate, 2)
 
         daily_limit_hit = float(today_pnl_usd) <= -daily_loss_limit_usd
         target_reached = eq_usd >= target_usd
-        floor_breached = bool(
-            (stage_info["stage"] >= 2 or cfg["cycles_completed"] >= 1)
-            and eq_usd <= protected_floor_usd
-            and not using_initial
-        )
         locked_for_new_entries = bool(
             (target_reached and cfg["lock_on_target"] and not cfg["auto_advance_cycle"])
             or daily_limit_hit

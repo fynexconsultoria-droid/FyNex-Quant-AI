@@ -169,3 +169,24 @@ def test_xtb_desk_cent_micro_contracts_and_baseline_150_brl(tmp_path):
     assert snap_after["realized_pnl_usd"] == pytest.approx(0.0)
     assert snap_after["balance_usd"] == pytest.approx(DEFAULT_XTB_CAPITAL_USD)
     assert len(snap_after["recent_trades"]) == 1
+
+
+def test_micro_bankroll_floor_recovery_prevents_deadlock_on_mild_dip(tmp_path):
+    """Queda leve abaixo do piso blindado ativa recuperação (risco pela metade) sem deadlock; queda severa trava."""
+    db_path = str(tmp_path / "micro_floor_rec.db")
+    mbm = MicroBankrollManager(db_path=db_path, account="demo")
+    mbm.update_config(initial_brl=300.0, target_multiplier=2.0, usd_brl_rate=5.0, auto_advance_cycle=True, reset_cycle=True)
+
+    # Avança para Ciclo #2 (saldo dobrou para $120 -> R$ 600, ratchet_floor ~ R$ 540 / $108)
+    p_adv = mbm.get_plan_status(current_equity_usd=120.0, realized_balance_usd=120.0)
+    assert p_adv["cycles_completed"] == 1
+    floor_usd = p_adv["protected_floor_usd"]
+
+    # Queda leve (-2% abaixo do piso): NÃO deve travar em deadlock, deve ativar escudo de risco (50%)
+    p_mild = mbm.get_plan_status(current_equity_usd=round(floor_usd * 0.98, 2))
+    assert p_mild["locked_for_new_entries"] is False
+    assert p_mild["drawdown_shield_active"] is True
+
+    # Queda severa (-18% abaixo do piso na Demo): trava para proteger capital
+    p_severe = mbm.get_plan_status(current_equity_usd=round(floor_usd * 0.82, 2))
+    assert p_severe["locked_for_new_entries"] is True

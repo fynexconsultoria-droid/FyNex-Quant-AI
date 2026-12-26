@@ -474,7 +474,7 @@ class StockAITrader(ScannerTraderMixin):
         self,
         db_path: str,
         symbols: Tuple[str, ...] = EXNESS_STOCK_SYMBOLS,
-        min_score: float = 76.0,
+        min_score: float = 72.0,
         max_open_stock_positions: int = 3,
         max_per_sector: int = 1,
         leverage: int = 10,

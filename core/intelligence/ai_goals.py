@@ -856,13 +856,13 @@ def evaluate_goal_posture(
     if drift["drift_detected"]:
         mode = "RECOVERY"
         score_delta = 8.0
-        min_adx_floor = 24.0
+        min_adx_floor = 18.0
         label = "🔄 Recuperação & Readaptação — Exigindo Setup A+"
         reason = "; ".join(drift["reasons"])
     elif regime["regime"] == "SIDEWAYS_CHOP":
         mode = "ANTI_CHOP"
         score_delta = 6.0
-        min_adx_floor = 24.0
+        min_adx_floor = 18.0
         label = "🧱 Lateralização Detectada — Proteção Anti-Chop"
         reason = f"ADX={regime['adx_14']} e BB={regime['bb_width']*100:.2f}% em {regime['symbol']}"
     elif stagnation["stagnation_detected"] and in_clean_trend:
