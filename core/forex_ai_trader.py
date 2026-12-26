@@ -402,10 +402,10 @@ class ForexAITrader(ScannerTraderMixin):
         self,
         db_path: str,
         pairs: Tuple[str, ...] = FOREX_AI_PAIRS,
-        min_score: float = 74.0,
+        min_score: float = 68.0,
         forex_min_score: Optional[float] = None,
         forex_min_adx: float = 18.0,
-        max_open_forex_positions: int = 2,
+        max_open_forex_positions: int = 3,
         leverage: int = 20,
         sl_cooldown_hours: float = 8.0,
         timeframe: str = "4h",
@@ -423,11 +423,11 @@ class ForexAITrader(ScannerTraderMixin):
         # liberando o foco de capital para Commodities e Índices de maior potencial.
         if forex_min_score is not None:
             self.forex_min_score = float(forex_min_score)
-        elif self.min_score >= 70.0:
-            self.forex_min_score = max(self.min_score + 8.0, 82.0)
+        elif self.min_score >= 68.0:
+            self.forex_min_score = max(self.min_score + 6.0, 74.0)
         else:
             self.forex_min_score = self.min_score
-        self.forex_min_adx = float(forex_min_adx) if self.min_score >= 75.0 else 0.0
+        self.forex_min_adx = float(forex_min_adx) if self.min_score >= 68.0 else 0.0
         self.max_open_forex_positions = max_open_forex_positions
         self.leverage = leverage
         self.sl_cooldown_hours = max(0.0, float(sl_cooldown_hours))

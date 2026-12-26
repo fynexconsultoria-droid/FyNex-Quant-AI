@@ -256,7 +256,7 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
 
         exp_edge = AdaptiveExperienceEngine(runner.db.db_path).evaluate_contextual_edge(
             symbol=runner.symbol,
-            side="BUY" if pred == 1 else "SELL",
+            side="BUY",
             macro_snapshot=runner.last_macro,
         )
         if exp_edge.get("learned_reasons"):
@@ -274,7 +274,7 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
 
         ms_eval = MicrostructureStore(runner.db.db_path).evaluate_microstructure_risk(
             symbol=runner.symbol,
-            side="BUY" if pred == 1 else "SELL",
+            side="BUY",
         )
         if ms_eval.get("warnings"):
             exp_edge["confidence_adj"] = float(exp_edge.get("confidence_adj") or 0.0) + float(ms_eval["confidence_adj"])
@@ -294,7 +294,7 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
         mc_store.refresh_symbol_from_candles(runner.symbol, full_history_df, timeframe=runner.timeframe)
         mc_eval = mc_store.evaluate_entry_context(
             symbol=runner.symbol,
-            side="BUY" if pred == 1 else "SELL",
+            side="BUY",
             timeframe=runner.timeframe,
             macro_snapshot=runner.last_macro,
         )
@@ -313,11 +313,27 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
     except Exception:
         pass
 
-    min_floor = 0.36 if runner.final_mode != "live" else 0.45
-    effective_confidence = min(
-        0.88,
-        max(min_floor, base_conf + effective_macro_adj + learned["confidence_penalty"] + float(exp_edge.get("confidence_adj") or 0.0)),
+    # Teto no empilhamento de ajustes ([-8%, +8%]) para evitar paralisia por soma de 4 filtros
+    stacked_adj = max(
+        -0.08,
+        min(
+            0.08,
+            effective_macro_adj + learned["confidence_penalty"] + float(exp_edge.get("confidence_adj") or 0.0),
+        ),
     )
+    # Em tendência de alta limpa no Demo, aplica régua profissional baseada em Valor Esperado (EV > 0):
+    # com TP/SL ~ 1.75:1 (breakeven ~36%), entrar a partir de ~44% já tem expectativa matemática positiva.
+    if (
+        runner.final_mode != "live"
+        and float(feat_dict.get("ema_trend_ratio", 0.0) or 0.0) > 0.0
+        and float(feat_dict.get("htf_ema_trend_ratio", 0.0) or 0.0) > 0.0
+    ):
+        ev_be = float(dyn_sl) / max(1e-6, float(dyn_tp) + float(dyn_sl))
+        pro_trend_cap = max(0.42, min(0.54, round(ev_be + 0.08, 2)))
+        base_conf = min(base_conf, pro_trend_cap)
+
+    min_floor = 0.36 if runner.final_mode != "live" else 0.45
+    effective_confidence = min(0.85, max(min_floor, base_conf + stacked_adj))
     if im_eval.get("drivers"):
         logger.info(
             f"   🌐 [INTERMERCADOS & POLÍTICA | {runner.symbol}] {im_eval['regime']} "
@@ -508,7 +524,7 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
             open_kwargs["side"] = "SELL"
         runner.positions.try_open(current_price, active_ver, prob_side, **open_kwargs)
 
-    buy_signal_triggered = (decision_prob_up >= effective_confidence) and (pred == 1 or effective_confidence < 0.50)
+    buy_signal_triggered = decision_prob_up >= effective_confidence
     if not runner.positions.in_position and buy_signal_triggered:
         _dispatch_entry("BUY", decision_prob_up)
     elif not runner.positions.in_position and active_short_model is not None and active_short_cols:
@@ -539,16 +555,17 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                     except (TypeError, ValueError):
                         pass
                 # Para SHORT, ajuste macro negativo (bearish) ajuda a entrada (inverte sinal do macro)
+                short_adj = max(-0.08, min(0.08, -effective_macro_adj + learned["confidence_penalty"]))
                 effective_short_conf = min(
                     0.88,
-                    max(min_floor, s_base_conf - effective_macro_adj + learned["confidence_penalty"]),
+                    max(min_floor, s_base_conf + short_adj),
                 )
                 logger.info(
                     f"   📉 [MODELO SHORT v{active_short_ver}] "
                     f"{'VENDA (1)' if s_pred == 1 else 'NEUTRO (0)'} "
                     f"[Prob. Queda: {s_prob_short:.1%} | Filtro: {effective_short_conf:.1%}]"
                 )
-                if s_prob_short >= effective_short_conf and (s_pred == 1 or effective_short_conf < 0.50):
+                if s_prob_short >= effective_short_conf:
                     _dispatch_entry("SELL", s_prob_short)
                     return
         except Exception as short_err:

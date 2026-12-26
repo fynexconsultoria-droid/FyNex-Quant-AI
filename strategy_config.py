@@ -91,7 +91,7 @@ STRATEGY_PROFILES: Dict[str, StrategyProfile] = {
         tp_pct=0.0300,
         sl_pct=0.0170,
         horizon_candles=12,  # 12 × 4h = 48h (máximo 2 dias de operação)
-        confidence=0.65,
+        confidence=0.52,
         retrain_every=6,
         use_atr_barriers=True,
         atr_tp_mult=2.2,

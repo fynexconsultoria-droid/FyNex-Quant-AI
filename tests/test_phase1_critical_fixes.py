@@ -410,3 +410,138 @@ def test_optimal_threshold_from_champion_metrics_applied_in_inference(tmp_path, 
     bot_inference.run_inference(runner, now_ms + 59 * 14_400_000, 45590.0, 45590.0)
     assert len(opened) == 1
     assert opened[0][2] == 0.52
+
+
+def test_inference_caps_stacked_penalties_and_evaluates_buy_side(tmp_path, monkeypatch):
+    """Filtros empilhados devem ser limitados a +/-8% e sempre consultados com side='BUY' para o limiar BUY."""
+    import threading
+
+    db_path = str(tmp_path / "bot_cap.db")
+    db = TradingDatabase(db_path=db_path)
+    now_ms = 1_797_900_000_000
+    rows = [
+        {
+            "timestamp": pd.Timestamp(now_ms + i * 14_400_000, unit="ms"),
+            "open": 45000.0 + i * 10.0,
+            "high": 45020.0 + i * 10.0,
+            "low": 44980.0 + i * 10.0,
+            "close": 45005.0 + i * 10.0,
+            "volume": 100.0 + i,
+        }
+        for i in range(60)
+    ]
+    db.save_candles("BTC/USDT", "4h", pd.DataFrame(rows))
+
+    opened = []
+    seen_sides: list[str] = []
+
+    class _DummyErrorLearning:
+        def evaluate_setup_against_lessons(self, **kw):
+            return {"sl_atr_boost": 1.0, "confidence_penalty": 0.0, "size_multiplier": 1.0, "matched_lessons": []}
+
+        def save_decision_snapshot(self, **kw):
+            return None
+
+    class _DummyPositions:
+        in_position = False
+        trade_amount_usdt = 50.0
+        risk = None
+
+        def try_open(self, price, ver, prob, **kw):
+            opened.append((price, ver, prob))
+
+    class _DummyProfile:
+        tp_pct = 0.030
+        sl_pct = 0.017
+        max_sl_pct = 0.030
+        use_atr_barriers = False
+
+    class _DummyRunner:
+        symbol = "BTC/USDT"
+        timeframe = "4h"
+        account = "demo"
+        final_mode = "paper"
+        horizon_candles = 6
+        active_confidence = 0.52
+        retrain_every_n_candles = 5
+        candles_since_retrain = 0
+        observation_mode = False
+        model = object()
+        feature_cols = ["atr_pct", "ema_trend_ratio", "htf_ema_trend_ratio"]
+        model_version = 9
+        champion_metrics = {"optimal_threshold": 0.48}
+        last_macro = {"available": True, "confidence_adjustment": 0.06}
+        model_lock = threading.Lock()
+        profile = _DummyProfile()
+        positions = _DummyPositions()
+        error_learning = _DummyErrorLearning()
+
+        def __init__(self, database):
+            self.db = database
+
+        def _hot_reload_newer_disk_model(self):
+            return None
+
+    runner = _DummyRunner(db)
+    monkeypatch.setattr(bot_inference, "_tb_attr", lambda name, default: default)
+    monkeypatch.setattr(
+        bot_inference,
+        "build_bot_features",
+        lambda r, fn, df: (
+            pd.DataFrame([{"atr_pct": 0.01, "ema_trend_ratio": 0.01, "htf_ema_trend_ratio": 0.01}]),
+            ["atr_pct", "ema_trend_ratio", "htf_ema_trend_ratio"],
+        ),
+    )
+    # pred=0 mesmo com prob_up=0.58 (modelo interno pode usar cutoff > 0.58)
+    monkeypatch.setattr(bot_inference, "predict_signal", lambda m, x: (0, 0.42, 0.58))
+    monkeypatch.setattr(
+        "core.macro_intelligence.fetch_macro_snapshot",
+        lambda: {"available": True, "confidence_adjustment": 0.06, "regime": "CAUTELA"},
+    )
+    monkeypatch.setattr(
+        "core.intelligence.intermarket.evaluate_intermarket_and_policy",
+        lambda sym, macro: {"regime": "RISK_OFF", "confidence_adj": 0.06, "intermarket_score": -10, "policy_score": 0, "drivers": []},
+    )
+
+    class _FakeExp:
+        def __init__(self, *a, **kw):
+            pass
+
+        def evaluate_contextual_edge(self, *, symbol, side, **kw):
+            seen_sides.append(f"exp:{side}")
+            return {"confidence_adj": 0.06, "reason": "test"}
+
+    class _FakeMktCtx:
+        def __init__(self, *a, **kw):
+            pass
+
+        def refresh_symbol_from_candles(self, *a, **kw):
+            return None
+
+        def evaluate_entry_context(self, *, symbol, side, **kw):
+            seen_sides.append(f"ctx:{side}")
+            return {
+                "confidence_adj": 0.06,
+                "size_multiplier": 1.0,
+                "expected_open": "NEUTRO",
+                "open_bias_score": 0.0,
+                "open_up_prob": 0.5,
+                "valuation_state": "NEUTRO",
+                "notes": [],
+            }
+
+    monkeypatch.setattr("core.intelligence.adaptive_memory.AdaptiveExperienceEngine", _FakeExp)
+    monkeypatch.setattr("core.intelligence.market_context.MarketContextStore", _FakeMktCtx)
+    monkeypatch.setattr("core.entry_guard.evaluate_entry_safety", lambda **kw: (True, []))
+    monkeypatch.setattr("core.entry_guard.compute_safe_position_size", lambda **kw: (50.0, 1.0, []))
+    monkeypatch.setattr(
+        "core.trading.broker_equity.compute_exness_dynamic_order_amount",
+        lambda **kw: {"allowed": True, "equity_usd": None, "amount_usdt": 50.0},
+    )
+
+    bot_inference.run_inference(runner, now_ms + 59 * 14_400_000, 45590.0, 45590.0)
+    assert seen_sides == ["exp:BUY", "ctx:BUY"]
+    # Sem o teto de +0.08, effective_confidence seria 0.48 + 0.24 = 0.72 e bloquearia prob_up=0.58;
+    # com o teto de +0.08, effective_confidence = 0.56 <= 0.58 -> entrada aprovada!
+    assert len(opened) == 1
+    assert opened[0][2] == 0.58
