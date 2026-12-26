@@ -22,6 +22,7 @@ from core.infra.utils import to_float as _safe_float
 from core.logging_setup import DEFAULT_DB_PATH, logger
 
 _EQUITY_CACHE: TTLCache[str, Dict[str, Any]] = TTLCache(max_size=8, default_ttl=15.0)
+_CASHFLOW_SYNC_LAST_TS: Dict[str, float] = {}
 
 _CENT_CURRENCIES = {"USC", "USX", "CENT", "USCENT"}
 
@@ -217,6 +218,20 @@ def fetch_exness_account_equity(
                                 }
                                 _persist_exness_snapshot(db, acc, snap)
                                 _EQUITY_CACHE.set(cache_key, snap)
+                                # Sincroniza depósitos/saques da Exness MT5 (throttled a cada 120s)
+                                now_sync_ts = time.time()
+                                if (now_sync_ts - _CASHFLOW_SYNC_LAST_TS.get(cache_key, 0.0)) >= 120.0:
+                                    _CASHFLOW_SYNC_LAST_TS[cache_key] = now_sync_ts
+                                    try:
+                                        from core.trading.cashflow_tracker import AccountCashflowTracker
+
+                                        AccountCashflowTracker(db_path=db_path).sync_from_mt5(
+                                            acc,
+                                            current_equity_usd=snap["equity_usd"],
+                                            login=str(snap.get("login") or ""),
+                                        )
+                                    except Exception as cf_err:
+                                        logger.debug(f"[EXNESS CASHFLOW] Sync ignorado ({acc}): {cf_err}")
                                 return dict(snap)
         except Exception as exc:
             logger.debug(f"[EXNESS EQUITY] Falha ao consultar saldo ao vivo ({acc}): {exc}")
@@ -328,13 +343,15 @@ def compute_exness_dynamic_order_amount(
                 mbm.update_config(account_type=detected_type)
                 mb_cfg = mbm.get_config()
 
-        # Banca de trabalho do Micro-Caixa: NUNCA acima do saldo livre real na Exness,
-        # e limitada à referência oficial configurada (ex.: R$ 300 -> US$ 52,63) quando o saldo
-        # de teste/depósito na corretora for maior que o ciclo ativo.
+        # Banca de trabalho do Micro-Caixa:
+        # - Quando `use_full_broker_balance=True`, utiliza 100% do saldo real disponível na Exness
+        #   (sem teto artificial de R$ 300 / $50), mantendo toda a gestão de risco por trade e limite diário.
+        # - Quando `use_full_broker_balance=False`, mantém o teto do ciclo configurado (`cycle_cap_usd`).
         bal_val = float(snap.get("balance_usd") or eq_val)
-        effective_micro_eq = min(eq_val, free_val, bal_val)
+        use_full_bal = bool(mb_cfg.get("use_full_broker_balance", False))
+        effective_micro_eq = min(eq_val, bal_val) if use_full_bal else min(eq_val, free_val, bal_val)
         cycle_cap_usd = max(float(mb_cfg.get("initial_usd", 52.63)), float(mb_cfg.get("high_water_usd", mb_cfg.get("initial_usd", 52.63))))
-        if mb_cfg.get("enabled") and effective_micro_eq > cycle_cap_usd:
+        if mb_cfg.get("enabled") and (not use_full_bal) and effective_micro_eq > cycle_cap_usd:
             effective_micro_eq = cycle_cap_usd
 
         if mb_cfg.get("enabled") and effective_micro_eq <= max(150.0, float(mb_cfg.get("target_usd", 105.0)) * 1.5):
@@ -393,7 +410,23 @@ def compute_exness_dynamic_order_amount(
     except Exception as exc:
         logger.debug(f"[EXNESS EQUITY] Fallback fora do Micro-Caixa: {exc}")
 
-    # 2. Bancas maiores na Exness (Demo ou Real escalada): risco proporcional ao saldo real disponível
+    # 2. Bancas maiores na Exness (Demo com saldo total ou Real escalada): risco proporcional ao saldo real disponível
+    daily_loss_cap_usd = round(eq_val * 0.05, 2)
+    if float(today_pnl_usd) <= -daily_loss_cap_usd and daily_loss_cap_usd > 0:
+        return {
+            "allowed": False,
+            "reason": (
+                f"Limite diário de perda atingido na Exness {acc.upper()} "
+                f"(Hoje: ${today_pnl_usd:.2f} <= -${daily_loss_cap_usd:.2f}, 5% de ${eq_val:.2f})."
+            ),
+            "amount_usdt": 0.0,
+            "equity_usd": eq_val,
+            "free_margin_usd": free_val,
+            "currency": snap.get("currency", "USD"),
+            "source": source,
+            "note": "Bloqueado por limite diário de perda (5%)",
+            "micro_plan_meta": None,
+        }
     eff_risk_pct = max(0.5, min(5.0, float(risk_pct_default)))
     if consecutive_losses >= 2:
         eff_risk_pct *= 0.5

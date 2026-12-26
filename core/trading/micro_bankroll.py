@@ -142,6 +142,7 @@ class MicroBankrollManager:
             acc_type = DEFAULT_MICRO_ACCOUNT_TYPE
         auto_advance = _safe_bool(self.db.get_account_setting(self._k("auto_advance_cycle"), "1"), True)
         lock_on_target = _safe_bool(self.db.get_account_setting(self._k("lock_on_target"), "0"), False)
+        use_full_broker_balance = _safe_bool(self.db.get_account_setting(self._k("use_full_broker_balance"), "0"), False)
         max_single_risk_cap = max(2.0, min(10.0, _safe_float(self.db.get_account_setting(self._k("max_single_risk_pct"), "5.5"), 5.5)))
         cycles_done = max(0, int(_safe_float(self.db.get_account_setting(self._k("cycles_completed"), "0"), 0)))
         initial_usd = round(initial_brl / usd_brl, 2)
@@ -168,6 +169,7 @@ class MicroBankrollManager:
             "account_type": acc_type,
             "auto_advance_cycle": auto_advance,
             "lock_on_target": lock_on_target,
+            "use_full_broker_balance": use_full_broker_balance,
             "max_single_risk_cap_pct": round(max_single_risk_cap, 2),
             "high_water_usd": round(high_water_usd, 2),
             "ratchet_floor_usd": round(ratchet_floor_usd, 2),
@@ -184,6 +186,7 @@ class MicroBankrollManager:
         usd_brl_rate: Optional[float] = None,
         lock_on_target: Optional[bool] = None,
         auto_advance_cycle: Optional[bool] = None,
+        use_full_broker_balance: Optional[bool] = None,
         reset_cycle: bool = False,
     ) -> Dict[str, Any]:
         cfg = self.get_config()
@@ -196,6 +199,7 @@ class MicroBankrollManager:
             new_type = "standard"
         new_lock = cfg["lock_on_target"] if lock_on_target is None else bool(lock_on_target)
         new_auto = cfg["auto_advance_cycle"] if auto_advance_cycle is None else bool(auto_advance_cycle)
+        new_full = cfg["use_full_broker_balance"] if use_full_broker_balance is None else bool(use_full_broker_balance)
         if lock_on_target is True and auto_advance_cycle is None:
             new_auto = False
 
@@ -208,6 +212,7 @@ class MicroBankrollManager:
         self.db.set_account_setting(self._k("account_type"), new_type)
         self.db.set_account_setting(self._k("lock_on_target"), "1" if new_lock else "0")
         self.db.set_account_setting(self._k("auto_advance_cycle"), "1" if new_auto else "0")
+        self.db.set_account_setting(self._k("use_full_broker_balance"), "1" if new_full else "0")
         if reset_cycle:
             self.db.set_account_setting(self._k("origin_brl"), f"{new_brl:.2f}")
             self.db.set_account_setting(self._k("cycles_completed"), "0")
@@ -517,6 +522,8 @@ class MicroBankrollManager:
             "protected_floor_usd": protected_floor_usd,
             "protected_floor_brl": protected_floor_brl,
             "ratchet_floor_brl": ratchet_floor_brl,
+            "floor_breached": floor_breached,
+            "floor_recovery_mode": floor_recovery_mode,
             "drawdown_from_peak_pct": dd_from_peak_pct,
             "drawdown_shield_active": drawdown_shield_active,
             "locked_for_new_entries": locked_for_new_entries,
@@ -582,7 +589,7 @@ class MicroBankrollManager:
                 ),
                 "plan": plan,
             }
-        if (st["stage"] >= 2 or cfg["cycles_completed"] >= 1) and current_equity_usd <= plan["protected_floor_usd"]:
+        if plan["floor_breached"]:
             return {
                 "allowed": False,
                 "reason": (

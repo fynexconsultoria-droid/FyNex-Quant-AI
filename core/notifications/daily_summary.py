@@ -334,6 +334,26 @@ def build_daily_summary(
     except Exception:
         pass
 
+    try:
+        from core.trading.cashflow_tracker import AccountCashflowTracker
+
+        cf = AccountCashflowTracker(db_path=path).get_summary(account="demo")
+        if cf.get("deposits_count", 0) > 0 or cf.get("withdrawals_count", 0) > 0:
+            lines.append("")
+            lines.append("💼 Fluxo de Caixa Exness (Demo):")
+            lines.append(
+                f"  Depósitos: ${cf['total_deposited_usd']:.2f} | "
+                f"Saques: ${cf['total_withdrawn_usd']:.2f} | "
+                f"Líquido: ${cf['net_invested_usd']:.2f}"
+            )
+            if cf.get("true_trading_pnl_usd") is not None:
+                lines.append(
+                    f"  PnL Real de Trading: ${cf['true_trading_pnl_usd']:+.2f} "
+                    f"({cf['true_roi_pct']:+.2f}%)"
+                )
+    except Exception:
+        pass
+
     return {
         "date": date_key,
         "date_label": date_label,

@@ -500,6 +500,7 @@ from core.mt5.orders import (  # noqa: E402, F401
     check_mt5_spread_safety,
     close_mt5_position,
     execute_mt5_market_order,
+    fetch_mt5_balance_operations,
     get_mt5_account_summary,
     get_mt5_position_close_deal,
     list_mt5_open_positions,

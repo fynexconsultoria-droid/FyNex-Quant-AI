@@ -823,3 +823,65 @@ def modify_mt5_position_sl_tp(
         if result is None or code != done_code:
             return {"success": False, "retcode": code, "message": f"Falha ao atualizar SL/TP da posição #{ticket} (retcode={code})."}
         return {"success": True, "ticket": int(ticket), "sl_price": new_sl, "tp_price": new_tp}
+
+
+def fetch_mt5_balance_operations(
+    *,
+    days_back: int = 120,
+    env_path: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Lê do histórico oficial do MetaTrader 5 todas as operações de saldo
+    (`DEAL_TYPE_BALANCE` = depósitos e saques realizados na plataforma Exness),
+    sempre convertidas para USD real (`USC` ÷ 100).
+    """
+    from datetime import datetime, timedelta, timezone
+
+    with _MT5_LOCK:
+        mt5, _ = connect_mt5(env_path=env_path)
+        if mt5 is None or not hasattr(mt5, "history_deals_get"):
+            return []
+        try:
+            info = mt5.account_info() if hasattr(mt5, "account_info") else None
+            login = str(getattr(info, "login", "") or "").strip() if info is not None else ""
+            cur = str(getattr(info, "currency", "USD") or "USD").strip().upper() if info is not None else "USD"
+            usd_factor = _resolve_mt5_usd_factor(mt5)
+            now_utc = datetime.now(timezone.utc)
+            start_utc = now_utc - timedelta(days=max(1, int(days_back)))
+            deals = mt5.history_deals_get(start_utc, now_utc)
+        except Exception as exc:
+            logger.debug(f"[MT5 BALANCE OPS] Falha ao ler histórico de saldo: {exc}")
+            return []
+
+        if not deals:
+            return []
+
+        balance_type = getattr(mt5, "DEAL_TYPE_BALANCE", 2)
+        ops: List[Dict[str, Any]] = []
+        for d in deals:
+            if getattr(d, "type", None) != balance_type:
+                continue
+            raw_amt = float(getattr(d, "profit", 0.0) or 0.0)
+            if not math.isfinite(raw_amt) or abs(raw_amt) < 1e-6:
+                continue
+            signed_usd = round(raw_amt * usd_factor, 4)
+            ts_sec = int(getattr(d, "time", 0) or 0)
+            occurred_at = (
+                datetime.fromtimestamp(ts_sec, tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+                if ts_sec > 0
+                else now_utc.strftime("%Y-%m-%d %H:%M:%S UTC")
+            )
+            ops.append({
+                "deal_ticket": str(int(getattr(d, "ticket", 0) or 0)),
+                "login": login,
+                "flow_type": "DEPOSIT" if signed_usd > 0 else "WITHDRAWAL",
+                "amount_usd": round(abs(signed_usd), 2),
+                "signed_amount_usd": round(signed_usd, 2),
+                "amount_raw": round(raw_amt, 2),
+                "currency": cur,
+                "comment": str(getattr(d, "comment", "") or "").strip(),
+                "occurred_at": occurred_at,
+                "timestamp_sec": ts_sec,
+            })
+        ops.sort(key=lambda item: (item["timestamp_sec"], item["deal_ticket"]))
+        return ops

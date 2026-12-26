@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from core import ai_chat, error_learning, macro_intelligence
 from dashboard.schemas import (
@@ -375,3 +376,48 @@ def get_ai_market_context(limit: int = Query(default=14, ge=4, le=40)):
         },
         "assets": assets,
     }
+
+
+@router.get("/api/ai/cashflows")
+def get_ai_cashflows(
+    account: str = Query(default="demo", pattern="^(demo|live)$"),
+    limit: int = Query(default=20, ge=1, le=100),
+):
+    """Retorna depósitos, saques, capital líquido investido e PnL real de trading (sem distorção por aportes/retiradas)."""
+    from core.trading.cashflow_tracker import AccountCashflowTracker
+    from core.trading.micro_bankroll import MicroBankrollManager
+
+    db_path = _db_path()
+    tracker = AccountCashflowTracker(db_path=db_path)
+    summary = tracker.get_summary(account=account, limit=limit)
+    mb_cfg = MicroBankrollManager(db_path=db_path, account=account).get_config()
+    summary["use_full_broker_balance"] = bool(mb_cfg.get("use_full_broker_balance", False))
+    summary["initial_usd"] = mb_cfg.get("initial_usd")
+    summary["high_water_usd"] = mb_cfg.get("high_water_usd")
+    summary["ratchet_floor_usd"] = mb_cfg.get("ratchet_floor_usd")
+    return summary
+
+
+class ManualCashflowPayload(BaseModel):
+    account: str = Field(default="demo", pattern="^(demo|live)$")
+    flow_type: str = Field(..., pattern="^(DEPOSIT|WITHDRAWAL)$")
+    amount_usd: float = Field(..., gt=0.0, le=1_000_000.0)
+    comment: str = Field(default="", max_length=200)
+    rebalance_bankroll: bool = True
+
+
+@router.post("/api/ai/cashflows/manual", dependencies=[Depends(require_csrf)])
+def record_manual_cashflow(payload: ManualCashflowPayload):
+    """Registra manualmente um depósito ou saque e rebalanceia o gerenciamento de caixa."""
+    from core.trading.cashflow_tracker import AccountCashflowTracker
+
+    tracker = AccountCashflowTracker(db_path=_db_path())
+    res = tracker.record_cashflow(
+        account=payload.account,
+        flow_type=payload.flow_type,
+        amount_usd=payload.amount_usd,
+        comment=payload.comment or "Registro manual via Dashboard",
+        source="manual",
+        rebalance_bankroll=payload.rebalance_bankroll,
+    )
+    return {"status": "ok", "cashflow": res, "summary": tracker.get_summary(account=payload.account)}

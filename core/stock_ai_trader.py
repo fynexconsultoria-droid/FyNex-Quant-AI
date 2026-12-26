@@ -838,13 +838,14 @@ class StockAITrader(ScannerTraderMixin):
                         continue
 
                     if mbm_cfg.get("enabled"):
+                        use_full_bal = bool(mbm_cfg.get("use_full_broker_balance", False))
                         if has_broker_snap and broker_eq > 0:
-                            eq_now = max(1.0, min(broker_eq, broker_free, broker_bal))
+                            eq_now = max(1.0, min(broker_eq, broker_bal) if use_full_bal else min(broker_eq, broker_free, broker_bal))
                             cycle_cap = max(
                                 float(mbm_cfg["initial_usd"]),
                                 float(mbm_cfg.get("high_water_usd", mbm_cfg["initial_usd"])),
                             )
-                            if eq_now > cycle_cap:
+                            if (not use_full_bal) and eq_now > cycle_cap:
                                 eq_now = cycle_cap
                         else:
                             desk_snap = self.store.get_account_snapshot(read_only=True)

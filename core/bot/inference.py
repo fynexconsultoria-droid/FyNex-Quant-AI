@@ -471,6 +471,11 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                 if hasattr(mt5_broker, "get_mt5_symbol_spec")
                 else None
             )
+            from core.trading.micro_bankroll import MicroBankrollManager
+
+            demo_use_full = bool(
+                MicroBankrollManager(db_path=runner.db.db_path, account="demo").get_config().get("use_full_broker_balance", False)
+            )
             eq_res = compute_exness_dynamic_order_amount(
                 account="demo",
                 symbol=runner.symbol,
@@ -482,9 +487,13 @@ def run_inference(runner: Any, closed_ts: int, closed_close: float, current_pric
                 today_pnl_usd=daily_pnl,
                 consecutive_losses=consec_losses,
                 max_trade_amount_usdt=(
-                    runner.positions.risk.max_trade_amount_usdt
-                    if (runner.positions and runner.positions.risk)
-                    else None
+                    None
+                    if demo_use_full
+                    else (
+                        runner.positions.risk.max_trade_amount_usdt
+                        if (runner.positions and runner.positions.risk)
+                        else None
+                    )
                 ),
                 mt5_spec=demo_mt5_spec,
             )
