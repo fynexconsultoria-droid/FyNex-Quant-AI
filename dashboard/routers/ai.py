@@ -421,3 +421,18 @@ def record_manual_cashflow(payload: ManualCashflowPayload):
         rebalance_bankroll=payload.rebalance_bankroll,
     )
     return {"status": "ok", "cashflow": res, "summary": tracker.get_summary(account=payload.account)}
+
+
+@router.get("/api/ai/db-analytics")
+def get_ai_db_analytics(
+    timeframe: str = Query(default="4h", pattern="^(4h|1d)$"),
+    window_days: int = Query(default=30, ge=7, le=365),
+):
+    """Retorna estatísticas do Data Lake local, matriz de correlação intermercados e MAE/MFE real."""
+    from core.data.cold_lake import get_cold_lake_stats
+    from core.intelligence.db_analytics import DatabaseAnalyticsStore
+
+    store = DatabaseAnalyticsStore(db_path=_db_path())
+    summary = store.get_summary(timeframe=timeframe, window_days=window_days)
+    summary["cold_lake"] = get_cold_lake_stats()
+    return summary

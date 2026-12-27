@@ -119,20 +119,26 @@ def maintain_sqlite_database(
     vacuum: bool = False,
     analyze: bool = True,
     backup_path: Optional[str] = None,
+    compress_gzip: bool = False,
     timeout: float = 30.0,
 ) -> Dict[str, Any]:
     """
     Executa manutenção segura do banco SQLite:
-    - Backup online atômico opcional (`conn.backup()`)
+    - Backup online atômico opcional (`conn.backup()`), com compressão `.db.gz` opcional (~75% menor)
     - Checkpoint WAL (`PRAGMA wal_checkpoint(TRUNCATE)`)
     - Atualização de estatísticas (`ANALYZE` + `PRAGMA optimize`)
     - Compactação opcional (`VACUUM`) para recuperar páginas livres
     - Verificação completa de integridade (`PRAGMA integrity_check`)
     """
+    import gzip
+    import shutil
+
     if not db_path or not os.path.exists(db_path):
         raise FileNotFoundError(f"Banco SQLite não encontrado: {db_path}")
 
     size_before = os.path.getsize(db_path)
+    final_backup_path = backup_path or ""
+    want_gz = bool(compress_gzip) or (bool(backup_path) and str(backup_path).lower().endswith(".gz"))
     conn = sqlite3.connect(db_path, timeout=timeout, isolation_level=None)
     try:
         conn.execute(f"PRAGMA busy_timeout={int(timeout * 1000)};")
@@ -140,11 +146,30 @@ def maintain_sqlite_database(
             parent = os.path.dirname(os.path.abspath(backup_path))
             if parent:
                 os.makedirs(parent, exist_ok=True)
-            dst = sqlite3.connect(backup_path, timeout=timeout)
-            try:
-                conn.backup(dst)
-            finally:
-                dst.close()
+            if want_gz:
+                gz_target = backup_path if str(backup_path).lower().endswith(".gz") else f"{backup_path}.gz"
+                raw_tmp = gz_target[:-3] + ".tmp.db"
+                dst = sqlite3.connect(raw_tmp, timeout=timeout)
+                try:
+                    conn.backup(dst)
+                finally:
+                    dst.close()
+                try:
+                    with open(raw_tmp, "rb") as f_in, gzip.open(gz_target, "wb", compresslevel=6) as f_out:
+                        shutil.copyfileobj(f_in, f_out, length=1024 * 1024)
+                finally:
+                    try:
+                        os.remove(raw_tmp)
+                    except OSError:
+                        pass
+                final_backup_path = gz_target
+            else:
+                dst = sqlite3.connect(backup_path, timeout=timeout)
+                try:
+                    conn.backup(dst)
+                finally:
+                    dst.close()
+                final_backup_path = backup_path
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
         if analyze:
             conn.execute("ANALYZE;")
@@ -161,6 +186,11 @@ def maintain_sqlite_database(
         conn.close()
 
     size_after = os.path.getsize(db_path)
+    backup_size_mb = (
+        round(os.path.getsize(final_backup_path) / (1024 * 1024), 2)
+        if (final_backup_path and os.path.exists(final_backup_path))
+        else 0.0
+    )
     return {
         "db_path": db_path,
         "journal_mode": jmode,
@@ -170,7 +200,8 @@ def maintain_sqlite_database(
         "saved_mb": round((size_before - size_after) / (1024 * 1024), 2),
         "page_count": page_count,
         "freelist_count": freelist,
-        "backup_path": backup_path or "",
+        "backup_path": final_backup_path,
+        "backup_size_mb": backup_size_mb,
     }
 
 

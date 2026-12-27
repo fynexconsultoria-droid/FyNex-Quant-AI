@@ -80,11 +80,15 @@ def prune_old_telemetry_rows(db_path: str, *, keep_days: int = 90) -> Dict[str, 
 
 
 def rotate_daily_backups(backup_dir: str, keep: int = DEFAULT_BACKUP_RETENTION_DAYS) -> int:
-    """Mantém apenas os `keep` backups diários mais recentes em `backup_dir`."""
+    """Mantém apenas os `keep` backups diários mais recentes em `backup_dir` (.db e .db.gz)."""
     p = Path(backup_dir)
     if not p.exists():
         return 0
-    files = sorted(p.glob("trading_data_*.db"), key=lambda x: x.stat().st_mtime, reverse=True)
+    files = sorted(
+        list(p.glob("trading_data_*.db")) + list(p.glob("trading_data_*.db.gz")),
+        key=lambda x: x.stat().st_mtime,
+        reverse=True,
+    )
     removed = 0
     for old in files[max(1, int(keep)):]:
         try:
@@ -193,6 +197,16 @@ def run_autopilot_tick(
                 feed_adaptive_memory=True
             )
             mc_res = refresh_all_symbols_context(db_path=db_path, timeframe="4h")
+            corr_pairs = 0
+            exec_analyzed = 0
+            try:
+                from core.intelligence.db_analytics import DatabaseAnalyticsStore
+
+                db_an = DatabaseAnalyticsStore(db_path=db_path)
+                corr_pairs = int(db_an.refresh_correlations(timeframe="4h").get("pairs_updated", 0))
+                exec_analyzed = int(db_an.refresh_execution_analytics().get("analyzed_new_trades", 0))
+            except Exception as an_err:
+                logger.debug(f"[AUTOPILOT] Falha no analytics 4h (correlação/MAE-MFE): {an_err}")
             events.append({
                 "task": "microstructure_4h_sync",
                 "orderflow_synced": len(of_res),
@@ -202,6 +216,8 @@ def run_autopilot_tick(
                 "labels_upserted": int(fs_res.get("labels_upserted", 0)),
                 "counterfactual_resolved": int(cf_res.get("resolved", 0)),
                 "market_context_updated": len(mc_res),
+                "corr_pairs_updated": corr_pairs,
+                "exec_analytics_added": exec_analyzed,
             })
         except Exception as exc:
             logger.debug(f"[AUTOPILOT] Falha no sync 4h de microestrutura: {exc}")
@@ -233,16 +249,32 @@ def run_autopilot_tick(
         try:
             bdir = backup_dir or os.path.join(BASE_DIR, "backups")
             day_tag = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y%m%d")
-            bak_file = os.path.join(bdir, f"trading_data_{day_tag}.db")
-            maint = maintain_sqlite_database(db_path, vacuum=False, analyze=True, backup_path=bak_file)
+            bak_file = os.path.join(bdir, f"trading_data_{day_tag}.db.gz")
+            maint = maintain_sqlite_database(
+                db_path,
+                vacuum=False,
+                analyze=True,
+                backup_path=bak_file,
+                compress_gzip=True,
+            )
             pruned_rows = prune_old_telemetry_rows(db_path, keep_days=90)
             pruned = rotate_daily_backups(bdir, keep=DEFAULT_BACKUP_RETENTION_DAYS)
+            lake_exported = 0
+            try:
+                from core.data.cold_lake import export_ohlcv_to_cold_lake
+
+                lake_res = export_ohlcv_to_cold_lake(db_path=db_path)
+                lake_exported = int(lake_res.get("exported", 0))
+            except Exception as lake_err:
+                logger.debug(f"[AUTOPILOT] Falha no sync 24h do Data Lake: {lake_err}")
             events.append({
                 "task": "sqlite_daily_backup_and_maintenance",
                 "integrity": maint.get("integrity"),
-                "backup_path": bak_file,
+                "backup_path": maint.get("backup_path", bak_file),
+                "backup_size_mb": maint.get("backup_size_mb", 0.0),
                 "pruned_old_backups": pruned,
                 "pruned_telemetry_rows": sum(pruned_rows.values()),
+                "cold_lake_exported": lake_exported,
             })
             if maint.get("integrity") != "ok":
                 _notify(f"🚨 ALERTA DE INTEGRIDADE DO BANCO SQLITE: {maint.get('integrity')}")

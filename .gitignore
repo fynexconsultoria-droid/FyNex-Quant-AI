@@ -18,6 +18,7 @@ logs/
 models/
 backups/
 backup_*/
+data_lake/
 bot.pid
 bot.stop
 bot_*.pid
